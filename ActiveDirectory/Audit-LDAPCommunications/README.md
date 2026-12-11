@@ -10,7 +10,7 @@ Parses Windows Firewall event logs (Event ID 5156) to audit LDAP and LDAPS commu
 
 ## Input files
 
-By default the script looks for these files next to itself. Samples are in [examples](examples).
+By default the script looks for these files next to itself. Create the ones you need. `Get-Help .\Audit-LDAPCommunications.ps1 -Full` shows the format of each file with an example.
 
 | File | Parameter | Contents |
 | --- | --- | --- |
@@ -20,6 +20,23 @@ By default the script looks for these files next to itself. Samples are in [exam
 | `ForwardedEvents.evtx` | `-Path` | Exported event log to analyse (or use `-LogName` instead) |
 
 Blank lines and lines starting with `#` are ignored. Subnets can be IPv4 or IPv6 and any size.
+
+Each file is plain text with one entry per line. For example, `ExcludeDCIPs.txt` could hold:
+
+```
+# Domain controllers to monitor
+10.0.0.10
+10.0.0.11
+```
+
+and `ExcludeSubnets.txt` or `IncludeSubnets.txt` could hold:
+
+```
+# Branch office ranges
+10.10.0.0/16
+192.168.50.0/24
+fd00::/8
+```
 
 ## Examples
 

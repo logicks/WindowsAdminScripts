@@ -16,7 +16,6 @@ ActiveDirectory/
     Audit-LDAPCommunications/
         Audit-LDAPCommunications.ps1
         README.md
-        examples/
 IIS/
     Rotate-MachineKey/
         Rotate-MachineKey.ps1

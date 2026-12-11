@@ -29,6 +29,11 @@
     Lines beginning with '#' and blank lines are ignored. Defaults to ExcludeDCIPs.txt
     next to the script.
 
+    Example file contents:
+      # Domain controllers to monitor
+      10.0.0.10
+      10.0.0.11
+
 .PARAMETER ExcludedSubnetPath
     Path to a newline-delimited text file of CIDR subnets. Client IPs that fall within
     any listed subnet are excluded from results. Mutually exclusive with IncludedSubnetPath.
@@ -46,6 +51,7 @@
       10.0.0.0/8
       192.168.1.0/24
       172.16.32.0/20
+      fd00::/8
 
 .PARAMETER IncludedSubnetPath
     Path to a newline-delimited text file of CIDR subnets. Only client IPs that fall within
