@@ -32,6 +32,7 @@ Many of them change server configuration, sometimes on several servers at once. 
 | --- | --- | --- |
 | Active Directory | [Audit-LDAPCommunications.ps1](ActiveDirectory/Audit-LDAPCommunications) | Finds which clients talk to your domain controllers over secure LDAP, and which domain controllers see no LDAPS traffic. |
 | IIS | [Rotate-MachineKey.ps1](IIS/Rotate-MachineKey) | Replaces ASP.NET machine keys on one or more IIS servers, including web farms. |
+| PKI | [Get-CATemplateDetails.ps1](PKI/Get-CATemplateDetails) | Counts valid issued certificates per template on your ADCS CAs and shows each template's settings and permissions. |
 
 ## Layout
 
@@ -43,6 +44,10 @@ ActiveDirectory/
 IIS/
     Rotate-MachineKey/
         Rotate-MachineKey.ps1
+        README.md
+PKI/
+    Get-CATemplateDetails/
+        Get-CATemplateDetails.ps1
         README.md
 ```
 
