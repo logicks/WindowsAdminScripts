@@ -27,9 +27,9 @@
     Output properties:
         TemplateDisplayName, TemplateName, OID, CertificationAuthority, ComputerName,
         CAManagerApprovalRequired, Issued, EKU, ValidityPeriod, ValidityPeriodRaw,
-        RenewalPeriod, RenewalPeriodRaw, TemplateSchemaVersion, TemplateVersion,
-        TemplateMinorRevision, PublishAD, ReEnroll, ArchiveKey, ExportKey, SubjectName,
-        NoRevoInCert, Supersedes, Permissions
+        RenewalPeriod, RenewalPeriodRaw, TemplateSchemaVersion, TemplateVersion (major.minor),
+        PublishAD, ReEnroll, ArchiveKey, ExportKey, SubjectName, NoRevoInCert, Supersedes,
+        Permissions
 
     EKU lists the application policies for schema version 2 and later templates, and the
     extended key usages for version 1 templates. A template with no EKU at all shows
@@ -322,31 +322,55 @@ $script:CertTemplateAdRights = [ordered]@{
     Write       = @('GenericWrite', 'WriteProperty', 'WriteDacl')
 }
 
+# Unmapped generic access bits, as stored when a DACL is written with GA/GR/GW.
+# Decimal, because PowerShell reads 0x80000000 as a negative Int32.
+$script:CertTemplateGenericBits = @{
+    FullControl = [uint32]268435456    # 0x10000000 GENERIC_ALL
+    Read        = [uint32]2147483648   # 0x80000000 GENERIC_READ
+    Write       = [uint32]1073741824   # 0x40000000 GENERIC_WRITE
+}
+
 # SID to account name cache, so each SID is looked up only once
 $script:SidNameCache = @{}
 
 function Get-AdValue {
-    # Returns the first value of an AD attribute, or $null when it isn't set.
-    param([System.DirectoryServices.DirectoryEntry]$Entry, [string]$Name)
-    $col = $Entry.Properties[$Name]
+    # Returns the first value of an attribute from a search result's Properties, or $null.
+    param($Properties, [string]$Name)
+    $col = $Properties[$Name]
     if ($null -eq $col -or $col.Count -eq 0) { return $null }
-    return $col[0]
+    # The comma keeps a byte[] value in one piece instead of sending each byte down the pipeline
+    return , $col[0]
 }
 
 function Get-AdValues {
-    # Returns every value of a multi-valued AD attribute as a string array.
-    param([System.DirectoryServices.DirectoryEntry]$Entry, [string]$Name)
-    $col = $Entry.Properties[$Name]
+    # Returns every value of a multi-valued attribute as a string array.
+    param($Properties, [string]$Name)
+    $col = $Properties[$Name]
     if ($null -eq $col -or $col.Count -eq 0) { return , [string[]]@() }
-    return , [string[]]@($col | ForEach-Object { $_.ToString() })
+    $values = [string[]]::new($col.Count)
+    for ($i = 0; $i -lt $col.Count; $i++) { $values[$i] = [string]$col[$i] }
+    return , $values
 }
 
 function Get-AdInt {
-    # Returns a single-valued integer AD attribute, or 0 when it isn't set.
-    param([System.DirectoryServices.DirectoryEntry]$Entry, [string]$Name)
-    $v = Get-AdValue -Entry $Entry -Name $Name
+    # Returns a single-valued integer attribute, or 0 when it isn't set.
+    param($Properties, [string]$Name)
+    $v = Get-AdValue -Properties $Properties -Name $Name
     if ($null -eq $v) { return 0 }
     return [int]$v
+}
+
+function New-AdSearcher {
+    # One-level paged search under a container in the configuration partition.
+    param([string]$Path, [string]$Filter, [string[]]$Properties, [switch]$WithDacl)
+    $searcher = [System.DirectoryServices.DirectorySearcher]::new([adsi]$Path, $Filter)
+    $searcher.SearchScope = [System.DirectoryServices.SearchScope]::OneLevel
+    $searcher.PageSize    = 1000
+    $searcher.PropertiesToLoad.AddRange($Properties)
+    if ($WithDacl) {
+        $searcher.SecurityMasks = [System.DirectoryServices.SecurityMasks]::Dacl
+    }
+    return $searcher
 }
 
 function Resolve-SidName {
@@ -360,9 +384,13 @@ function Resolve-SidName {
 }
 
 function ConvertFrom-TemplatePermissions {
-    param([System.DirectoryServices.ActiveDirectorySecurity]$ObjectSecurity)
+    param([byte[]]$SecurityDescriptor)
 
-    $rules = $ObjectSecurity.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    if ($null -eq $SecurityDescriptor) { return $null }
+    $objectSecurity = [System.DirectoryServices.ActiveDirectorySecurity]::new()
+    $objectSecurity.SetSecurityDescriptorBinaryForm($SecurityDescriptor)
+
+    $rules = $objectSecurity.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
     $extendedRight = [System.DirectoryServices.ActiveDirectoryRights]::ExtendedRight
 
     # Allow entries first, then Deny entries, each grouped by principal
@@ -374,10 +402,17 @@ function ConvertFrom-TemplatePermissions {
             $rights = [System.Collections.Generic.List[string]]::new()
 
             foreach ($rule in $group.Group) {
+                # Unsigned copy of the access mask, so the high generic bits compare cleanly
+                $mask = [System.BitConverter]::ToUInt32([System.BitConverter]::GetBytes([int]$rule.ActiveDirectoryRights), 0)
                 foreach ($label in $script:CertTemplateAdRights.Keys) {
                     if ($rights.Contains($label)) { continue }
+                    # A raw GENERIC_ALL/READ/WRITE bit in the ACE (as in SDDL "GA") counts as the whole right
+                    if ($mask -band $script:CertTemplateGenericBits[$label]) { $rights.Add($label); continue }
                     foreach ($flagName in $script:CertTemplateAdRights[$label]) {
-                        if ($rule.ActiveDirectoryRights -band [System.DirectoryServices.ActiveDirectoryRights]::$flagName) {
+                        # Every bit of the flag must be present: GenericAll and GenericRead are combinations,
+                        # and a partial match would report a read-only ACE as FullControl
+                        $flag = [uint32][int][System.DirectoryServices.ActiveDirectoryRights]::$flagName
+                        if (($mask -band $flag) -eq $flag) {
                             $rights.Add($label)
                             break
                         }
@@ -512,66 +547,121 @@ function Get-ConfigurationNamingContext {
 }
 
 function Get-CertificateTemplatesFromAD {
+    # Reads every template with one paged LDAP search, including its DACL.
     param([string]$ConfigContext)
-    $templatesContainer = [adsi]"LDAP://CN=Certificate Templates,CN=Public Key Services,CN=Services,$ConfigContext"
+
+    $attributes = @(
+        'name', 'displayName', 'msPKI-Cert-Template-OID', 'msPKI-Template-Schema-Version',
+        'revision', 'msPKI-Template-Minor-Revision', 'pKIExpirationPeriod', 'pKIOverlapPeriod',
+        'msPKI-RA-Signature', 'pKIExtendedKeyUsage', 'msPKI-Certificate-Application-Policy',
+        'msPKI-Enrollment-Flag', 'msPKI-Private-Key-Flag', 'msPKI-Certificate-Name-Flag',
+        'flags', 'msPKI-Supersede-Templates', 'nTSecurityDescriptor'
+    )
+    $searcher = New-AdSearcher -Path "LDAP://CN=Certificate Templates,CN=Public Key Services,CN=Services,$ConfigContext" `
+        -Filter '(objectClass=pKICertificateTemplate)' -Properties $attributes -WithDacl
 
     $oidLookup = @{}
     $cnLookup  = @{}
 
-    foreach ($child in $templatesContainer.Children) {
-        $schemaVersion = Get-AdInt -Entry $child -Name 'msPKI-Template-Schema-Version'
+    $results = $searcher.FindAll()
+    try {
+        foreach ($result in $results) {
+            $props = $result.Properties
+            $schemaVersion = Get-AdInt -Properties $props -Name 'msPKI-Template-Schema-Version'
 
-        # Schema version 2 and later templates use application policies. Version 1 templates,
-        # and newer ones without application policies, use pKIExtendedKeyUsage.
-        $ekuOids = Get-AdValues -Entry $child -Name 'pKIExtendedKeyUsage'
-        if ($schemaVersion -ge 2) {
-            $appPolicies = Get-AdValues -Entry $child -Name 'msPKI-Certificate-Application-Policy'
-            if ($appPolicies.Count -gt 0) { $ekuOids = $appPolicies }
+            # Schema version 2 and later templates use application policies. Version 1
+            # templates, and newer ones without application policies, use pKIExtendedKeyUsage.
+            $ekuOids = Get-AdValues -Properties $props -Name 'pKIExtendedKeyUsage'
+            if ($schemaVersion -ge 2) {
+                $appPolicies = Get-AdValues -Properties $props -Name 'msPKI-Certificate-Application-Policy'
+                if ($appPolicies.Count -gt 0) { $ekuOids = $appPolicies }
+            }
+
+            $enrollmentFlags = ConvertFrom-FlagBitmask -Value (Get-AdInt -Properties $props -Name 'msPKI-Enrollment-Flag') -Map $script:EnrollmentFlagMap
+            $privateKeyFlags = ConvertFrom-PrivateKeyFlag -Value (Get-AdInt -Properties $props -Name 'msPKI-Private-Key-Flag')
+            $nameFlags       = ConvertFrom-FlagBitmask -Value (Get-AdInt -Properties $props -Name 'msPKI-Certificate-Name-Flag') -Map $script:NameFlagMap
+            $generalFlags    = ConvertFrom-FlagBitmask -Value (Get-AdInt -Properties $props -Name 'flags') -Map $script:TemplateFlagMap
+
+            $template = [PSCustomObject]@{
+                IsDeleted                  = $false
+                Name                       = [string](Get-AdValue -Properties $props -Name 'name')
+                DisplayName                = [string](Get-AdValue -Properties $props -Name 'displayName')
+                OID                        = [string](Get-AdValue -Properties $props -Name 'msPKI-Cert-Template-OID')
+                SchemaVersion              = $schemaVersion
+                TemplateVersion            = Get-AdInt -Properties $props -Name 'revision'
+                TemplateMinorRevision      = Get-AdInt -Properties $props -Name 'msPKI-Template-Minor-Revision'
+                ValidityPeriodRaw          = ConvertFrom-PkiPeriod -Value (Get-AdValue -Properties $props -Name 'pKIExpirationPeriod')
+                RenewalOverlapRaw          = ConvertFrom-PkiPeriod -Value (Get-AdValue -Properties $props -Name 'pKIOverlapPeriod')
+                IssuanceSignaturesRequired = Get-AdInt -Properties $props -Name 'msPKI-RA-Signature'
+                EKUs                       = ConvertFrom-EkuList -OidList $ekuOids
+                EnrollmentFlagList         = $enrollmentFlags
+                PrivateKeyFlagList         = $privateKeyFlags
+                EnrollmentFlags            = Join-FlagNames $enrollmentFlags
+                NameFlags                  = Join-FlagNames $nameFlags
+                PrivateKeyFlags            = Join-FlagNames $privateKeyFlags
+                GeneralFlags               = Join-FlagNames $generalFlags
+                Supersedes                 = (Get-AdValues -Properties $props -Name 'msPKI-Supersede-Templates') -join '; '
+                Permissions                = ConvertFrom-TemplatePermissions -SecurityDescriptor (Get-AdValue -Properties $props -Name 'nTSecurityDescriptor')
+            }
+            if ($template.OID) { $oidLookup[$template.OID] = $template }
+            $cnLookup[$template.Name] = $template
         }
-
-        $enrollmentFlags = ConvertFrom-FlagBitmask -Value (Get-AdInt -Entry $child -Name 'msPKI-Enrollment-Flag') -Map $script:EnrollmentFlagMap
-        $privateKeyFlags = ConvertFrom-PrivateKeyFlag -Value (Get-AdInt -Entry $child -Name 'msPKI-Private-Key-Flag')
-        $nameFlags       = ConvertFrom-FlagBitmask -Value (Get-AdInt -Entry $child -Name 'msPKI-Certificate-Name-Flag') -Map $script:NameFlagMap
-        $generalFlags    = ConvertFrom-FlagBitmask -Value (Get-AdInt -Entry $child -Name 'flags') -Map $script:TemplateFlagMap
-
-        $template = [PSCustomObject]@{
-            IsDeleted                  = $false
-            Name                       = [string](Get-AdValue -Entry $child -Name 'name')
-            DisplayName                = [string](Get-AdValue -Entry $child -Name 'displayName')
-            OID                        = [string](Get-AdValue -Entry $child -Name 'msPKI-Cert-Template-OID')
-            SchemaVersion              = $schemaVersion
-            TemplateVersion            = Get-AdInt -Entry $child -Name 'revision'
-            TemplateMinorRevision      = Get-AdInt -Entry $child -Name 'msPKI-Template-Minor-Revision'
-            ValidityPeriodRaw          = ConvertFrom-PkiPeriod -Value (Get-AdValue -Entry $child -Name 'pKIExpirationPeriod')
-            RenewalOverlapRaw          = ConvertFrom-PkiPeriod -Value (Get-AdValue -Entry $child -Name 'pKIOverlapPeriod')
-            IssuanceSignaturesRequired = Get-AdInt -Entry $child -Name 'msPKI-RA-Signature'
-            EKUs                       = ConvertFrom-EkuList -OidList $ekuOids
-            EnrollmentFlagList         = $enrollmentFlags
-            PrivateKeyFlagList         = $privateKeyFlags
-            EnrollmentFlags            = Join-FlagNames $enrollmentFlags
-            NameFlags                  = Join-FlagNames $nameFlags
-            PrivateKeyFlags            = Join-FlagNames $privateKeyFlags
-            GeneralFlags               = Join-FlagNames $generalFlags
-            Supersedes                 = (Get-AdValues -Entry $child -Name 'msPKI-Supersede-Templates') -join '; '
-            Permissions                = ConvertFrom-TemplatePermissions -ObjectSecurity $child.ObjectSecurity
-        }
-        if ($template.OID) { $oidLookup[$template.OID] = $template }
-        $cnLookup[$template.Name] = $template
+    }
+    finally {
+        $results.Dispose()
+        $searcher.Dispose()
     }
 
     return $oidLookup, $cnLookup
 }
 
-function Get-PublishedTemplatesFromAD {
-    # Returns a hashtable of CA name -> template names published on that CA.
+function Get-EnrollmentServicesFromAD {
+    # Returns one object per enterprise CA with its host name, CA name, cn and published templates.
     param([string]$ConfigContext)
-    $published = @{}
-    $container = [adsi]"LDAP://CN=Enrollment Services,CN=Public Key Services,CN=Services,$ConfigContext"
-    foreach ($ca in $container.Children) {
-        $caName = [string](Get-AdValue -Entry $ca -Name 'cn')
-        $published[$caName] = Get-AdValues -Entry $ca -Name 'certificateTemplates'
+
+    $searcher = New-AdSearcher -Path "LDAP://CN=Enrollment Services,CN=Public Key Services,CN=Services,$ConfigContext" `
+        -Filter '(objectClass=pKIEnrollmentService)' -Properties @('cn', 'displayName', 'dNSHostName', 'certificateTemplates')
+
+    $results = $searcher.FindAll()
+    try {
+        foreach ($result in $results) {
+            $props = $result.Properties
+            [PSCustomObject]@{
+                Cn          = [string](Get-AdValue -Properties $props -Name 'cn')
+                DisplayName = [string](Get-AdValue -Properties $props -Name 'displayName')
+                DnsHostName = [string](Get-AdValue -Properties $props -Name 'dNSHostName')
+                Templates   = Get-AdValues -Properties $props -Name 'certificateTemplates'
+            }
+        }
     }
-    return $published
+    finally {
+        $results.Dispose()
+        $searcher.Dispose()
+    }
+}
+
+function Find-EnrollmentService {
+    <#
+    .SYNOPSIS
+        Finds the enrollment service object for a CA config string. AD can change some
+        characters in the object's cn, so the match goes by host name and the CA's display
+        name first, then display name alone, then cn.
+    #>
+    param([object[]]$Services, [string]$ComputerName, [string]$CAName)
+
+    $shortHost = $ComputerName.Split('.')[0]
+    $sameHost = @($Services | Where-Object {
+        $_.DnsHostName -and ($_.DnsHostName -eq $ComputerName -or $_.DnsHostName.Split('.')[0] -eq $shortHost)
+    })
+
+    foreach ($candidates in @($sameHost, $Services)) {
+        $match = @($candidates | Where-Object { $_.DisplayName -eq $CAName })
+        if ($match.Count -eq 1) { return $match[0] }
+    }
+    $match = @($sameHost | Where-Object { $_.Cn -eq $CAName })
+    if ($match.Count -eq 1) { return $match[0] }
+    if ($sameHost.Count -eq 1) { return $sameHost[0] }
+    return $null
 }
 
 function Get-EnterpriseCAConfigStrings {
@@ -650,17 +740,14 @@ function Invoke-CaViewPage {
         $row = $caView.OpenView()
         try {
             while ($rowsRead -lt $PageSize -and $row.Next() -ne -1) {
-                $requestId   = 0
-                $templateKey = $null
-
+                # Result columns come back in the order they were set: RequestID, then
+                # CertificateTemplate. Reading them by position skips a GetName call per column.
                 $column = $row.EnumCertViewColumn()
                 try {
-                    while ($column.Next() -ne -1) {
-                        switch ($column.GetName()) {
-                            'RequestID'           { $requestId   = [int]$column.GetValue($CV_OUT_BASE64) }
-                            'CertificateTemplate' { $templateKey = $column.GetValue($CV_OUT_BASE64) }
-                        }
-                    }
+                    $null        = $column.Next()
+                    $requestId   = [int]$column.GetValue($CV_OUT_BASE64)
+                    $null        = $column.Next()
+                    $templateKey = $column.GetValue($CV_OUT_BASE64)
                 }
                 finally {
                     $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($column)
@@ -746,34 +833,32 @@ function New-OutputRow {
         [int]$Issued
     )
 
-    $tmpl = $Template
-    $hasFlags = -not $tmpl.IsDeleted -and $null -ne $tmpl.EnrollmentFlagList
+    $hasFlags = -not $Template.IsDeleted -and $null -ne $Template.EnrollmentFlagList
 
     $row = [PSCustomObject]@{
         PSTypeName                 = $OutputTypeName
-        TemplateDisplayName        = $tmpl.DisplayName
-        TemplateName               = $tmpl.Name
-        OID                        = $tmpl.OID
+        TemplateDisplayName        = $Template.DisplayName
+        TemplateName               = $Template.Name
+        OID                        = $Template.OID
         CertificationAuthority     = $CAName
         ComputerName               = $ComputerName
-        CAManagerApprovalRequired  = if ($hasFlags) { $tmpl.EnrollmentFlagList -contains 'CAManagerApproval' } else { $null }
+        CAManagerApprovalRequired  = if ($hasFlags) { $Template.EnrollmentFlagList -contains 'CAManagerApproval' } else { $null }
         Issued                     = $Issued
-        EKU                        = $tmpl.EKUs
-        ValidityPeriod             = Format-TimeSpan -Value $tmpl.ValidityPeriodRaw
-        ValidityPeriodRaw          = $tmpl.ValidityPeriodRaw
-        RenewalPeriod              = Format-TimeSpan -Value $tmpl.RenewalOverlapRaw
-        RenewalPeriodRaw           = $tmpl.RenewalOverlapRaw
-        TemplateSchemaVersion      = $tmpl.SchemaVersion
-        TemplateVersion            = if ($null -ne $tmpl.TemplateVersion) { "$($tmpl.TemplateVersion).$($tmpl.TemplateMinorRevision)" } else { $null }
-        TemplateMinorRevision      = $tmpl.TemplateMinorRevision
-        PublishAD                  = if ($hasFlags) { $tmpl.EnrollmentFlagList -contains 'DsPublish' } else { $null }
-        ReEnroll                   = if ($hasFlags) { $tmpl.EnrollmentFlagList -contains 'ReenrollExistingCert' } else { $null }
-        ArchiveKey                 = if ($hasFlags) { $tmpl.PrivateKeyFlagList -contains 'RequireKeyArchival' } else { $null }
-        ExportKey                  = if ($hasFlags) { $tmpl.PrivateKeyFlagList -contains 'AllowKeyExport' } else { $null }
-        SubjectName                = $tmpl.NameFlags
-        NoRevoInCert               = if ($hasFlags) { $tmpl.EnrollmentFlagList -contains 'NoRevocationInformation' } else { $null }
-        Supersedes                 = $tmpl.Supersedes
-        Permissions                = $tmpl.Permissions
+        EKU                        = $Template.EKUs
+        ValidityPeriod             = Format-TimeSpan -Value $Template.ValidityPeriodRaw
+        ValidityPeriodRaw          = $Template.ValidityPeriodRaw
+        RenewalPeriod              = Format-TimeSpan -Value $Template.RenewalOverlapRaw
+        RenewalPeriodRaw           = $Template.RenewalOverlapRaw
+        TemplateSchemaVersion      = $Template.SchemaVersion
+        TemplateVersion            = if ($null -ne $Template.TemplateVersion) { "$($Template.TemplateVersion).$($Template.TemplateMinorRevision)" } else { $null }
+        PublishAD                  = if ($hasFlags) { $Template.EnrollmentFlagList -contains 'DsPublish' } else { $null }
+        ReEnroll                   = if ($hasFlags) { $Template.EnrollmentFlagList -contains 'ReenrollExistingCert' } else { $null }
+        ArchiveKey                 = if ($hasFlags) { $Template.PrivateKeyFlagList -contains 'RequireKeyArchival' } else { $null }
+        ExportKey                  = if ($hasFlags) { $Template.PrivateKeyFlagList -contains 'AllowKeyExport' } else { $null }
+        SubjectName                = $Template.NameFlags
+        NoRevoInCert               = if ($hasFlags) { $Template.EnrollmentFlagList -contains 'NoRevocationInformation' } else { $null }
+        Supersedes                 = $Template.Supersedes
+        Permissions                = $Template.Permissions
     }
     return $row
 }
@@ -791,10 +876,10 @@ Write-Verbose 'Loading certificate templates from Active Directory...'
 $configContext = Get-ConfigurationNamingContext
 $oidLookup, $cnLookup = Get-CertificateTemplatesFromAD -ConfigContext $configContext
 
-$publishedTemplates = @{}
+$enrollmentServices = @()
 if ($IncludeUnused) {
     Write-Verbose 'Loading published templates for each CA from Active Directory...'
-    $publishedTemplates = Get-PublishedTemplatesFromAD -ConfigContext $configContext
+    $enrollmentServices = @(Get-EnrollmentServicesFromAD -ConfigContext $configContext)
 }
 
 # Step 2: Resolve CA config strings
@@ -845,7 +930,7 @@ foreach ($configString in $caConfigStrings) {
 
     try {
         do {
-            Write-Progress -Activity $activity -Status "$totalRows certificates read"
+            Write-Progress -Id 1 -Activity $activity -Status "$totalRows certificates read"
             Write-Verbose ("{0}: reading page after RequestID {1}" -f $configString, $pageCursor)
 
             $page = Invoke-CaViewPage -ConfigString $configString -CountTable $counts `
@@ -871,7 +956,7 @@ foreach ($configString in $caConfigStrings) {
         $failedCAs.Add($configString)
     }
 }
-Write-Progress -Activity 'Querying CAs' -Completed
+Write-Progress -Id 1 -Activity 'Querying CAs' -Completed
 
 # Step 4: Resolve template details and build output objects (one row per template per CA)
 $output = [System.Collections.Generic.List[object]]::new()
@@ -885,8 +970,13 @@ foreach ($ca in $caResults) {
         $output.Add((New-OutputRow -Template $tmpl -CAName $ca.CAName -ComputerName $ca.ComputerName -Issued $ca.Counts[$key]))
     }
 
-    if ($IncludeUnused -and $publishedTemplates.ContainsKey($ca.CAName)) {
-        foreach ($name in $publishedTemplates[$ca.CAName]) {
+    if ($IncludeUnused) {
+        $service = Find-EnrollmentService -Services $enrollmentServices -ComputerName $ca.ComputerName -CAName $ca.CAName
+        if ($null -eq $service) {
+            Write-Warning ("Could not find {0} in AD Enrollment Services, so its unused templates are not listed." -f $ca.ConfigString)
+            continue
+        }
+        foreach ($name in $service.Templates) {
             if ($seen.Contains($name)) { continue }
             $tmpl = Resolve-TemplateIdentifier -Identifier $name -OidLookup $oidLookup -CnLookup $cnLookup
             if ($ExcludeDeleted -and $tmpl.IsDeleted) { continue }

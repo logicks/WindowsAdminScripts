@@ -180,7 +180,7 @@ Import-Module Microsoft.PowerShell.Diagnostics
 
 #region HelperFunctions
 
-function ConvertToNetwork {
+function ConvertTo-Network {
     <#
     .SYNOPSIS
         Normalises IP/subnet input into a consistent network descriptor object.
@@ -286,7 +286,7 @@ function ConvertTo-SubnetFilter {
     .SYNOPSIS
         Converts a CIDR string into a descriptor used for subnet membership tests.
     .DESCRIPTION
-        IPv4 entries accept every format ConvertToNetwork understands
+        IPv4 entries accept every format ConvertTo-Network understands
         ('10.0.0.0/8', '10/8', '10.0.0.0 255.0.0.0', a bare address for a /32).
         IPv6 entries use '<address>/<prefix-length>' (a bare address is a /128).
         Only the network bytes and prefix length are kept, so a range of any size
@@ -317,15 +317,17 @@ function ConvertTo-SubnetFilter {
             }
         }
         else {
-            $network      = ConvertToNetwork $entry
+            $network      = ConvertTo-Network $entry
             $address      = $network.IPAddress
             $prefixLength = $network.MaskLength
         }
 
+        $networkBytes = Get-MaskedBytes -Bytes $address.GetAddressBytes() -PrefixLength $prefixLength
+
         [PSCustomObject]@{
             Text          = $entry
             AddressFamily = $address.AddressFamily
-            NetworkBytes  = Get-MaskedBytes -Bytes $address.GetAddressBytes() -PrefixLength $prefixLength
+            NetworkBytes  = $networkBytes
             PrefixLength  = $prefixLength
         }
     }
@@ -352,29 +354,99 @@ function Get-MaskedBytes {
     , $masked
 }
 
+function ConvertTo-UInt32 {
+    <#
+    .SYNOPSIS
+        Returns the four bytes of an IPv4 address as one UInt32, most significant byte first.
+    #>
+    param ([byte[]] $Bytes)
+    ([uint32]$Bytes[0] -shl 24) -bor ([uint32]$Bytes[1] -shl 16) -bor ([uint32]$Bytes[2] -shl 8) -bor [uint32]$Bytes[3]
+}
+
+function New-SubnetMatcher {
+    <#
+    .SYNOPSIS
+        Builds lookup structures for fast subnet membership tests.
+    .DESCRIPTION
+        IPv4 host entries (/32) go into a HashSet. Other IPv4 ranges are stored as UInt32
+        network and mask pairs in two arrays, so a test is one AND and one compare per
+        range. IPv6 ranges keep their masked network bytes.
+    #>
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Subnets
+    )
+
+    $hosts4 = [System.Collections.Generic.HashSet[uint32]]::new()
+    $nets4  = [System.Collections.Generic.List[uint32]]::new()
+    $masks4 = [System.Collections.Generic.List[uint32]]::new()
+    $v6     = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($subnet in $Subnets) {
+        if ($subnet.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+            $network = ConvertTo-UInt32 $subnet.NetworkBytes
+            if ($subnet.PrefixLength -eq 32) {
+                [void]$hosts4.Add($network)
+            }
+            else {
+                $mask = if ($subnet.PrefixLength -eq 0) { [uint32]0 }
+                        else { [uint32](([uint64][uint32]::MaxValue -shl (32 - $subnet.PrefixLength)) -band [uint32]::MaxValue) }
+                $nets4.Add($network)
+                $masks4.Add($mask)
+            }
+        }
+        else {
+            $v6.Add($subnet)
+        }
+    }
+
+    [PSCustomObject]@{
+        Hosts4   = $hosts4
+        Nets4    = $nets4.ToArray()
+        Masks4   = $masks4.ToArray()
+        Subnets6 = $v6.ToArray()
+    }
+}
+
 function Test-IPInSubnet {
     <#
     .SYNOPSIS
-        Returns $true when an address falls inside any of the supplied subnet descriptors.
+        Returns $true when an address falls inside any subnet in a matcher from New-SubnetMatcher.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
     param (
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $IPAddress,
-        [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Subnets
+        [Parameter(Mandatory)] [PSCustomObject] $Matcher
     )
 
     $address = $null
     if (-not [IPAddress]::TryParse($IPAddress, [ref]$address)) { return $false }
     $bytes = $address.GetAddressBytes()
 
-    foreach ($subnet in $Subnets) {
+    if ($address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+        $value = ConvertTo-UInt32 $bytes
+        if ($Matcher.Hosts4.Contains($value)) { return $true }
+        $nets  = $Matcher.Nets4
+        $masks = $Matcher.Masks4
+        for ($i = 0; $i -lt $nets.Length; $i++) {
+            if (($value -band $masks[$i]) -eq $nets[$i]) { return $true }
+        }
+        return $false
+    }
+
+    # IPv6: compare the address with each network byte by byte, masking only the
+    # byte where the prefix ends
+    foreach ($subnet in $Matcher.Subnets6) {
         if ($subnet.AddressFamily -ne $address.AddressFamily) { continue }
-        $masked  = Get-MaskedBytes -Bytes $bytes -PrefixLength $subnet.PrefixLength
-        $network = $subnet.NetworkBytes
-        $isMatch = $true
-        for ($i = 0; $i -lt $masked.Length; $i++) {
-            if ($masked[$i] -ne $network[$i]) { $isMatch = $false; break }
+        $network   = $subnet.NetworkBytes
+        $remaining = $subnet.PrefixLength
+        $isMatch   = $true
+        for ($i = 0; $i -lt $bytes.Length -and $remaining -gt 0; $i++) {
+            $bits = [Math]::Min($remaining, 8)
+            $mask = (0xFF -shl (8 - $bits)) -band 0xFF
+            if (($bytes[$i] -band $mask) -ne $network[$i]) { $isMatch = $false; break }
+            $remaining -= $bits
         }
         if ($isMatch) { return $true }
     }
@@ -396,7 +468,7 @@ function Get-IPSortKey {
     $address = $null
     if (-not [IPAddress]::TryParse($IPAddress, [ref]$address)) { return "9|$IPAddress" }
     $familyRank = if ($address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) { 4 } else { 6 }
-    '{0}|{1}' -f $familyRank, (($address.GetAddressBytes() | ForEach-Object { $_.ToString('x2') }) -join '')
+    '{0}|{1}' -f $familyRank, [BitConverter]::ToString($address.GetAddressBytes())
 }
 
 function Read-ListFile {
@@ -442,8 +514,9 @@ function Invoke-LdapAudit {
           - SourceAddress, DestAddress and DestPort are selected by field name, so the
             code does not depend on the position of fields in the event.
           - DC IP and port lookups use HashSet for O(1) membership tests.
-          - Subnet membership is tested once per unique address against the network
-            prefix of each range, so large ranges (e.g. a /8) cost nothing extra.
+          - Subnet membership is tested once per unique address. IPv4 host entries are
+            a HashSet lookup and IPv4 ranges are one AND and compare each, so large
+            ranges (e.g. a /8) cost nothing extra.
           - Peers are only recorded for monitored DCs; client-only connections are
             irrelevant to the DC-activity check and are discarded.
 
@@ -539,14 +612,23 @@ function Invoke-LdapAudit {
             if ($srcAddr)  { [void]$allAddresses.Add($srcAddr) }
             if ($destAddr) { [void]$allAddresses.Add($destAddr) }
 
-            # Record peers only for monitored DCs
-            foreach ($pair in @(@($destAddr, $srcAddr), @($srcAddr, $destAddr))) {
-                if ($dcHashSet.Contains($pair[0])) {
-                    if (-not $dcPeers.ContainsKey($pair[0])) {
-                        $dcPeers[$pair[0]] = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-                    }
-                    [void]$dcPeers[$pair[0]].Add($pair[1])
+            # Record peers only for monitored DCs. Two plain checks, so nothing is
+            # allocated per event.
+            if ($dcHashSet.Contains($destAddr)) {
+                $peers = $null
+                if (-not $dcPeers.TryGetValue($destAddr, [ref]$peers)) {
+                    $peers = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                    $dcPeers[$destAddr] = $peers
                 }
+                [void]$peers.Add($srcAddr)
+            }
+            if ($dcHashSet.Contains($srcAddr)) {
+                $peers = $null
+                if (-not $dcPeers.TryGetValue($srcAddr, [ref]$peers)) {
+                    $peers = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                    $dcPeers[$srcAddr] = $peers
+                }
+                [void]$peers.Add($destAddr)
             }
         }
     }
@@ -567,10 +649,11 @@ function Invoke-LdapAudit {
     # DC IPs are never reported as clients in either mode.
     $clientIPs = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $wantInside = $SubnetFilterMode -eq 'Include'
+    $matcher    = New-SubnetMatcher -Subnets $Subnets
 
     foreach ($address in $allAddresses) {
         if ($dcHashSet.Contains($address)) { continue }
-        if ((Test-IPInSubnet -IPAddress $address -Subnets $Subnets) -eq $wantInside) {
+        if ((Test-IPInSubnet -IPAddress $address -Matcher $matcher) -eq $wantInside) {
             [void]$clientIPs.Add($address)
         }
     }
