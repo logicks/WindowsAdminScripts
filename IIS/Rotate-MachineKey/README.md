@@ -1,6 +1,23 @@
 # Rotate-MachineKey.ps1
 
-Rotates the ASP.NET machine keys on IIS servers. Anyone who has a site's machine key can forge ViewState and run code on the server, so the keys need replacing if they were ever exposed, published online, or readable on a server that may have been compromised. The script was written in response to the out of band IIS security update for [CVE-2026-105519](https://www.microsoft.com/en-us/msrc/blog/2026/12/customer-guidance-for-the-out-of-band-iis-security-update-cve-2026-105519), and it follows Microsoft's advice in [Code injection attacks using publicly disclosed ASP.NET machine keys](https://www.microsoft.com/en-us/security/blog/2025/02/06/code-injection-attacks-using-publicly-disclosed-asp-net-machine-keys/).
+Rotates the ASP.NET machine keys on IIS servers. The machine key protects ViewState, forms authentication tickets and other data that an app hands to the browser. Anyone who has the key can forge that data, and in many cases run code on the server. So it's a secret like any other, and there are plenty of reasons to replace it:
+
+- as part of regular secret rotation
+- when a server is decommissioned or rebuilt, or a copy of its configuration has left your control
+- when the keys were copied from a sample, a blog post or a public repository
+- when a server may have been compromised
+
+## Example: CVE-2026-105519
+
+The out of band IIS security update for [CVE-2026-105519](https://www.microsoft.com/en-us/msrc/blog/2026/12/customer-guidance-for-the-out-of-band-iis-security-update-cve-2026-105519) is a good example of why the response often has two parts. Installing the update closes the vulnerability, but it doesn't change the machine keys. If a server was attacked before it was patched, its keys may already have been read, and they would still work after the update. So the steps are:
+
+1. Install the Windows and .NET Framework updates and restart.
+2. Check the server for signs of compromise.
+3. Rotate the machine keys with this script, so any keys that may have leaked stop working.
+
+Microsoft's [Code injection attacks using publicly disclosed ASP.NET machine keys](https://www.microsoft.com/en-us/security/blog/2025/02/06/code-injection-attacks-using-publicly-disclosed-asp-net-machine-keys/) explains how leaked keys are abused and why rotating them matters.
+
+## How it works
 
 The script looks in the .NET Framework `machine.config` and root `web.config` files and in every `web.config` under your IIS sites. When it finds a `<machineKey>` element with explicit keys, it swaps the `validationKey` and `decryptionKey` values for new random ones of the same length. Nothing else in the file changes, and each file is backed up to `%ProgramData%\MachineKeyRotation` first.
 

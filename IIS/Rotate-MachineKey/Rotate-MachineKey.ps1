@@ -3,8 +3,10 @@
     Finds and rotates explicit ASP.NET <machineKey> values on one or more IIS servers.
 
 .DESCRIPTION
-    Based on the guidance in "Code injection attacks using publicly disclosed ASP.NET machine keys"
-    (Microsoft Security Blog, Feb 6 2025) and the MSRC customer guidance for CVE-2026-105519.
+    Replaces the machine keys used by ASP.NET apps, for example as part of regular secret rotation, when a
+    server is decommissioned, or when keys may have been exposed. After a security update such as the one for
+    CVE-2026-105519, install the update first and then rotate the keys if they may have been read. See
+    "Code injection attacks using publicly disclosed ASP.NET machine keys" (Microsoft Security Blog, Feb 6 2025).
 
     On each server the script:
       1. Finds configuration files: the .NET Framework machine.config and root web.config files, plus every
