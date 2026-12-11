@@ -1,4 +1,3 @@
-#Requires -Version 5.1
 <#
 .SYNOPSIS
     Audits LDAP/LDAPS communications from Windows Firewall event logs.
@@ -113,7 +112,12 @@
 .OUTPUTS
     PSCustomObject  - emitted only when -PassThru is specified.
     TypeName: LdapAuditResult
+
+.NOTES
+    Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own
+    risk and test it thoroughly in a non-production environment first.
 #>
+#Requires -Version 5.1
 
 [CmdletBinding(DefaultParameterSetName = 'ExcludedSubnet')]
 param (

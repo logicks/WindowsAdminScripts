@@ -147,9 +147,10 @@
 
 .NOTES
     Requires Windows PowerShell 5.1 or PowerShell 7 on the machine running the script, and WinRM enabled on
-    the targets when -ComputerName is used. Provided as a sample, without warranty. Test in a non-production
-    environment first. If a product manages its own configuration and copies it between servers, check the
-    vendor's supported procedure first: that copy may overwrite changes made directly on other members.
+    the targets when -ComputerName is used. Provided as a sample, as is and without warranty. It is not
+    supported by Microsoft. Use it at your own risk and test it thoroughly in a non-production environment
+    first. If a product manages its own configuration and copies it between servers, check the vendor's
+    supported procedure first: that copy may overwrite changes made directly on other members.
 
 .LINK
     https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_remote_requirements
