@@ -611,8 +611,10 @@ function Write-Report {
     # One summary line per server, from all elements (not only the rows shown)
     Write-Host -Object ''
     foreach ($serverGroup in ($Elements | Group-Object -Property Server | Sort-Object -Property Name)) {
-        $parts = foreach ($g in ($serverGroup.Group | ForEach-Object -Process { (Get-ElementStatus -Element $_).Summary } | Group-Object | Sort-Object -Property Count -Descending)) {
-            "$($g.Count) $($g.Name)"
+        $parts = foreach ($g in ($serverGroup.Group | Group-Object -Property { (Get-ElementStatus -Element $_).Summary } | Sort-Object -Property Count -Descending)) {
+            $encryptedCount = @($g.Group | Where-Object -FilterScript { $_.PSObject.Properties['Encrypted'] -and $_.Encrypted }).Count
+            if ($encryptedCount -gt 0 -and $g.Name -ne 'could not be decrypted') { "$($g.Count) $($g.Name) ($encryptedCount encrypted)" }
+            else { "$($g.Count) $($g.Name)" }
         }
         Write-Host -Object ("  {0}: {1}" -f $serverGroup.Name, ($parts -join ', ')) -ForegroundColor Cyan
     }
