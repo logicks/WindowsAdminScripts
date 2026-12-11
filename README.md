@@ -10,6 +10,7 @@ A few things to keep in mind:
 
 - The scripts need an elevated session, so run them as SYSTEM or as an account with local admin rights.
 - Add `-Confirm:$false` for unattended runs. Scripts that change things ask for confirmation by default.
+- Every script asks you to accept a disclaimer before it runs. Add `-AcceptDisclaimer` for unattended runs.
 - Do a `-WhatIf` run through the same tool first, and check the output before you run it for real.
 - For a web farm, run Rotate-MachineKey.ps1 once from a central machine with `-ComputerName` and `-WebFarm`. If a tool runs it on each server separately, every server gets different keys, unless you use `-WebFarm -KeyFile` with a key file on a share.
 

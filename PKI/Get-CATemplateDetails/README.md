@@ -29,6 +29,7 @@ The console shows a short table with the template, CA, issued count and validity
 - The Read or Issue and Manage Certificates permission on each CA, so the script can read the CA database. Local administrators on the CA have it by default.
 - Read access to the Public Key Services container in the AD configuration partition. Authenticated users have this by default.
 - `-CAConfig Prompt` uses Out-GridView, so it needs a machine with a desktop. It doesn't work on Server Core.
+- The script asks you to accept a disclaimer before it runs. Add `-AcceptDisclaimer` for unattended runs.
 
 ## Examples
 

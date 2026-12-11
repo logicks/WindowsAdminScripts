@@ -7,6 +7,7 @@ Parses Windows Firewall event logs (Event ID 5156) to audit LDAP and LDAPS commu
 - Windows PowerShell 5.1 or PowerShell 7+ on Windows.
 - Event ID 5156 must be logged. Enable the **Audit Filtering Platform Connection** (Success) advanced audit policy on the domain controllers, for example with `auditpol /set /subcategory:"Filtering Platform Connection" /success:enable`.
 - Reading the live `Security` log requires an elevated session.
+- The script asks you to accept a disclaimer before it runs. Add `-AcceptDisclaimer` for unattended runs.
 
 ## How it reads the log
 

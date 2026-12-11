@@ -111,6 +111,9 @@
     results can be piped to Export-Csv, Out-GridView, Where-Object, etc. Without -PassThru the script only
     writes a readable console report.
 
+.PARAMETER AcceptDisclaimer
+    Skips the disclaimer prompt so the script can run unattended.
+
 .EXAMPLE
     .\Rotate-MachineKey.ps1 -WhatIf
     Preview on the local server. Nothing is changed.
@@ -192,11 +195,32 @@ param(
 
     [string]$LogFolder = (Join-Path -Path (Get-Location).Path -ChildPath 'MachineKeyRotationLogs'),
 
-    [switch]$PassThru
+    [switch]$PassThru,
+
+    [switch]$AcceptDisclaimer
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+
+$disclaimer = @"
+
+DISCLAIMER:
+This Sample Code is provided for the purpose of illustration only and is not
+intended to be used in a production environment. THIS SAMPLE CODE AND ANY
+RELATED INFORMATION ARE PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND, EITHER
+EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
+
+"@
+if (-not $AcceptDisclaimer) {
+    Write-Host $disclaimer -ForegroundColor Yellow
+    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    if ($response -notin @('Y', 'Yes')) {
+        Write-Host "Script execution cancelled." -ForegroundColor Red
+        return
+    }
+}
 
 #region Worker: runs on each target server (locally or through Invoke-Command) -------------------------------
 $Worker = {

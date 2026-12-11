@@ -73,6 +73,9 @@
     Also emits a row with Issued = 0 for each template a CA publishes that has no valid
     certificates in that CA's database.
 
+.PARAMETER AcceptDisclaimer
+    Skips the disclaimer prompt so the script can run unattended.
+
 .EXAMPLE
     .\Get-CATemplateDetails.ps1
     Queries the default CA and shows one row per template.
@@ -161,11 +164,33 @@ param(
     [switch]$ExcludeDeleted,
 
     [Parameter()]
-    [switch]$IncludeUnused
+    [switch]$IncludeUnused,
+
+    [Parameter()]
+    [switch]$AcceptDisclaimer
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+$disclaimer = @"
+
+DISCLAIMER:
+This Sample Code is provided for the purpose of illustration only and is not
+intended to be used in a production environment. THIS SAMPLE CODE AND ANY
+RELATED INFORMATION ARE PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND, EITHER
+EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
+
+"@
+if (-not $AcceptDisclaimer) {
+    Write-Host $disclaimer -ForegroundColor Yellow
+    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    if ($response -notin @('Y', 'Yes')) {
+        Write-Host "Script execution cancelled." -ForegroundColor Red
+        return
+    }
+}
 
 #region --- Constants ---
 

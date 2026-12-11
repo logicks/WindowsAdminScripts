@@ -32,6 +32,7 @@ Changing the keys signs users out, so plan for a short outage. Patch Windows and
 - Windows PowerShell 5.1 or PowerShell 7 on Windows.
 - An elevated session with local admin rights on every target server.
 - WinRM enabled on the targets when you use `-ComputerName`.
+- The script asks you to accept a disclaimer before it runs. Add `-AcceptDisclaimer` for unattended runs.
 
 ## PowerShell remoting
 
