@@ -4,7 +4,7 @@ Rotates the ASP.NET machine keys on IIS servers. Anyone who has a site's machine
 
 The script looks in the .NET Framework `machine.config` and root `web.config` files and in every `web.config` under your IIS sites. When it finds a `<machineKey>` element with explicit keys, it swaps the `validationKey` and `decryptionKey` values for new random ones of the same length. Nothing else in the file changes, and each file is backed up to `%ProgramData%\MachineKeyRotation` first.
 
-Apps that share a key today will share the new key too. Elements set to AutoGenerate are listed but left alone unless you add `-IncludeAutoGenerate`. Encrypted sections are skipped.
+Apps that share a key today will share the new key too. Elements set to AutoGenerate are listed but left alone unless you add `-IncludeAutoGenerate`. Encrypted sections are decrypted in memory, given new keys and encrypted again with the same provider, so the keys never touch the disk in plain text. The account you run it as needs access to the provider's key on each server.
 
 You can run it on one server or on several at once with `-ComputerName`. For a web farm or any group of servers behind a load balancer, add `-WebFarm` and every member gets the same new keys. If you can't use PowerShell remoting, `-WebFarm -KeyFile` lets you run it on each server in turn. The key file can be a local path or a UNC path on a file share. With a share, every server reads the same file, so there is nothing to copy between them. Keep the share locked down to admins, turn on SMB encryption, and delete the file once every server is done.
 

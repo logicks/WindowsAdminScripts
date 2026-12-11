@@ -60,8 +60,10 @@
     -IncludeAutoGenerate is used. With -IncludeAutoGenerate, explicit keys are written into those elements,
     which take precedence over the keys Windows generated. Files with no <machineKey> element are never changed.
 
-    Encrypted <machineKey> sections (configProtectionProvider) are reported and skipped. Decrypt them with
-    aspnet_regiis -pd, run this script, and then encrypt them again with aspnet_regiis -pe.
+    Encrypted <machineKey> sections (protected configuration, RSA or DPAPI provider) are decrypted in memory,
+    given new keys and encrypted again with the same provider, so the keys are never written to disk in plain
+    text. The account running the script needs access to the provider's key on each server (for the default
+    RSA provider, the NetFrameworkConfigurationKey container). If a section can't be decrypted it is skipped.
 
     Changing a key signs users out and invalidates existing ViewState / forms-authentication tickets.
     Install the latest Windows and .NET Framework security updates BEFORE rotating keys.
@@ -103,7 +105,7 @@
     Where the combined CSV log is written on the machine running the script (contains no key values).
 
 .PARAMETER PassThru
-    Also return one object per <machineKey> element (Server, File, Location, KeyType, Action, KeyId) so the
+    Also return one object per <machineKey> element (Server, File, Location, KeyType, Encrypted, Action, KeyId) so the
     results can be piped to Export-Csv, Out-GridView, Where-Object, etc. Without -PassThru the script only
     writes a readable console report.
 
@@ -331,6 +333,49 @@ $Worker = {
         return '(file root)'
     }
 
+    $providerCache = @{}
+    function Get-ProtectionProvider([string]$Name, [System.Xml.XmlDocument]$Doc) {
+        # Finds the protected configuration provider by name (in the file itself, the root web.config or
+        # machine.config) and returns an initialized provider. Decryption and encryption happen in memory.
+        if ($providerCache.ContainsKey($Name)) { return $providerCache[$Name] }
+        $settings = $null
+        $fromMachine = $false
+        $xpath = "/configuration/configProtectedData/providers/add"
+        foreach ($n in @($Doc.SelectNodes($xpath))) { if ($n.GetAttribute('name') -eq $Name) { $settings = $n; break } }
+        if (-not $settings) {
+            foreach ($fw in @('Framework64', 'Framework')) {
+                foreach ($cfg in @('web.config', 'machine.config')) {
+                    $f = Join-Path -Path $env:windir -ChildPath "Microsoft.NET\$fw\v4.0.30319\Config\$cfg"
+                    if (-not $settings -and (Test-Path -LiteralPath $f -PathType Leaf)) {
+                        $x = New-Object -TypeName System.Xml.XmlDocument
+                        $x.Load($f)
+                        foreach ($n in @($x.SelectNodes($xpath))) { if ($n.GetAttribute('name') -eq $Name) { $settings = $n; $fromMachine = $true; break } }
+                    }
+                }
+            }
+        }
+        if (-not $settings) { throw "the protection provider '$Name' is not defined on this server" }
+
+        $type = $settings.GetAttribute('type')
+        $typeName = if ($type -like '*RsaProtectedConfigurationProvider*') { 'System.Configuration.RsaProtectedConfigurationProvider' }
+                    elseif ($type -like '*DpapiProtectedConfigurationProvider*') { 'System.Configuration.DpapiProtectedConfigurationProvider' }
+                    else { throw "the protection provider type '$type' is not supported" }
+        if (-not ($typeName -as [type])) {
+            foreach ($asm in @('System.Configuration', 'System.Configuration.ConfigurationManager')) {
+                try { Add-Type -AssemblyName $asm -ErrorAction Stop } catch { }
+                if ($typeName -as [type]) { break }
+            }
+        }
+        if (-not ($typeName -as [type])) { throw "the type $typeName could not be loaded in this PowerShell version" }
+
+        $provider = New-Object -TypeName $typeName
+        $nvc = New-Object -TypeName System.Collections.Specialized.NameValueCollection
+        foreach ($attr in @($settings.Attributes)) { if (@('name', 'type') -notcontains $attr.Name) { $nvc.Add($attr.Name, $attr.Value) } }
+        $provider.Initialize($Name, $nvc)
+        if ($fromMachine) { $providerCache[$Name] = $provider }
+        return $provider
+    }
+
     # ---- Permission check (runs before anything else) ----
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $isAdmin = (New-Object -TypeName System.Security.Principal.WindowsPrincipal -ArgumentList @(, $identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -362,7 +407,7 @@ $Worker = {
                 $doc.Load($file)
             }
             catch {
-                $elements.Add([pscustomobject]@{ Server = $env:COMPUTERNAME; File = $file; Location = ''; KeyType = ''; Id = ''; KeyId = ''; ValBytes = 0; DecBytes = 0; Action = "Skipped: file is not valid XML ($($_.Exception.GetBaseException().Message))" })
+                $elements.Add([pscustomobject]@{ Server = $env:COMPUTERNAME; File = $file; Location = ''; KeyType = ''; Encrypted = $false; Id = ''; KeyId = ''; ValBytes = 0; DecBytes = 0; Action = "Skipped: file is not valid XML ($($_.Exception.GetBaseException().Message))" })
                 continue
             }
 
@@ -371,20 +416,34 @@ $Worker = {
             $index = 0
             foreach ($node in $nodes) {
                 $index++
-                $vk = $node.GetAttribute('validationKey')
-                $dk = $node.GetAttribute('decryptionKey')
-                $vExplicit = Test-ExplicitKey $vk
-                $dExplicit = Test-ExplicitKey $dk
-                $keyType = if ($vExplicit -and $dExplicit) { 'Explicit' } elseif ($vExplicit -or $dExplicit) { 'Partly explicit' } else { 'AutoGenerate' }
-
-                $row = [pscustomobject]@{ Server = $env:COMPUTERNAME; File = $file; Location = (Get-ElementLocation -Node $node); KeyType = $keyType; Id = ''; KeyId = ''; ValBytes = 0; DecBytes = 0; Action = '' }
+                $row = [pscustomobject]@{ Server = $env:COMPUTERNAME; File = $file; Location = (Get-ElementLocation -Node $node); KeyType = ''; Encrypted = $false; Id = ''; KeyId = ''; ValBytes = 0; DecBytes = 0; Action = '' }
                 $elements.Add($row)
 
-                if ($node.HasAttribute('configProtectionProvider') -or $node.SelectSingleNode("*[local-name()='EncryptedData']")) {
-                    $row.KeyType = 'Encrypted'
-                    $row.Action = 'Skipped: section is encrypted (decrypt with aspnet_regiis -pd, rotate, re-encrypt with -pe)'
-                    continue
+                # Encrypted sections (protected configuration) are decrypted in memory. The new keys are written to the
+                # decrypted copy, which is then encrypted again with the same provider. Plain text never reaches the disk.
+                $keyNode = $node
+                $provider = $null
+                $encryptedData = $node.SelectSingleNode("*[local-name()='EncryptedData']")
+                if ($node.HasAttribute('configProtectionProvider') -or $encryptedData) {
+                    $row.Encrypted = $true
+                    try {
+                        if (-not $encryptedData) { throw 'the section has no EncryptedData element' }
+                        $provider = Get-ProtectionProvider -Name $node.GetAttribute('configProtectionProvider') -Doc $doc
+                        $keyNode = $provider.Decrypt($encryptedData)
+                        if (-not ($keyNode -is [System.Xml.XmlElement]) -or $keyNode.LocalName -ne 'machineKey') { throw 'the decrypted section is not a machineKey element' }
+                    }
+                    catch {
+                        $row.KeyType = 'Encrypted'
+                        $row.Action = "Skipped: encrypted section could not be decrypted ($($_.Exception.GetBaseException().Message))"
+                        continue
+                    }
                 }
+
+                $vk = $keyNode.GetAttribute('validationKey')
+                $dk = $keyNode.GetAttribute('decryptionKey')
+                $vExplicit = Test-ExplicitKey $vk
+                $dExplicit = Test-ExplicitKey $dk
+                $row.KeyType = if ($vExplicit -and $dExplicit) { 'Explicit' } elseif ($vExplicit -or $dExplicit) { 'Partly explicit' } else { 'AutoGenerate' }
                 if (-not ($vExplicit -or $dExplicit) -and -not $IncludeAutoGenerate) {
                     $row.Action = 'Not changed: AutoGenerate (use -IncludeAutoGenerate to replace with explicit keys)'
                     continue
@@ -394,12 +453,16 @@ $Worker = {
                 if ($vExplicit -or $dExplicit) { $row.Id = 'EXPLICIT|' + (Get-Sha256Hex -Text ($vk.ToUpperInvariant() + '|' + $dk.ToUpperInvariant())) }
                 else { $row.Id = 'AUTOGEN|' + $file.ToLowerInvariant() + '|' + $index }
                 $row.KeyId = (Get-Sha256Hex -Text $row.Id).Substring(0, 12)
-                if ($SkipIds -contains $row.Id) {
+                # Key file mode: skip elements whose explicit key values already match a key in the file.
+                # Parts that are not explicit (e.g. decryptionKey="AutoGenerate") are compared as '*'.
+                $vPart = if ($vExplicit) { $vk.ToUpperInvariant() } else { '*' }
+                $dPart = if ($dExplicit) { $dk.ToUpperInvariant() } else { '*' }
+                if ($SkipIds.Count -gt 0 -and $SkipIds -contains ('EXPLICIT|' + (Get-Sha256Hex -Text ($vPart + '|' + $dPart)))) {
                     $row.Action = 'No change: already rotated (matches the key file)'
                     continue
                 }
-                $row.ValBytes = if ($vExplicit) { [int]($vk.Length / 2) } else { Get-DefaultByteCount -Kind 'validation' -Algorithm $node.GetAttribute('validation') }
-                $row.DecBytes = if ($dExplicit) { [int]($dk.Length / 2) } else { Get-DefaultByteCount -Kind 'decryption' -Algorithm $node.GetAttribute('decryption') }
+                $row.ValBytes = if ($vExplicit) { [int]($vk.Length / 2) } else { Get-DefaultByteCount -Kind 'validation' -Algorithm $keyNode.GetAttribute('validation') }
+                $row.DecBytes = if ($dExplicit) { [int]($dk.Length / 2) } else { Get-DefaultByteCount -Kind 'decryption' -Algorithm $keyNode.GetAttribute('decryption') }
 
                 if ($Mode -eq 'Discover') { $row.Action = 'Will rotate'; continue }
 
@@ -408,8 +471,18 @@ $Worker = {
                     $KeyMap[$row.Id] = @{ ValidationKey = (New-HexKey -ByteCount $row.ValBytes); DecryptionKey = (New-HexKey -ByteCount $row.DecBytes) }
                 }
                 $pair = $KeyMap[$row.Id]
-                if ($vExplicit -or $IncludeAutoGenerate) { $node.SetAttribute('validationKey', $pair.ValidationKey) }
-                if ($dExplicit -or $IncludeAutoGenerate) { $node.SetAttribute('decryptionKey', $pair.DecryptionKey) }
+                if ($vExplicit -or $IncludeAutoGenerate) { $keyNode.SetAttribute('validationKey', $pair.ValidationKey) }
+                if ($dExplicit -or $IncludeAutoGenerate) { $keyNode.SetAttribute('decryptionKey', $pair.DecryptionKey) }
+                if ($row.Encrypted) {
+                    try {
+                        $newEncrypted = $doc.ImportNode($provider.Encrypt($keyNode), $true)
+                        [void]$node.ReplaceChild($newEncrypted, $encryptedData)
+                    }
+                    catch {
+                        $row.Action = "Error: could not encrypt the section again, so it was left unchanged ($($_.Exception.GetBaseException().Message))"
+                        continue
+                    }
+                }
                 $row.Action = 'Rotated'
                 $pending = $true
             }
@@ -461,30 +534,92 @@ function Get-Sha256Hex([string]$Text) {
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $useKeyFile = ($PSCmdlet.ParameterSetName -eq 'WebFarmKeyFile')
-$resultProperties = @('Server', 'File', 'Location', 'KeyType', 'Action', 'KeyId')
+$resultProperties = @('Server', 'File', 'Location', 'KeyType', 'Encrypted', 'Action', 'KeyId')
 
-function Write-Report([object[]]$Elements, [string]$Title) {
-    # Console report grouped by server and file, so long paths are printed once instead of wrapping in a table.
+function Get-Plural([int]$Count, [string]$Singular, [string]$Plural) {
+    if ($Count -eq 1) { "$Count $Singular" } else { "$Count $Plural" }
+}
+
+function Get-ElementStatus($Element) {
+    # Turns an element's Action into a short status for the console, a color, a summary label,
+    # an optional hint (printed once below the report) and optional per-row detail.
+    $a = [string]$Element.Action
+    $detail = ''
+    if ($a -match '\((.+)\)$' -and ($a -like 'Error*' -or $a -like 'Skipped: file is not valid XML*' -or $a -like 'Skipped: encrypted*')) { $detail = $Matches[1] }
+    switch -Wildcard ($a) {
+        'Will rotate'           { return @{ Text = 'Will rotate';     Color = 'Yellow';   Summary = 'to rotate';             Hint = '';         Detail = '' } }
+        'Rotated'               { return @{ Text = 'Rotated';         Color = 'Green';    Summary = 'rotated';               Hint = '';         Detail = '' } }
+        'No change*'            { return @{ Text = 'Already rotated'; Color = 'DarkGray'; Summary = 'already rotated';       Hint = '';         Detail = '' } }
+        'Not changed*'          { return @{ Text = 'AutoGenerate';    Color = 'DarkGray'; Summary = 'AutoGenerate';          Hint = 'AutoGen';  Detail = '' } }
+        'Skipped: encrypted*'   { return @{ Text = 'Cannot decrypt';  Color = 'Red';      Summary = 'could not be decrypted'; Hint = 'Decrypt';  Detail = $detail } }
+        'Skipped: file is not*' { return @{ Text = 'Not valid XML';   Color = 'Red';      Summary = 'not valid XML';         Hint = 'BadXml';   Detail = $detail } }
+        'Skipped: key was not*' { return @{ Text = 'Not inventoried'; Color = 'Red';      Summary = 'not in the inventory';  Hint = 'Rerun';    Detail = '' } }
+        'Error*'                { return @{ Text = 'Not saved';       Color = 'Red';      Summary = 'not saved';             Hint = '';         Detail = $detail } }
+        default                 { return @{ Text = $a;                Color = 'Red';      Summary = $a;                      Hint = '';         Detail = '' } }
+    }
+}
+
+$hintText = [ordered]@{
+    AutoGen   = 'AutoGenerate: the app uses keys that Windows generates. Add -IncludeAutoGenerate to replace them with explicit keys.'
+    Decrypt   = 'Cannot decrypt: the account running the script needs read access to the provider key. For the default RSA provider, grant it with aspnet_regiis -pa "NetFrameworkConfigurationKey" "DOMAIN\account".'
+    BadXml    = 'Not valid XML: the file could not be read, so it was left alone. Fix the file and run the script again.'
+    Rerun     = 'Not inventoried: the key was not seen in phase 1. Run the script again.'
+}
+
+function Write-Report {
+    # Console report grouped by server and then by file, so long paths are printed once.
+    # -ChangesOnly shows just the rows that changed or failed (used after phase 2).
+    param([object[]]$Elements, [string]$Title, [switch]$ChangesOnly)
+
+    $rows = foreach ($e in $Elements) {
+        $st = Get-ElementStatus -Element $e
+        [pscustomobject]@{ Element = $e; Status = $st }
+    }
+    if ($ChangesOnly) { $rows = @($rows | Where-Object -FilterScript { $_.Status.Text -in @('Rotated', 'Not saved', 'Not inventoried') }) }
+    $rows = @($rows)
+
     Write-Host -Object ''
     Write-Host -Object $Title -ForegroundColor Cyan
-    foreach ($serverGroup in ($Elements | Group-Object -Property Server | Sort-Object -Property Name)) {
+    if ($rows.Count -eq 0) {
+        Write-Host -Object '  Nothing to show.' -ForegroundColor DarkGray
+        Write-Host -Object ''
+        return
+    }
+    $width = ($rows | ForEach-Object -Process { $_.Status.Text.Length } | Measure-Object -Maximum).Maximum
+    $hints = New-Object -TypeName 'System.Collections.Generic.List[string]'
+
+    foreach ($serverGroup in ($rows | Group-Object -Property { $_.Element.Server } | Sort-Object -Property Name)) {
         Write-Host -Object ''
         Write-Host -Object "  $($serverGroup.Name)" -ForegroundColor White
-        foreach ($fileGroup in ($serverGroup.Group | Group-Object -Property File | Sort-Object -Property Name)) {
+        foreach ($fileGroup in ($serverGroup.Group | Group-Object -Property { $_.Element.File } | Sort-Object -Property Name)) {
             Write-Host -Object "    $($fileGroup.Name)" -ForegroundColor Gray
-            foreach ($e in $fileGroup.Group) {
-                $color = switch -Wildcard ($e.Action) {
-                    'Rotated'      { 'Green' }
-                    'Will rotate'  { 'Yellow' }
-                    'Not changed*' { 'DarkGray' }
-                    'No change*'   { 'DarkGray' }
-                    default        { 'Red' }        # Error / Skipped
-                }
+            foreach ($row in $fileGroup.Group) {
+                $e = $row.Element
+                $st = $row.Status
                 $keyText = if ($e.KeyId) { "key $($e.KeyId)" } else { '' }
-                $line = '      {0,-14} {1,-17} {2,-12} {3}' -f $e.KeyType, $keyText, $e.Location, $e.Action
-                Write-Host -Object $line -ForegroundColor $color
+                $where = if ($e.Location -and $e.Location -ne '(file root)') { $e.Location } else { '' }
+                if ($e.KeyType -eq 'Partly explicit') { $where = ($where + ' (only one key is explicit)').Trim() }
+                if ($e.PSObject.Properties['Encrypted'] -and $e.Encrypted) { $where = ($where + ' (encrypted)').Trim() }
+                $line = ('      {0}  {1,-16}  {2}' -f $st.Text.PadRight($width), $keyText, $where).TrimEnd()
+                Write-Host -Object $line -ForegroundColor $st.Color
+                if ($st.Detail) { Write-Host -Object "        $($st.Detail)" -ForegroundColor DarkGray }
+                if ($st.Hint -and -not $hints.Contains($st.Hint)) { $hints.Add($st.Hint) }
             }
         }
+    }
+
+    # One summary line per server, from all elements (not only the rows shown)
+    Write-Host -Object ''
+    foreach ($serverGroup in ($Elements | Group-Object -Property Server | Sort-Object -Property Name)) {
+        $parts = foreach ($g in ($serverGroup.Group | ForEach-Object -Process { (Get-ElementStatus -Element $_).Summary } | Group-Object | Sort-Object -Property Count -Descending)) {
+            "$($g.Count) $($g.Name)"
+        }
+        Write-Host -Object ("  {0}: {1}" -f $serverGroup.Name, ($parts -join ', ')) -ForegroundColor Cyan
+    }
+
+    if ($hints.Count -gt 0) {
+        Write-Host -Object ''
+        foreach ($k in $hintText.Keys) { if ($hints.Contains($k)) { Write-Host -Object "  $($hintText[$k])" -ForegroundColor DarkGray } }
     }
     Write-Host -Object ''
 }
@@ -544,10 +679,13 @@ if ($useKeyFile) {
         }
         $keyFileExisted = $true
         # Ids of elements whose CURRENT key is already one of the new keys (lets re-runs be no-ops)
+        # Elements where only one key is explicit keep the other attribute (e.g. AutoGenerate), so match those too.
         $skipIds = @($keyMap.Values | ForEach-Object -Process {
-            'EXPLICIT|' + (Get-Sha256Hex -Text ($_.ValidationKey.ToUpperInvariant() + '|' + $_.DecryptionKey.ToUpperInvariant()))
+            $v = $_.ValidationKey.ToUpperInvariant()
+            $d = $_.DecryptionKey.ToUpperInvariant()
+            foreach ($pair in @("$v|$d", "$v|*", "*|$d")) { 'EXPLICIT|' + (Get-Sha256Hex -Text $pair) }
         })
-        Write-Host -Object "Loaded $($keyMap.Count) key pair(s) from $KeyFile (created on $($json.CreatedOn))." -ForegroundColor Cyan
+        Write-Host -Object "Loaded $(Get-Plural -Count $keyMap.Count -Singular 'key pair' -Plural 'key pairs') from $KeyFile (created on $($json.CreatedOn))." -ForegroundColor Cyan
     }
     else {
         Write-Host -Object "Key file $KeyFile does not exist; this server will create it." -ForegroundColor Cyan
@@ -580,7 +718,7 @@ foreach ($r in $discover) {
 
 $allElements = @($discover | ForEach-Object -Process { $_.Elements })
 if ($allElements.Count -gt 0) {
-    Write-Report -Elements $allElements -Title 'Phase 1 inventory (no changes made). Elements with the same key share a key id.'
+    Write-Report -Elements $allElements -Title 'Phase 1 inventory (nothing changed yet). Elements with the same key id share a key.'
 }
 else {
     Write-Host -Object 'No <machineKey> elements found. Applications use automatically generated keys.' -ForegroundColor Green
@@ -623,14 +761,14 @@ elseif ($WebFarm) {
                            'keys today; review this before continuing (the same new key will be applied wherever the old one exists).')
         }
     }
-    Write-Host -Object "Generated $($keyMap.Count) new key pair(s) in memory for $serverCount server(s)." -ForegroundColor Cyan
+    Write-Host -Object "Generated $(Get-Plural -Count $keyMap.Count -Singular 'new key pair' -Plural 'new key pairs') in memory for $(Get-Plural -Count $serverCount -Singular 'server' -Plural 'servers')." -ForegroundColor Cyan
 }
 
 # ---- Phase 2: apply ----
 $action = if ($useKeyFile) { "Apply the web farm keys from $KeyFile on this server" }
           elseif ($WebFarm) { 'Apply the SAME new machine keys to all servers' }
           else { 'Generate and apply new machine keys on each server' }
-if (-not $PSCmdlet.ShouldProcess($targetsText, "$action ($($toRotate.Count) element(s); users will be signed out)")) {
+if (-not $PSCmdlet.ShouldProcess($targetsText, "$action ($(Get-Plural -Count $toRotate.Count -Singular 'element' -Plural 'elements'), users will be signed out)")) {
     Write-Host -Object 'Preview only. Nothing was changed.' -ForegroundColor Yellow
     if ($PassThru) { Get-ResultObjects -Elements $allElements }
     return
@@ -664,10 +802,11 @@ $apply = Invoke-OnTargets -Options @{
 $keyMap.Clear()   # drop key material from this session
 
 $applied = @($apply | ForEach-Object -Process { $_.Elements })
-Write-Report -Elements $applied -Title 'Phase 2 results'
+Write-Report -Elements $applied -Title 'Phase 2 results (changes and problems only)' -ChangesOnly
 
 foreach ($r in $apply) {
-    Write-Host -Object ("{0}: {1} file(s) changed{2}" -f $r.Server, $r.FilesChanged, $(if ($r.BackupFolder) { "; backups in $($r.BackupFolder)" } else { '' })) -ForegroundColor Cyan
+    $backupText = if ($r.BackupFolder) { ". Backups are in $($r.BackupFolder)" } else { '' }
+    Write-Host -Object ("{0}: {1} changed{2}" -f $r.Server, (Get-Plural -Count $r.FilesChanged -Singular 'file' -Plural 'files'), $backupText) -ForegroundColor Cyan
     if ($r.Error) { Write-Warning -Message "$($r.Server): $($r.Error)" }
 }
 $failed = @(Get-MissingTargets -Results $apply) + @($applied | Where-Object -FilterScript { $_.Action -like 'Error*' -or $_.Action -like 'Skipped: key was not*' } | Select-Object -ExpandProperty Server -Unique)
@@ -679,6 +818,7 @@ if ($failed.Count -gt 0) {
 }
 
 # Combined log on this machine (no key values)
+$LogFolder = $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogFolder)
 if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force -WhatIf:$false -Confirm:$false | Out-Null }
 $logFile = Join-Path -Path $LogFolder -ChildPath "MachineKeyRotation-$stamp.csv"
 $csvParams = @{ LiteralPath = $logFile }
