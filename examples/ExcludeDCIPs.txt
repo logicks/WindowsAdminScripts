@@ -1,0 +1,4 @@
+# Domain controllers to monitor, one IP address per line.
+# These addresses are never reported as clients.
+10.0.0.10
+10.0.0.11
