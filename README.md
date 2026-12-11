@@ -2,6 +2,19 @@
 
 PowerShell scripts for Windows server administration. Scripts are grouped into folders by the product or role they work with. Each script has its own folder with a README that explains what it does, what it needs and how to run it.
 
+## Running at scale
+
+The scripts are plain PowerShell with no extra modules, so they should work with the tools most companies already use to run scripts on servers. That includes Configuration Manager (SCCM) Run Scripts or packages, Azure Arc Run Command, Azure Automation runbooks on a Hybrid Runbook Worker, Group Policy startup scripts or scheduled tasks, PowerShell remoting with Invoke-Command, and third-party tools such as Ansible, Tanium or PDQ Deploy.
+
+A few things to keep in mind:
+
+- The scripts need an elevated session, so run them as SYSTEM or as an account with local admin rights.
+- Add `-Confirm:$false` for unattended runs. Scripts that change things ask for confirmation by default.
+- Do a `-WhatIf` run through the same tool first, and check the output before you run it for real.
+- For a web farm, run Rotate-MachineKey.ps1 once from a central machine with `-ComputerName` and `-WebFarm`. If a tool runs it on each server separately, every server gets different keys, unless you use `-WebFarm -KeyFile` with a key file on a share.
+
+These tools aren't tested with every script here, so treat this as a starting point.
+
 ## Disclaimer
 
 These scripts are not made, supported or endorsed by Microsoft. They are provided as-is, without warranty of any kind, as set out in the [license](LICENSE). You use them at your own risk.
