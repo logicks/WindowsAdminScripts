@@ -32,6 +32,7 @@ Many of them change server configuration, sometimes on several servers at once. 
 | Category | Script | What it does |
 | --- | --- | --- |
 | Active Directory | [Audit-LDAPCommunications.ps1](ActiveDirectory/Audit-LDAPCommunications) | Finds which clients talk to your domain controllers over secure LDAP, and which domain controllers see no LDAPS traffic. |
+| .NET | [Get-DotNetCompatibility.ps1](DotNet/Get-DotNetCompatibility) | Finds running processes and installed apps that use a .NET runtime older than a target version. |
 | IIS | [Rotate-MachineKey.ps1](IIS/Rotate-MachineKey) | Replaces ASP.NET machine keys on one or more IIS servers, including web farms. |
 | PKI | [Get-CATemplateDetails.ps1](PKI/Get-CATemplateDetails) | Counts valid issued certificates per template on your ADCS CAs and shows each template's settings and permissions. |
 
@@ -41,6 +42,10 @@ Many of them change server configuration, sometimes on several servers at once. 
 ActiveDirectory/
     Audit-LDAPCommunications/
         Audit-LDAPCommunications.ps1
+        README.md
+DotNet/
+    Get-DotNetCompatibility/
+        Get-DotNetCompatibility.ps1
         README.md
 IIS/
     Rotate-MachineKey/
