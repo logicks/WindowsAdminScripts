@@ -1,6 +1,12 @@
 # Audit-LDAPCommunications.ps1
 
-Parses Windows Firewall event logs (Event ID 5156) to audit LDAP and LDAPS communications in an Active Directory environment. It identifies client IP addresses communicating with domain controllers over secure LDAP ports (636 and 3269), and highlights domain controllers that have not been observed handling any secure LDAP traffic. Subnet scoping is supported in two modes: exclude specific subnets from results, or restrict results to only clients within specified subnets. The log source can be either a pre-exported `.evtx` file (default) or a live Windows event log by name via `-LogName` (note: live log queries may be slower on busy domain controllers). Alongside optional text files listing DC IPs and CIDR subnets to filter, the script can emit a structured result object via `-PassThru` for downstream processing or export; when used, the formatted console report is suppressed.
+Reads Windows Firewall events (Event ID 5156) to show which clients talk to your domain controllers over secure LDAP, on ports 636 and 3269. It also lists the domain controllers that saw no secure LDAP traffic at all.
+
+By default the script reads an exported `.evtx` file. Use `-LogName` to read a live event log instead. A live query can be slow on a busy domain controller.
+
+You can narrow the results by subnet in two ways. Either leave out clients in the subnets you list, or report only clients inside the subnets you list. The domain controller addresses and the subnets come from optional text files, described under Input files.
+
+Add `-PassThru` to get the results as an object you can filter or export. The console report is not shown when you use it.
 
 ## Requirements
 

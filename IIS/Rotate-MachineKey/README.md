@@ -31,6 +31,8 @@ You can run it on one server or on several at once with `-ComputerName`. For a w
 
 If you list servers that share a key today and leave out `-WebFarm`, the script warns you before it asks for confirmation, because each server would get a different key.
 
+Changing the keys signs users out, so plan for a short outage. Patch Windows and .NET Framework before you rotate, and try it in a test environment first.
+
 ## When something goes wrong
 
 - A `-Path` entry that doesn't exist on a server stops the run before anything is changed.
@@ -38,11 +40,9 @@ If you list servers that share a key today and leave out `-WebFarm`, the script 
 - If the second phase doesn't finish on every server, the script ends with an error after it writes the log. A scheduled task or pipeline can use that to tell the rotation is incomplete.
 - A web farm rotation through `-ComputerName` can be resumed. Fix the cause and run the same command again for all members from the same folder, or with the same `-LogFolder`. The script keeps a small links file next to the log. It holds hashes only, no keys, and tells the script which members already have the new key. Every member then gets the same new key.
 
-Changing the keys signs users out, so plan for a short outage. Patch Windows and .NET Framework before you rotate, and try it in a test environment first.
-
 ## Requirements
 
-- Windows PowerShell 5.1 or PowerShell 7 on Windows.
+- Windows PowerShell 5.1 or PowerShell 7 on Windows. Use Windows PowerShell 5.1 if any section is encrypted with the RSA provider.
 - An elevated session with local admin rights on every target server.
 - WinRM enabled on the targets when you use `-ComputerName`.
 - The script asks you to accept a disclaimer before it runs. Add `-AcceptDisclaimer` for unattended runs.

@@ -13,6 +13,7 @@ A few things to keep in mind:
 - Every script asks you to accept a disclaimer before it runs. Add `-AcceptDisclaimer` for unattended runs.
 - Do a `-WhatIf` run through the same tool first, and check the output before you run it for real.
 - For a web farm, run Rotate-MachineKey.ps1 once from a central machine with `-ComputerName` and `-WebFarm`. If a tool runs it on each server separately, every server gets different keys, unless you use `-WebFarm -KeyFile` with a key file on a share.
+- Rotate-MachineKey.ps1 ends with an error when a rotation doesn't finish on every server, so your tool can flag the run as failed.
 
 These tools aren't tested with every script here, so treat this as a starting point.
 

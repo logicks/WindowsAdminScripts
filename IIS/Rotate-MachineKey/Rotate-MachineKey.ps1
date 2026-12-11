@@ -13,7 +13,8 @@
          web.config under each IIS site / application / virtual directory physical path (or under -Path).
       2. Finds every <machineKey> element (including ones inside <location> tags).
       3. Replaces explicit validationKey / decryptionKey values with new, cryptographically random values of
-         the same length. Algorithm attributes (validation=, decryption=) and the rest of the file are unchanged.
+         the same length. Algorithm attributes (validation=, decryption=) are unchanged. The rest of the file
+         keeps its content, encoding and line endings. Spacing and quote style inside a tag may be tidied.
       4. Backs up each file before changing it (%ProgramData%\MachineKeyRotation\<timestamp> on that server,
          readable by Administrators and SYSTEM only). The backups contain the old keys.
       5. Writes each changed file to a temporary file first, reads it back to check it, and then swaps it in.
