@@ -15,10 +15,16 @@
       Path (default) - read from a pre-exported .evtx file
       LogName        - query a live Windows event log by name
 
-    The event log is read exactly once, one event at a time, so memory use stays flat no
-    matter how large the log is. The event ID and the LDAPS ports are filtered inside the
-    event log query itself, so events on other ports are never read. Only the
-    SourceAddress, DestAddress and DestPort fields are pulled from each event, by name.
+    The event log is read one event at a time, so memory use stays flat no matter how
+    large the log is. The event ID and the LDAPS ports are filtered inside the event log
+    query itself, so events on other ports are never read. Only the SourceAddress,
+    DestAddress and DestPort fields are pulled from each event, by name.
+
+    Event log query filters don't work on some forwarded event logs, for example exported
+    ForwardedEvents logs from Windows Server 2025. If a filtered read of an exported file
+    finds no events, the script reads the file again without a query filter and checks
+    the event ID and port of each event itself. Use -NoQueryFilter to skip the filtered
+    read and go straight to that.
 
 .PARAMETER EventId
     Windows Filtering Platform event ID to parse. Defaults to 5156
@@ -93,6 +99,12 @@
     event with the chosen ID is read and the ports are checked as each one is processed.
     Pass an empty array (@()) to skip port filtering when the EVTX is already pre-filtered.
 
+.PARAMETER NoQueryFilter
+    Reads every event in the log and checks the event ID and port in the script, instead
+    of filtering in the event log query. Use it when query filters fail on your logs, as
+    they can on forwarded events from Windows Server 2025. It is slower, because every
+    event in the log is read.
+
 .PARAMETER PassThru
     Emit the structured [LdapAuditResult] object to the pipeline instead of the
     formatted console report.  Useful for downstream processing or export.
@@ -153,6 +165,8 @@ param (
 
     [ValidateRange(1, 65535)]
     [int[]]  $LdapsPorts = @(636, 3269),
+
+    [switch] $NoQueryFilter,
 
     [switch] $PassThru
 )
@@ -423,7 +437,8 @@ function Invoke-LdapAudit {
         Performance characteristics:
           - Events are read one at a time with EventLogReader and disposed straight away,
             so memory depends on the number of unique addresses, not the number of events.
-          - The event ID and ports are filtered by the event log query (FilterXPath).
+          - The event ID and ports are filtered by the event log query (FilterXPath),
+            or by the script itself when -FilterInScript is set.
           - SourceAddress, DestAddress and DestPort are selected by field name, so the
             code does not depend on the position of fields in the event.
           - DC IP and port lookups use HashSet for O(1) membership tests.
@@ -446,6 +461,8 @@ function Invoke-LdapAudit {
         [ValidateSet('Exclude', 'Include')]
                                [string]   $SubnetFilterMode,
                                [int[]]    $LdapsPorts = @(),
+                               [int]      $EventId = 5156,
+                               [switch]   $FilterInScript,
                                [switch]   $IsLiveLog
     )
 
@@ -492,6 +509,12 @@ function Invoke-LdapAudit {
         # ReadEvent returns $null when there are no more events, including when nothing
         # matched at all, so an empty result needs no error handling.
         while ($null -ne ($record = $reader.ReadEvent())) {
+            # With no query filter, every event comes back, so check the ID here
+            if ($FilterInScript -and $record.Id -ne $EventId) {
+                $record.Dispose()
+                continue
+            }
+
             try {
                 $values = $record.GetPropertyValues($selector)
             }
@@ -536,9 +559,6 @@ function Invoke-LdapAudit {
 
     if ($skippedCount -gt 0) {
         Write-Warning "$skippedCount event(s) were skipped because they did not contain $($fieldNames -join ', ') data."
-    }
-    if ($eventCount -eq 0) {
-        Write-Warning "No events matching the filter were found in '$EventLogPath'."
     }
 
     # Apply subnet filter to produce the set of client IPs.
@@ -728,15 +748,36 @@ else {
 Write-Verbose "Event log query: $filterXPath"
 
 # Compute (pure data, no formatting)
-$auditResult = Invoke-LdapAudit `
-    -EventLogPath     $logSource `
-    -FilterXPath      $filterXPath `
-    -DcIpList         $dcIpList `
-    -Subnets          $subnets.ToArray() `
-    -SubnetFilterMode $filterMode `
-    -LdapsPorts       $LdapsPorts `
-    -IsLiveLog:$isLiveLog `
-    -Verbose:($VerbosePreference -ne 'SilentlyContinue')
+$auditParams = @{
+    EventLogPath     = $logSource
+    DcIpList         = $dcIpList
+    Subnets          = $subnets.ToArray()
+    SubnetFilterMode = $filterMode
+    LdapsPorts       = $LdapsPorts
+    EventId          = $EventId
+    IsLiveLog        = $isLiveLog
+    Verbose          = ($VerbosePreference -ne 'SilentlyContinue')
+}
+
+if ($NoQueryFilter) {
+    Write-Verbose 'Reading every event and filtering in the script (-NoQueryFilter).'
+    $auditResult = Invoke-LdapAudit @auditParams -FilterXPath '*' -FilterInScript
+}
+else {
+    $auditResult = Invoke-LdapAudit @auditParams -FilterXPath $filterXPath
+
+    # Query filters can fail on forwarded events (seen with Windows Server 2025), which
+    # looks the same as a log with no matching events. For a file, read it again and
+    # filter in the script before reporting that nothing was found.
+    if ($auditResult.EventsProcessed -eq 0 -and -not $isLiveLog) {
+        Write-Warning "The filtered query found no events in '$logSource'. Reading every event in the file and filtering in the script instead. This takes longer."
+        $auditResult = Invoke-LdapAudit @auditParams -FilterXPath '*' -FilterInScript
+    }
+}
+
+if ($auditResult.EventsProcessed -eq 0) {
+    Write-Warning "No events matching event ID $EventId on the LDAPS ports were found in '$logSource'."
+}
 
 # Format and display (suppressed when -PassThru is set)
 if (-not $PassThru) { $auditResult | Write-LdapAuditReport }
