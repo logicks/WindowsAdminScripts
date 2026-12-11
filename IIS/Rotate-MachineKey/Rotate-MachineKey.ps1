@@ -14,7 +14,10 @@
       2. Finds every <machineKey> element (including ones inside <location> tags).
       3. Replaces explicit validationKey / decryptionKey values with new, cryptographically random values of
          the same length. Algorithm attributes (validation=, decryption=) and the rest of the file are unchanged.
-      4. Backs up each file before changing it (%ProgramData%\MachineKeyRotation\<timestamp> on that server).
+      4. Backs up each file before changing it (%ProgramData%\MachineKeyRotation\<timestamp> on that server,
+         readable by Administrators and SYSTEM only). The backups contain the old keys.
+      5. Writes each changed file to a temporary file first, reads it back to check it, and then swaps it in.
+         If a write fails or is interrupted, the original file is left as it was.
 
     Elements that share the same old key get the same new key, so applications that share a key today
     keep sharing one after rotation. Elements with different keys get different new keys.
@@ -27,12 +30,16 @@
           The new keys are then generated ONCE, in memory, on the machine running the script.
           Phase 2 sends the same new keys to every server and applies them.
         No key file is written. Keys exist only in memory and in the target servers' config files.
+        If phase 2 fails on some members, fix the cause and run the same command again for all members from
+        the same folder (or with the same -LogFolder). The script keeps a small links file there (hashes only,
+        no keys) that tells it which members already have the new key, so every member ends up with the same key.
       * -WebFarm -KeyFile (fallback when PowerShell remoting is not available): run the script locally on each
         farm member, one after another. The first run generates the new keys and saves them to the key file.
         Copy the key file securely to the next server and run the same command there; it applies the same new
         keys. Re-running on a server that is already rotated makes no changes. Delete the key file from every
         server when you are done: it contains the new keys.
       * Without -WebFarm, each server generates its own new keys locally; keys never leave that server.
+        The script warns when servers in -ComputerName share a key today, because they would stop sharing it.
 
     REMOTING REQUIREMENTS (-ComputerName)
       * The target servers must be domain-joined and you must sign in with a domain account (Kerberos).
@@ -62,10 +69,23 @@
     -IncludeAutoGenerate is used. With -IncludeAutoGenerate, explicit keys are written into those elements,
     which take precedence over the keys Windows generated. Files with no <machineKey> element are never changed.
 
+    The ",IsolateApps" and ",IsolateByAppId" modifiers after a key value are kept. Only the key in front of them
+    is replaced. A <machineKey configSource="..."> element is left alone, and the file it points to is checked
+    and rotated instead.
+
+    WHAT IS REPORTED AS A PROBLEM
+      * A -Path entry that does not exist on a server stops the run in phase 1, before anything is changed.
+      * Folders that could not be searched (access denied, content on a file share that the remote session
+        cannot reach, IIS shared configuration that cannot be read) are listed as warnings before the
+        confirmation prompt. Read them: keys in those places are NOT rotated.
+      * If phase 2 does not complete on every server, the script ends with an error after writing the log.
+
     Encrypted <machineKey> sections (protected configuration, RSA or DPAPI provider) are decrypted in memory,
     given new keys and encrypted again with the same provider, so the keys are never written to disk in plain
     text. The account running the script needs access to the provider's key on each server (for the default
     RSA provider, the NetFrameworkConfigurationKey container). If a section can't be decrypted it is skipped.
+    Sections protected with the RSA provider need Windows PowerShell 5.1: that provider does not work in
+    PowerShell 7. (Servers reached with -ComputerName use Windows PowerShell 5.1 by default.)
 
     Changing a key signs users out and invalidates existing ViewState / forms-authentication tickets.
     Install the latest Windows and .NET Framework security updates BEFORE rotating keys.
@@ -80,8 +100,10 @@
 .PARAMETER KeyFile
     Fallback for -WebFarm when remoting is not available. Runs on the local server only. Created on the first
     server if it does not exist; reused on the other servers. Can be a local path (copy the file to each server) or a UNC
-    path on an admin-only, SMB-encrypted share (no copying needed). Restricted to Administrators and SYSTEM when
-    created. It contains secrets: transfer it securely and delete it from all servers when you are done.
+    path on an admin-only, SMB-encrypted share (no copying needed). A local key file is restricted to
+    Administrators and SYSTEM before any key is written to it. A key file on a share keeps the permissions of
+    its folder, so limit that folder to the farm administrators. It contains secrets: transfer it securely and
+    delete it from all servers when you are done.
 
 .PARAMETER Credential
     Optional. Domain account with local administrator rights on every target server.
@@ -105,6 +127,7 @@
 
 .PARAMETER LogFolder
     Where the combined CSV log is written on the machine running the script (contains no key values).
+    With -WebFarm and -ComputerName the links file used to resume an unfinished rotation is kept here too.
 
 .PARAMETER PassThru
     Also return one object per <machineKey> element (Server, File, Location, KeyType, Encrypted, Action, KeyId) so the
@@ -244,11 +267,25 @@ $Worker = {
     Set-StrictMode -Version 2.0
     $ErrorActionPreference = 'Stop'
 
+    # Things the operator should know about but that do not stop the run (for example a folder that could not be searched).
+    $warnings = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    # -Path entries that do not exist on this server. These stop the run in phase 1.
+    $missingPaths = New-Object -TypeName 'System.Collections.Generic.List[string]'
+
     function New-HexKey([int]$ByteCount) {
         $bytes = New-Object -TypeName 'byte[]' -ArgumentList $ByteCount
         $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
         try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
         -join ($bytes | ForEach-Object -Process { $_.ToString('X2') })
+    }
+
+    function Split-KeyValue([string]$Value) {
+        # ASP.NET accepts ",IsolateApps" and ",IsolateByAppId" after a key value, for explicit keys as well as
+        # AutoGenerate. The modifiers are kept as they are and only the key in front of them is replaced.
+        $suffix = ''
+        $m = [regex]::Match($Value, '(?i)(\s*,\s*(IsolateApps|IsolateByAppId))+\s*$')
+        if ($m.Success) { $suffix = $m.Value; $Value = $Value.Substring(0, $m.Index) }
+        return @{ Key = $Value; Suffix = $suffix }
     }
 
     function Get-Sha256Hex([string]$Text) {
@@ -268,23 +305,58 @@ $Worker = {
         switch -Regex ($Algorithm) { '^HMACSHA(384|512)$' { return 128 } default { return 64 } }
     }
 
-    function Get-FileEncoding([string]$File) {
+    function Get-FileEncoding([string]$File, [System.Xml.XmlDocument]$Doc) {
+        # The byte order mark decides. Without one, the encoding named in the XML declaration is used, so a file
+        # declared as (for example) windows-1252 is written back in that encoding and not as UTF-8.
         $b = New-Object -TypeName 'byte[]' -ArgumentList 3
         $fs = [IO.File]::OpenRead($File)
         try { $n = $fs.Read($b, 0, 3) } finally { $fs.Dispose() }
         if ($n -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) { return New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $true }
         if ($n -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) { return New-Object -TypeName System.Text.UnicodeEncoding -ArgumentList @($false, $true) }
         if ($n -ge 2 -and $b[0] -eq 0xFE -and $b[1] -eq 0xFF) { return New-Object -TypeName System.Text.UnicodeEncoding -ArgumentList @($true, $true) }
+        $declared = ''
+        if ($Doc -and ($Doc.FirstChild -is [System.Xml.XmlDeclaration])) { $declared = [string]$Doc.FirstChild.Encoding }
+        if ($declared -and $declared -notmatch '^(?i)utf-?8$') {
+            try {
+                # PowerShell 7 needs the code pages provider for encodings such as windows-1252.
+                if ('System.Text.CodePagesEncodingProvider' -as [type]) { [Text.Encoding]::RegisterProvider([Text.CodePagesEncodingProvider]::Instance) }
+                return [Text.Encoding]::GetEncoding($declared)
+            }
+            catch { throw "the file declares the encoding '$declared', which is not available in this PowerShell version" }
+        }
         return New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false
     }
 
     function Save-XmlPreservingFormat([System.Xml.XmlDocument]$Doc, [string]$File, [Text.Encoding]$Encoding) {
+        # Writes the new content to a temporary file in the same folder, reads it back to check it, and then swaps
+        # it in with a single replace operation. If anything fails, or the run is interrupted, the original file
+        # is still complete. The replace keeps the permissions of the original file.
         $settings = New-Object -TypeName System.Xml.XmlWriterSettings
         $settings.Encoding = $Encoding
         $settings.Indent = $false
-        $settings.OmitXmlDeclaration = -not ($Doc.FirstChild -is [System.Xml.XmlDeclaration])
-        $writer = [System.Xml.XmlWriter]::Create($File, $settings)
-        try { $Doc.Save($writer) } finally { $writer.Dispose() }
+        # Keep the file's own line endings (the writer would otherwise turn LF into CRLF on Windows).
+        $settings.NewLineChars = if ($Doc.OuterXml.Contains("`r`n")) { "`r`n" } else { "`n" }
+        # The writer would replace the XML declaration with its own (adding encoding="utf-8" to <?xml version="1.0"?>),
+        # so it writes none and the file's own declaration is written as it is.
+        $settings.OmitXmlDeclaration = $true
+        $temp = "$File.mkrotate.tmp"
+        try {
+            $writer = [System.Xml.XmlWriter]::Create($temp, $settings)
+            try {
+                foreach ($child in $Doc.ChildNodes) {
+                    if ($child -is [System.Xml.XmlDeclaration]) { $writer.WriteRaw($child.OuterXml) } else { $child.WriteTo($writer) }
+                }
+            }
+            finally { $writer.Dispose() }
+            $check = New-Object -TypeName System.Xml.XmlDocument
+            $check.PreserveWhitespace = $true
+            $check.Load($temp)
+            if ($check.OuterXml.Replace("`r`n", "`n") -cne $Doc.OuterXml.Replace("`r`n", "`n")) { throw 'the new file did not read back the same as it was written, so the original was kept' }
+            [IO.File]::Replace($temp, $File, [NullString]::Value)
+        }
+        finally {
+            if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force -WhatIf:$false -Confirm:$false -ErrorAction SilentlyContinue }
+        }
     }
 
     function Get-IisPhysicalPaths {
@@ -296,7 +368,26 @@ $Worker = {
             $candidate = Join-Path -Path $env:windir -ChildPath "$dir\inetsrv\config\applicationHost.config"
             if (Test-Path -LiteralPath $candidate -PathType Leaf) { $config = $candidate; break }
         }
-        if (-not $config) { return $fallback }
+        if (-not $config) {
+            $warnings.Add("applicationHost.config was not found, so the IIS site list could not be read. Only $($fallback -join ', ') was searched. Use -Path if sites live elsewhere.")
+            return $fallback
+        }
+        # IIS shared configuration: the real applicationHost.config is in another folder, often on a share.
+        $redirection = Join-Path -Path (Split-Path -Path $config -Parent) -ChildPath 'redirection.config'
+        if (Test-Path -LiteralPath $redirection -PathType Leaf) {
+            try {
+                $redirDoc = New-Object -TypeName System.Xml.XmlDocument
+                $redirDoc.Load($redirection)
+                $redirNode = $redirDoc.SelectSingleNode('/configuration/configurationRedirection')
+                if ($redirNode -and $redirNode.GetAttribute('enabled') -eq 'true') {
+                    $sharedFolder = [Environment]::ExpandEnvironmentVariables($redirNode.GetAttribute('path'))
+                    $sharedConfig = if ($sharedFolder) { Join-Path -Path $sharedFolder -ChildPath 'applicationHost.config' } else { '' }
+                    if ($sharedConfig -and (Test-Path -LiteralPath $sharedConfig -PathType Leaf)) { $config = $sharedConfig }
+                    else { $warnings.Add("IIS shared configuration is turned on ($sharedFolder), but it can't be read from this session. The site list came from the local applicationHost.config and may be incomplete. Use -Path to name the site folders.") }
+                }
+            }
+            catch { $warnings.Add("redirection.config could not be read ($($_.Exception.GetBaseException().Message)). If IIS shared configuration is in use, the site list may be incomplete.") }
+        }
         try {
             $doc = New-Object -TypeName System.Xml.XmlDocument
             $doc.Load($config)
@@ -304,8 +395,14 @@ $Worker = {
                 ForEach-Object -Process { [Environment]::ExpandEnvironmentVariables($_.Value) } |
                 Where-Object -FilterScript { $_ })
         }
-        catch { return $fallback }
-        if ($paths.Count -eq 0) { return $fallback }
+        catch {
+            $warnings.Add("$config could not be read ($($_.Exception.GetBaseException().Message)), so the IIS site list is unknown. Only $($fallback -join ', ') was searched. Use -Path if sites live elsewhere.")
+            return $fallback
+        }
+        if ($paths.Count -eq 0) {
+            $warnings.Add("No sites were found in $config. Only $($fallback -join ', ') was searched.")
+            return $fallback
+        }
         return $paths
     }
 
@@ -330,6 +427,7 @@ $Worker = {
             foreach ($p in $Path) {
                 if (Test-Path -LiteralPath $p -PathType Leaf) { $files.Add((Resolve-Path -LiteralPath $p).ProviderPath) }
                 elseif (Test-Path -LiteralPath $p -PathType Container) { $folders.Add((Resolve-Path -LiteralPath $p).ProviderPath) }
+                else { $missingPaths.Add($p) }
             }
         }
         else {
@@ -343,11 +441,19 @@ $Worker = {
             }
             foreach ($p in (Get-IisPhysicalPaths | Sort-Object -Unique)) {
                 if (Test-Path -LiteralPath $p -PathType Container) { $folders.Add($p) }
+                else { $warnings.Add("The IIS folder $p can't be reached from this session, so it was not searched. (Content on a file share is not reachable through PowerShell remoting. Run the script on the server itself for that content.)") }
             }
         }
         foreach ($folder in (Get-TopLevelFolders -Folders $folders.ToArray())) {
-            Get-ChildItem -LiteralPath $folder -Filter 'web.config' -Recurse -File -Force -ErrorAction SilentlyContinue |
+            $searchErrors = @()
+            Get-ChildItem -LiteralPath $folder -Filter 'web.config' -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable searchErrors |
                 ForEach-Object -Process { $files.Add($_.FullName) }
+            $shown = 0
+            foreach ($e in $searchErrors) {
+                $shown++
+                if ($shown -gt 10) { $warnings.Add("$($searchErrors.Count - 10) more folders under $folder could not be searched."); break }
+                $warnings.Add("Part of $folder could not be searched: $($e.Exception.Message)")
+            }
         }
         $seen = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, [StringComparer]::OrdinalIgnoreCase)
         foreach ($f in $files) { if ($seen.Add($f)) { $f } }
@@ -413,6 +519,7 @@ $Worker = {
         Elements     = @()
         FilesChanged = 0
         BackupFolder = ''
+        Warnings     = @()
         Error        = ''
     }
     if (-not $isAdmin) {
@@ -426,14 +533,22 @@ $Worker = {
     $frameworkConfigChanged = $false
 
     try {
-        foreach ($file in @(Get-ConfigFiles)) {
+        # A queue, because a <machineKey configSource="..."> element adds the file it points to.
+        $queue = New-Object -TypeName 'System.Collections.Generic.Queue[string]'
+        $queued = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, [StringComparer]::OrdinalIgnoreCase)
+        foreach ($f in @(Get-ConfigFiles)) { if ($queued.Add($f)) { $queue.Enqueue($f) } }
+        if ($missingPaths.Count -gt 0) {
+            throw "These -Path entries were not found on this server: $($missingPaths -join ', ')."
+        }
+        while ($queue.Count -gt 0) {
+            $file = $queue.Dequeue()
             try {
                 $doc = New-Object -TypeName System.Xml.XmlDocument
                 $doc.PreserveWhitespace = $true
                 $doc.Load($file)
             }
             catch {
-                $elements.Add([pscustomobject]@{ Server = $env:COMPUTERNAME; File = $file; Location = ''; KeyType = ''; Encrypted = $false; Id = ''; KeyId = ''; ValBytes = 0; DecBytes = 0; Action = "Skipped: file is not valid XML ($($_.Exception.GetBaseException().Message))" })
+                $elements.Add([pscustomobject]@{ Server = $env:COMPUTERNAME; File = $file; Location = ''; KeyType = ''; Encrypted = $false; Id = ''; KeyId = ''; NewId = ''; ValBytes = 0; DecBytes = 0; Action = "Skipped: file is not valid XML ($($_.Exception.GetBaseException().Message))" })
                 continue
             }
 
@@ -442,11 +557,26 @@ $Worker = {
             $index = 0
             foreach ($node in $nodes) {
                 $index++
-                $row = [pscustomobject]@{ Server = $env:COMPUTERNAME; File = $file; Location = (Get-ElementLocation -Node $node); KeyType = ''; Encrypted = $false; Id = ''; KeyId = ''; ValBytes = 0; DecBytes = 0; Action = '' }
+                $row = [pscustomobject]@{ Server = $env:COMPUTERNAME; File = $file; Location = (Get-ElementLocation -Node $node); KeyType = ''; Encrypted = $false; Id = ''; KeyId = ''; NewId = ''; ValBytes = 0; DecBytes = 0; Action = '' }
                 $elements.Add($row)
 
                 # Encrypted sections (protected configuration) are decrypted in memory. The new keys are written to the
                 # decrypted copy, which is then encrypted again with the same provider. Plain text never reaches the disk.
+                # configSource: the keys are in a separate file. Queue that file and leave this element alone.
+                # (ASP.NET does not allow other attributes next to configSource, so nothing may be written here.)
+                if ($node.HasAttribute('configSource')) {
+                    $source = $node.GetAttribute('configSource')
+                    $sourcePath = Join-Path -Path (Split-Path -Path $file -Parent) -ChildPath $source
+                    $row.KeyType = 'External'
+                    if (Test-Path -LiteralPath $sourcePath -PathType Leaf) {
+                        $sourcePath = (Resolve-Path -LiteralPath $sourcePath).ProviderPath
+                        if ($queued.Add($sourcePath)) { $queue.Enqueue($sourcePath) }
+                        $row.Action = "Not changed: keys are in the configSource file ($source)"
+                    }
+                    else { $row.Action = "Skipped: configSource file not found ($sourcePath)" }
+                    continue
+                }
+
                 $keyNode = $node
                 $provider = $null
                 $encryptedData = $node.SelectSingleNode("*[local-name()='EncryptedData']")
@@ -460,13 +590,18 @@ $Worker = {
                     }
                     catch {
                         $row.KeyType = 'Encrypted'
-                        $row.Action = "Skipped: encrypted section could not be decrypted ($($_.Exception.GetBaseException().Message))"
+                        if ($_.Exception.GetBaseException() -is [System.PlatformNotSupportedException]) {
+                            $row.Action = 'Skipped: encrypted section needs Windows PowerShell 5.1 (this protection provider does not work in PowerShell 7)'
+                        }
+                        else { $row.Action = "Skipped: encrypted section could not be decrypted ($($_.Exception.GetBaseException().Message))" }
                         continue
                     }
                 }
 
-                $vk = $keyNode.GetAttribute('validationKey')
-                $dk = $keyNode.GetAttribute('decryptionKey')
+                $vSplit = Split-KeyValue -Value $keyNode.GetAttribute('validationKey')
+                $dSplit = Split-KeyValue -Value $keyNode.GetAttribute('decryptionKey')
+                $vk = $vSplit.Key
+                $dk = $dSplit.Key
                 $vExplicit = Test-ExplicitKey $vk
                 $dExplicit = Test-ExplicitKey $dk
                 $row.KeyType = if ($vExplicit -and $dExplicit) { 'Explicit' } elseif ($vExplicit -or $dExplicit) { 'Partly explicit' } else { 'AutoGenerate' }
@@ -497,8 +632,13 @@ $Worker = {
                     $KeyMap[$row.Id] = @{ ValidationKey = (New-HexKey -ByteCount $row.ValBytes); DecryptionKey = (New-HexKey -ByteCount $row.DecBytes) }
                 }
                 $pair = $KeyMap[$row.Id]
-                if ($vExplicit -or $IncludeAutoGenerate) { $keyNode.SetAttribute('validationKey', $pair.ValidationKey) }
-                if ($dExplicit -or $IncludeAutoGenerate) { $keyNode.SetAttribute('decryptionKey', $pair.DecryptionKey) }
+                $newV = $vk
+                $newD = $dk
+                if ($vExplicit -or $IncludeAutoGenerate) { $newV = $pair.ValidationKey; $keyNode.SetAttribute('validationKey', $newV + $vSplit.Suffix) }
+                if ($dExplicit -or $IncludeAutoGenerate) { $newD = $pair.DecryptionKey; $keyNode.SetAttribute('decryptionKey', $newD + $dSplit.Suffix) }
+                # Identity of the NEW key, worked out the same way as Id. It lets a later run recognise this element
+                # as already rotated when a web farm rotation has to be resumed. No key material is returned.
+                $row.NewId = 'EXPLICIT|' + (Get-Sha256Hex -Text ($newV.ToUpperInvariant() + '|' + $newD.ToUpperInvariant()))
                 if ($row.Encrypted) {
                     try {
                         $newEncrypted = $doc.ImportNode($provider.Encrypt($keyNode), $true)
@@ -515,29 +655,38 @@ $Worker = {
 
             if ($pending) {
                 try {
-                    if (-not (Test-Path -LiteralPath $backupFolder)) { New-Item -ItemType Directory -Path $backupFolder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+                    if (-not (Test-Path -LiteralPath $backupFolder)) {
+                        New-Item -ItemType Directory -Path $backupFolder -Force -WhatIf:$false -Confirm:$false | Out-Null
+                        # The backups hold the old keys: Administrators and SYSTEM only.
+                        & icacls.exe $backupFolder '/inheritance:r' '/grant:r' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
+                        if ($LASTEXITCODE -ne 0) { $warnings.Add("Could not restrict permissions on $backupFolder (icacls exit code $LASTEXITCODE). It holds the old keys, so make sure only administrators can read it.") }
+                    }
                     Copy-Item -LiteralPath $file -Destination (Join-Path -Path $backupFolder -ChildPath (($file -replace '[:\\/]', '_') + '.bak')) -Force -WhatIf:$false -Confirm:$false
-                    Save-XmlPreservingFormat -Doc $doc -File $file -Encoding (Get-FileEncoding -File $file)
+                    Save-XmlPreservingFormat -Doc $doc -File $file -Encoding (Get-FileEncoding -File $file -Doc $doc)
                     $out.FilesChanged++
                     $out.BackupFolder = $backupFolder
                     if ($file -like "$env:windir\Microsoft.NET\*") { $frameworkConfigChanged = $true }
                 }
                 catch {
-                    $msg = $_.Exception.Message
+                    $msg = $_.Exception.GetBaseException().Message
                     foreach ($r in $elements) { if ($r.File -eq $file -and $r.Action -eq 'Rotated') { $r.Action = "Error: file not saved ($msg)" } }
                 }
             }
         }
 
         if ($Mode -eq 'Apply' -and $out.FilesChanged -gt 0) {
-            if ($RestartIIS) { & iisreset.exe '/restart' | Out-Null }
-            elseif ($frameworkConfigChanged) { $out.Error = 'machine.config or root web.config changed: run "iisreset /restart" (or use -RestartIIS).' }
+            if ($RestartIIS) {
+                & iisreset.exe '/restart' | Out-Null
+                if ($LASTEXITCODE -ne 0) { $warnings.Add("iisreset /restart failed (exit code $LASTEXITCODE). Restart IIS on this server yourself.") }
+            }
+            elseif ($frameworkConfigChanged) { $warnings.Add('machine.config or root web.config changed: run "iisreset /restart" (or use -RestartIIS).') }
         }
     }
     catch {
         $out.Error = $_.Exception.Message
     }
 
+    $out.Warnings = $warnings.ToArray()
     $out.Elements = $elements.ToArray()
     return $out
 }
@@ -560,6 +709,30 @@ function Get-Sha256Hex([string]$Text) {
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $useKeyFile = ($PSCmdlet.ParameterSetName -eq 'WebFarmKeyFile')
+$LogFolder = $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogFolder)
+
+# Key links (web farm through remoting). After each run the script saves which old key id became which new key
+# id, as hashes only. If a run stops half way, some farm members have the new key and some still have the old
+# one. The next run reads these links, sees that both ids are the same farm key, and gives every member the
+# same new key again.
+$keyRoot = @{}
+function Get-KeyRoot([string]$Id) {
+    while ($keyRoot.ContainsKey($Id)) { $Id = $keyRoot[$Id] }
+    return $Id
+}
+function Import-KeyLinks {
+    if (-not (Test-Path -LiteralPath $LogFolder -PathType Container)) { return }
+    foreach ($f in @(Get-ChildItem -LiteralPath $LogFolder -Filter 'MachineKeyRotation-*.links.json' -File | Sort-Object -Property Name)) {
+        try { $links = Get-Content -LiteralPath $f.FullName -Raw | ConvertFrom-Json }
+        catch { Write-Warning -Message "Could not read $($f.FullName): $($_.Exception.Message)"; continue }
+        foreach ($link in @($links)) {
+            if (-not $link.OldId -or -not $link.NewId) { continue }
+            $old = Get-KeyRoot -Id ([string]$link.OldId)
+            $new = Get-KeyRoot -Id ([string]$link.NewId)
+            if ($old -ne $new) { $keyRoot[$new] = $old }
+        }
+    }
+}
 $resultProperties = @('Server', 'File', 'Location', 'KeyType', 'Encrypted', 'Action', 'KeyId')
 
 function Get-Plural([int]$Count, [string]$Singular, [string]$Plural) {
@@ -571,11 +744,14 @@ function Get-ElementStatus($Element) {
     # an optional hint (printed once below the report) and optional per-row detail.
     $a = [string]$Element.Action
     $detail = ''
-    if ($a -match '\((.+)\)$' -and ($a -like 'Error*' -or $a -like 'Skipped: file is not valid XML*' -or $a -like 'Skipped: encrypted*')) { $detail = $Matches[1] }
+    if ($a -match '\((.+)\)$' -and ($a -like 'Error*' -or $a -like 'Skipped: file is not valid XML*' -or $a -like 'Skipped: encrypted*' -or $a -like '*configSource file*')) { $detail = $Matches[1] }
     switch -Wildcard ($a) {
         'Will rotate'           { return @{ Text = 'Will rotate';     Color = 'Yellow';   Summary = 'to rotate';             Hint = '';         Detail = '' } }
         'Rotated'               { return @{ Text = 'Rotated';         Color = 'Green';    Summary = 'rotated';               Hint = '';         Detail = '' } }
         'No change*'            { return @{ Text = 'Already rotated'; Color = 'DarkGray'; Summary = 'already rotated';       Hint = '';         Detail = '' } }
+        'Not changed: keys are in*' { return @{ Text = 'configSource'; Color = 'DarkGray'; Summary = 'configSource pointer';  Hint = 'Source';   Detail = $detail } }
+        'Skipped: configSource*' { return @{ Text = 'Source missing'; Color = 'Red';     Summary = 'configSource file missing'; Hint = '';      Detail = $detail } }
+        'Skipped: encrypted section needs*' { return @{ Text = 'Needs PS 5.1'; Color = 'Red'; Summary = 'need Windows PowerShell 5.1'; Hint = 'PS51'; Detail = '' } }
         'Not changed*'          { return @{ Text = 'AutoGenerate';    Color = 'DarkGray'; Summary = 'AutoGenerate';          Hint = 'AutoGen';  Detail = '' } }
         'Skipped: encrypted*'   { return @{ Text = 'Cannot decrypt';  Color = 'Red';      Summary = 'could not be decrypted'; Hint = 'Decrypt';  Detail = $detail } }
         'Skipped: file is not*' { return @{ Text = 'Not valid XML';   Color = 'Red';      Summary = 'not valid XML';         Hint = 'BadXml';   Detail = $detail } }
@@ -590,6 +766,8 @@ $hintText = [ordered]@{
     Decrypt   = 'Cannot decrypt: the account running the script needs read access to the provider key. For the default RSA provider, grant it with aspnet_regiis -pa "NetFrameworkConfigurationKey" "DOMAIN\account".'
     BadXml    = 'Not valid XML: the file could not be read, so it was left alone. Fix the file and run the script again.'
     Rerun     = 'Not inventoried: the key was not seen in phase 1. Run the script again.'
+    Source    = 'configSource: the element points to a separate file that holds the keys. That file is listed on its own line.'
+    PS51      = 'Needs PS 5.1: RSA protected configuration does not work in PowerShell 7. Run the script in Windows PowerShell 5.1 (powershell.exe) on that server.'
 }
 
 function Write-Report {
@@ -752,6 +930,11 @@ else {
     Write-Host -Object 'No <machineKey> elements found. Applications use automatically generated keys.' -ForegroundColor Green
 }
 
+$shownWarnings = New-Object -TypeName 'System.Collections.Generic.HashSet[string]'
+foreach ($r in $discover) {
+    foreach ($w in @($r.Warnings)) { if ($w -and $shownWarnings.Add("$($r.Server): $w")) { Write-Warning -Message "$($r.Server): $w" } }
+}
+
 if ($problems.Count -gt 0) {
     $problems | ForEach-Object -Process { Write-Warning -Message $_ }
     throw 'Phase 1 failed on one or more servers. Nothing was changed.'
@@ -780,16 +963,36 @@ if ($useKeyFile) {
 # ---- Web farm (remoting): generate the new keys once, in memory, and check that members match ----
 elseif ($WebFarm) {
     $serverCount = @($discover).Count
-    foreach ($g in ($toRotate | Group-Object -Property Id)) {
+    Import-KeyLinks
+    # Ids that an earlier, unfinished run linked together count as one farm key and get one new key.
+    $groups = @($toRotate | Group-Object -Property { Get-KeyRoot -Id $_.Id })
+    foreach ($g in $groups) {
         $first = $g.Group[0]
-        $keyMap[$g.Name] = @{ ValidationKey = (New-HexKey -ByteCount $first.ValBytes); DecryptionKey = (New-HexKey -ByteCount $first.DecBytes) }
+        $pair = @{ ValidationKey = (New-HexKey -ByteCount $first.ValBytes); DecryptionKey = (New-HexKey -ByteCount $first.DecBytes) }
+        $ids = @($g.Group | Select-Object -ExpandProperty Id -Unique)
+        foreach ($id in $ids) { $keyMap[$id] = $pair }
+        $keyIds = @($g.Group | Select-Object -ExpandProperty KeyId -Unique)
         $servers = @($g.Group | Select-Object -ExpandProperty Server -Unique)
+        if ($ids.Count -gt 1) {
+            Write-Host -Object ("Resuming an earlier rotation that did not finish: keys $($keyIds -join ' and ') are the same farm key " +
+                                '(some members were rotated, some were not). All of them get the same new key now.') -ForegroundColor Yellow
+        }
         if ($servers.Count -lt $serverCount) {
-            Write-Warning -Message ("Key $($first.KeyId) exists only on $($servers -join ', '). Farm members do not have matching " +
+            Write-Warning -Message ("Key $($keyIds -join ', ') exists only on $($servers -join ', '). Farm members do not have matching " +
                            'keys today; review this before continuing (the same new key will be applied wherever the old one exists).')
         }
     }
-    Write-Host -Object "Generated $(Get-Plural -Count $keyMap.Count -Singular 'new key pair' -Plural 'new key pairs') in memory for $(Get-Plural -Count $serverCount -Singular 'server' -Plural 'servers')." -ForegroundColor Cyan
+    Write-Host -Object "Generated $(Get-Plural -Count $groups.Count -Singular 'new key pair' -Plural 'new key pairs') in memory for $(Get-Plural -Count $serverCount -Singular 'server' -Plural 'servers')." -ForegroundColor Cyan
+}
+# ---- Several servers without -WebFarm: warn when they share a key today ----
+elseif ($remote) {
+    foreach ($g in ($toRotate | Where-Object -FilterScript { $_.Id -like 'EXPLICIT|*' } | Group-Object -Property Id)) {
+        $servers = @($g.Group | Select-Object -ExpandProperty Server -Unique)
+        if ($servers.Count -gt 1) {
+            Write-Warning -Message ("Key $($g.Group[0].KeyId) is used on $($servers -join ', '). Without -WebFarm each server gets a DIFFERENT new key. " +
+                           'If these servers are behind the same load balancer, answer No and run again with -WebFarm.')
+        }
+    }
 }
 
 # ---- Phase 2: apply ----
@@ -807,13 +1010,36 @@ if ($useKeyFile -and $keyFileChanged) {
     $keyFileDir = Split-Path -Path $KeyFile -Parent
     if (-not (Test-Path -LiteralPath $keyFileDir)) { New-Item -ItemType Directory -Path $keyFileDir -Force -WhatIf:$false -Confirm:$false | Out-Null }
     $created = if ($keyFileExisted) { [string]$json.CreatedOn } else { $env:COMPUTERNAME }
+    if (-not $keyFileIsUnc) {
+        # Local file: create it empty and restrict it to Administrators and SYSTEM BEFORE any key is written to it.
+        # If that fails, stop. Nothing has been changed yet at this point.
+        $createdNow = $false
+        if (-not (Test-Path -LiteralPath $KeyFile)) {
+            New-Item -ItemType File -Path $KeyFile -WhatIf:$false -Confirm:$false | Out-Null
+            $createdNow = $true
+        }
+        & icacls.exe $KeyFile '/inheritance:r' '/grant:r' '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            $code = $LASTEXITCODE
+            if ($createdNow) { Remove-Item -LiteralPath $KeyFile -Force -WhatIf:$false -Confirm:$false -ErrorAction SilentlyContinue }
+            throw "Could not restrict permissions on $KeyFile (icacls exit code $code). No keys were written and nothing was changed."
+        }
+    }
     [ordered]@{ Version = 1; CreatedOn = $created; Updated = (Get-Date).ToString('o'); Keys = $keyMap } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $KeyFile -Encoding ASCII -WhatIf:$false -Confirm:$false
-    & icacls.exe $KeyFile '/inheritance:r' '/grant:r' '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null    # Administrators and SYSTEM only
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning -Message "Could not restrict permissions on $KeyFile (icacls exit code $LASTEXITCODE). Make sure only administrators can read it."
-    }
     Write-Host -Object "Key file saved: $KeyFile" -ForegroundColor Yellow
+    if ($keyFileIsUnc) {
+        # On a share the file keeps the permissions of its folder. Limiting it to the file server's own
+        # Administrators group would lock out the administrators of the other farm members.
+        Write-Host -Object 'The key file is on a share and has the permissions of its folder. Make sure only the farm administrators can read that folder.' -ForegroundColor Yellow
+    }
+}
+elseif ($useKeyFile -and $keyFileExisted -and -not $keyFileIsUnc) {
+    # A key file that was copied to this server has the permissions of the folder it was copied into. Restrict it now.
+    & icacls.exe $KeyFile '/inheritance:r' '/grant:r' '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning -Message "Could not restrict permissions on $KeyFile (icacls exit code $LASTEXITCODE). It contains the new keys, so make sure only administrators can read it."
+    }
 }
 
 Write-Host -Object 'Phase 2: applying ...' -ForegroundColor Cyan
@@ -835,24 +1061,39 @@ Write-Report -Elements $applied -Title 'Phase 2 results (changes and problems on
 foreach ($r in $apply) {
     $backupText = if ($r.BackupFolder) { ". Backups are in $($r.BackupFolder)" } else { '' }
     Write-Host -Object ("{0}: {1} changed{2}" -f $r.Server, (Get-Plural -Count $r.FilesChanged -Singular 'file' -Plural 'files'), $backupText) -ForegroundColor Cyan
+    foreach ($w in @($r.Warnings)) { if ($w -and $shownWarnings.Add("$($r.Server): $w")) { Write-Warning -Message "$($r.Server): $w" } }
     if ($r.Error) { Write-Warning -Message "$($r.Server): $($r.Error)" }
 }
-$failed = @(Get-MissingTargets -Results $apply) + @($applied | Where-Object -FilterScript { $_.Action -like 'Error*' -or $_.Action -like 'Skipped: key was not*' } | Select-Object -ExpandProperty Server -Unique)
+$failed = @(Get-MissingTargets -Results $apply) +
+          @($apply | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { $_.Server }) +
+          @($applied | Where-Object -FilterScript { $_.Action -like 'Error*' -or $_.Action -like 'Skipped: key was not*' } | Select-Object -ExpandProperty Server -Unique)
+$failed = @($failed | Sort-Object -Unique)
+$failureText = ''
 if ($failed.Count -gt 0) {
-    Write-Warning -Message ("Phase 2 did not complete on: $(($failed | Sort-Object -Unique) -join ', '). " +
+    $failureText = "Phase 2 did not complete on: $($failed -join ', '). " +
                    $(if ($useKeyFile) { 'Fix the cause and re-run the same command on this server; it reuses the keys in the key file.' }
-                     elseif ($WebFarm) { 'Farm members may now have DIFFERENT keys. Fix the cause and re-run the script for all members (it will generate a fresh, consistent set).' }
-                     else { 'Fix the cause and re-run for those servers.' }))
+                     elseif ($WebFarm) { "Farm members may now have DIFFERENT keys. Fix the cause and run the same command again for ALL members, with the same -LogFolder ($LogFolder). The script recognises the members that were already rotated and gives every member the same new key." }
+                     else { 'Fix the cause and re-run for those servers.' })
+    Write-Warning -Message $failureText
+    $failureText = "The rotation did not complete on: $($failed -join ', '). See the warnings above."
 }
 
 # Combined log on this machine (no key values)
-$LogFolder = $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogFolder)
 if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force -WhatIf:$false -Confirm:$false | Out-Null }
 $logFile = Join-Path -Path $LogFolder -ChildPath "MachineKeyRotation-$stamp.csv"
 $csvParams = @{ LiteralPath = $logFile }
 if ($PSVersionTable.PSVersion.Major -lt 6) { $csvParams.NoTypeInformation = $true }   # PowerShell 6+ omits type info by default (parameter is obsolete there)
 Get-ResultObjects -Elements $applied | Export-Csv @csvParams
 Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
+if ($WebFarm -and -not $useKeyFile) {
+    # Key links for a later run (see Import-KeyLinks). Hashes only, no key values.
+    $pairs = @($applied | Where-Object -FilterScript { $_.Action -eq 'Rotated' -and $_.NewId -and $_.NewId -ne $_.Id } |
+        ForEach-Object -Process { [pscustomobject]@{ OldId = [string]$_.Id; NewId = [string]$_.NewId } } |
+        Sort-Object -Property OldId, NewId -Unique)
+    if ($pairs.Count -gt 0) {
+        ConvertTo-Json -InputObject $pairs | Set-Content -LiteralPath (Join-Path -Path $LogFolder -ChildPath "MachineKeyRotation-$stamp.links.json") -Encoding UTF8 -WhatIf:$false -Confirm:$false
+    }
+}
 if ($useKeyFile) {
     Write-Host -Object ''
     if ($keyFileIsUnc) {
@@ -865,4 +1106,8 @@ if ($useKeyFile) {
     }
 }
 if ($PassThru) { Get-ResultObjects -Elements $applied }
+if ($failureText) {
+    # Ends the script with an error, so a scheduled task or pipeline can tell that the rotation is not complete.
+    throw $failureText
+}
 #endregion

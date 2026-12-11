@@ -19,11 +19,24 @@ Microsoft's [Code injection attacks using publicly disclosed ASP.NET machine key
 
 ## How it works
 
-The script looks in the .NET Framework `machine.config` and root `web.config` files and in every `web.config` under your IIS sites. When it finds a `<machineKey>` element with explicit keys, it swaps the `validationKey` and `decryptionKey` values for new random ones of the same length. Nothing else in the file changes, and each file is backed up to `%ProgramData%\MachineKeyRotation` first.
+The script looks in the .NET Framework `machine.config` and root `web.config` files and in every `web.config` under your IIS sites. When it finds a `<machineKey>` element with explicit keys, it swaps the `validationKey` and `decryptionKey` values for new random ones of the same length. The rest of the file keeps its content, encoding and line endings. Spacing and quote style inside a tag may be tidied. Each file is backed up to `%ProgramData%\MachineKeyRotation` first, in a folder that only administrators can read, because the backups hold the old keys.
 
-Apps that share a key today will share the new key too. Elements set to AutoGenerate are listed but left alone unless you add `-IncludeAutoGenerate`. Encrypted sections are decrypted in memory, given new keys and encrypted again with the same provider, so the keys never touch the disk in plain text. The account you run it as needs access to the provider's key on each server.
+Each changed file is written to a temporary file, read back to check it, and then swapped in. If a write fails or is interrupted, the original file is still complete.
 
-You can run it on one server or on several at once with `-ComputerName`. For a web farm or any group of servers behind a load balancer, add `-WebFarm` and every member gets the same new keys. If you can't use PowerShell remoting, `-WebFarm -KeyFile` lets you run it on each server in turn. The key file can be a local path or a UNC path on a file share. With a share, every server reads the same file, so there is nothing to copy between them. Keep the share locked down to admins, turn on SMB encryption, and delete the file once every server is done.
+Apps that share a key today will share the new key too. Elements set to AutoGenerate are listed but left alone unless you add `-IncludeAutoGenerate`. Encrypted sections are decrypted in memory, given new keys and encrypted again with the same provider, so the keys never touch the disk in plain text. The account you run it as needs access to the provider's key on each server. Sections protected with the RSA provider need Windows PowerShell 5.1, because that provider does not work in PowerShell 7.
+
+A `,IsolateApps` or `,IsolateByAppId` modifier after a key is kept. If a `<machineKey>` element uses `configSource`, the script leaves the element alone and rotates the keys in the file it points to.
+
+You can run it on one server or on several at once with `-ComputerName`. For a web farm or any group of servers behind a load balancer, add `-WebFarm` and every member gets the same new keys. If you can't use PowerShell remoting, `-WebFarm -KeyFile` lets you run it on each server in turn. The key file can be a local path or a UNC path on a file share. With a share, every server reads the same file, so there is nothing to copy between them. Keep the share locked down to admins, turn on SMB encryption, and delete the file once every server is done. A local key file is restricted to administrators before any key is written to it. A key file on a share keeps the permissions of its folder.
+
+If you list servers that share a key today and leave out `-WebFarm`, the script warns you before it asks for confirmation, because each server would get a different key.
+
+## When something goes wrong
+
+- A `-Path` entry that doesn't exist on a server stops the run before anything is changed.
+- Folders the script could not search are listed as warnings before the confirmation prompt. Keys in those places are not rotated, so read the warnings. Typical causes are access denied, site content on a file share that a remote session can't reach, and IIS shared configuration that can't be read.
+- If the second phase doesn't finish on every server, the script ends with an error after it writes the log. A scheduled task or pipeline can use that to tell the rotation is incomplete.
+- A web farm rotation through `-ComputerName` can be resumed. Fix the cause and run the same command again for all members from the same folder, or with the same `-LogFolder`. The script keeps a small links file next to the log. It holds hashes only, no keys, and tells the script which members already have the new key. Every member then gets the same new key.
 
 Changing the keys signs users out, so plan for a short outage. Patch Windows and .NET Framework before you rotate, and try it in a test environment first.
 
