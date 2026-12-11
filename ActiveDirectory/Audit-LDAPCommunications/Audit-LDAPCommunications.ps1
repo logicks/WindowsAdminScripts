@@ -15,12 +15,21 @@
       Path (default) - read from a pre-exported .evtx file
       LogName        - query a live Windows event log by name
 
-    The event log file is read exactly once. Event property values are accessed by index
-    rather than per-event XML deserialisation for maximum throughput on large log files.
+    The event log is read exactly once, one event at a time, so memory use stays flat no
+    matter how large the log is. The event ID and the LDAPS ports are filtered inside the
+    event log query itself, so events on other ports are never read. Only the
+    SourceAddress, DestAddress and DestPort fields are pulled from each event, by name.
 
 .PARAMETER EventId
     Windows Filtering Platform event ID to parse. Defaults to 5156
-    (Filtering Platform Connection Permitted).
+    (Filtering Platform Connection Permitted). Only the WFP events that record both
+    a source and a destination address and port are accepted:
+      5156 - connection permitted (default)
+      5157 - connection blocked
+      5152 - packet dropped
+      5153 - packet blocked by a more restrictive filter
+    With 5157, 5152 or 5153 the report lists clients whose secure LDAP traffic was
+    blocked or dropped, rather than traffic the DCs handled.
 
 .PARAMETER ExcludedIPPath
     Path to a newline-delimited list of individual DC IP addresses. These are the
@@ -80,6 +89,8 @@
 
 .PARAMETER LdapsPorts
     Destination port numbers considered secure LDAP. Defaults to 636 and 3269.
+    Up to 20 ports are filtered inside the event log query; with more than that, every
+    event with the chosen ID is read and the ports are checked as each one is processed.
     Pass an empty array (@()) to skip port filtering when the EVTX is already pre-filtered.
 
 .PARAMETER PassThru
@@ -121,7 +132,8 @@
 
 [CmdletBinding(DefaultParameterSetName = 'ExcludedSubnet')]
 param (
-    [ValidateRange(1, 65535)]
+    # Only these WFP events carry SourceAddress, DestAddress and DestPort.
+    [ValidateSet(5152, 5153, 5156, 5157)]
     [int] $EventId = 5156,
 
     [string] $ExcludedIPPath = (Join-Path $PSScriptRoot 'ExcludeDCIPs.txt'),
@@ -139,6 +151,7 @@ param (
     [ValidateNotNullOrEmpty()]
     [string] $LogName,
 
+    [ValidateRange(1, 65535)]
     [int[]]  $LdapsPorts = @(636, 3269),
 
     [switch] $PassThru
@@ -146,6 +159,10 @@ param (
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+# Loads the System.Diagnostics.Eventing.Reader types on PowerShell 7, where they are
+# not available until the module that holds Get-WinEvent is imported.
+Import-Module Microsoft.PowerShell.Diagnostics
 
 #region HelperFunctions
 
@@ -399,20 +416,21 @@ function Invoke-LdapAudit {
         Performs a single-pass analysis of LDAP event data and returns a structured result.
 
     .DESCRIPTION
-        Reads the event log once, collecting source/destination addresses and DC-involved
-        connection pairs. Subnet filtering and DC-activity analysis are then performed
-        in memory, eliminating the second event log read present in the original script.
+        Reads the event log once as a stream, collecting the unique addresses seen and,
+        for each monitored DC, the unique addresses it talked to. Subnet filtering and
+        DC-activity analysis are then performed in memory on those sets.
 
         Performance characteristics:
-          - Event properties are accessed by positional index to avoid [xml] deserialisation
-            overhead per event. Assumes Event ID 5156 property layout:
-              [0] ProcessID  [1] Application  [2] Direction
-              [3] SourceAddress  [4] SourcePort  [5] DestAddress  [6] DestPort
+          - Events are read one at a time with EventLogReader and disposed straight away,
+            so memory depends on the number of unique addresses, not the number of events.
+          - The event ID and ports are filtered by the event log query (FilterXPath).
+          - SourceAddress, DestAddress and DestPort are selected by field name, so the
+            code does not depend on the position of fields in the event.
           - DC IP and port lookups use HashSet for O(1) membership tests.
           - Subnet membership is tested once per unique address against the network
             prefix of each range, so large ranges (e.g. a /8) cost nothing extra.
-          - Only DC-involved connection pairs are stored in memory; client-only pairs
-            are irrelevant to the DC-activity check and are discarded.
+          - Peers are only recorded for monitored DCs; client-only connections are
+            irrelevant to the DC-activity check and are discarded.
 
     .OUTPUTS
         PSCustomObject  (TypeName: LdapAuditResult)
@@ -435,54 +453,93 @@ function Invoke-LdapAudit {
     $dcHashSet = [System.Collections.Generic.HashSet[string]]::new(
         [string[]]$DcIpList, [StringComparer]::OrdinalIgnoreCase)
 
-    # Store ports as int to match the UInt16 value from event Properties
     $portHashSet = [System.Collections.Generic.HashSet[int]]::new([int[]]$LdapsPorts)
 
-    # Single-pass event log read
-    $allAddresses      = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $dcConnectionPairs = [System.Collections.Generic.List[System.Tuple[string, string]]]::new()
-    $eventCount        = 0
+    # Unique addresses seen, and for each monitored DC the unique addresses it talked to
+    $allAddresses = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $dcPeers      = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.HashSet[string]]]::new(
+        [StringComparer]::OrdinalIgnoreCase)
+    $eventCount   = 0
+    $skippedCount = 0
 
+    # Fields are selected by name, so their position in the event does not matter.
+    # A field the event does not have comes back as $null.
+    $fieldNames = 'SourceAddress', 'DestAddress', 'DestPort'
+    $selector   = [System.Diagnostics.Eventing.Reader.EventLogPropertySelector]::new(
+        [string[]]($fieldNames | ForEach-Object { "Event/EventData/Data[@Name='$_']" }))
+
+    if ($IsLiveLog) {
+        Write-Warning "Querying a live event log may be significantly slower than using a pre-exported .evtx file, particularly on busy domain controllers where the log is large and actively being written to."
+        $pathType = [System.Diagnostics.Eventing.Reader.PathType]::LogName
+    }
+    else {
+        $pathType = [System.Diagnostics.Eventing.Reader.PathType]::FilePath
+    }
+
+    $reader = $null
     try {
-        if ($IsLiveLog) {
-            Write-Warning "Querying a live event log may be significantly slower than using a pre-exported .evtx file, particularly on busy domain controllers where the log is large and actively being written to."
-            $winEvents = Get-WinEvent -LogName $EventLogPath -FilterXPath $FilterXPath -ErrorAction Stop
+        try {
+            $query  = [System.Diagnostics.Eventing.Reader.EventLogQuery]::new($EventLogPath, $pathType, $FilterXPath)
+            $reader = [System.Diagnostics.Eventing.Reader.EventLogReader]::new($query)
+            $reader.BatchSize = 512
         }
-        else {
-            $winEvents = Get-WinEvent -Path $EventLogPath -FilterXPath $FilterXPath -ErrorAction Stop
+        catch {
+            $inner = $_.Exception
+            while ($inner.InnerException) { $inner = $inner.InnerException }
+            throw "Could not open the event log '$EventLogPath': $($inner.Message)"
+        }
+
+        # ReadEvent returns $null when there are no more events, including when nothing
+        # matched at all, so an empty result needs no error handling.
+        while ($null -ne ($record = $reader.ReadEvent())) {
+            try {
+                $values = $record.GetPropertyValues($selector)
+            }
+            finally {
+                $record.Dispose()
+            }
+
+            $destPort = 0
+            if ($null -eq $values[0] -or $null -eq $values[1] -or
+                -not [int]::TryParse([string]$values[2], [ref]$destPort)) {
+                $skippedCount++
+                continue
+            }
+            $srcAddr  = [string]$values[0]
+            $destAddr = [string]$values[1]
+
+            # Backstop port filter. Normally the query has already done this, but it is
+            # needed when there were too many ports to put in the query.
+            if ($portHashSet.Count -gt 0 -and -not $portHashSet.Contains($destPort)) { continue }
+
+            $eventCount++
+            if ($srcAddr)  { [void]$allAddresses.Add($srcAddr) }
+            if ($destAddr) { [void]$allAddresses.Add($destAddr) }
+
+            # Record peers only for monitored DCs
+            foreach ($pair in @(@($destAddr, $srcAddr), @($srcAddr, $destAddr))) {
+                if ($dcHashSet.Contains($pair[0])) {
+                    if (-not $dcPeers.ContainsKey($pair[0])) {
+                        $dcPeers[$pair[0]] = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                    }
+                    [void]$dcPeers[$pair[0]].Add($pair[1])
+                }
+            }
         }
     }
-    catch {
-        if ($_.Exception.Message -like '*No events*') {
-            Write-Warning "No events matching the XPath filter were found in '$EventLogPath'."
-            $winEvents = [object[]]@()
-        }
-        else {
-            $PSCmdlet.ThrowTerminatingError($_)
-        }
-    }
-
-    foreach ($wfpEvent in $winEvents) {
-        # Index-based property access - avoids [xml] round-trip for every event.
-        # Event 5156: [3] SourceAddress  [4] SourcePort  [5] DestAddress  [6] DestPort
-        $srcAddr  = [string]$wfpEvent.Properties[3].Value
-        $destAddr = [string]$wfpEvent.Properties[5].Value
-        $destPort = [int]$wfpEvent.Properties[6].Value
-
-        # Port filter - skipped when portHashSet is empty (no port restriction)
-        if ($portHashSet.Count -gt 0 -and -not $portHashSet.Contains($destPort)) { continue }
-
-        $eventCount++
-        if ($srcAddr)  { [void]$allAddresses.Add($srcAddr) }
-        if ($destAddr) { [void]$allAddresses.Add($destAddr) }
-
-        # Retain only pairs where a monitored DC is involved
-        if ($dcHashSet.Contains($destAddr) -or $dcHashSet.Contains($srcAddr)) {
-            [void]$dcConnectionPairs.Add([System.Tuple]::Create($destAddr, $srcAddr))
-        }
+    finally {
+        if ($reader) { $reader.Dispose() }
+        $selector.Dispose()
     }
 
     Write-Verbose "Events matched (after port filter): $eventCount"
+
+    if ($skippedCount -gt 0) {
+        Write-Warning "$skippedCount event(s) were skipped because they did not contain $($fieldNames -join ', ') data."
+    }
+    if ($eventCount -eq 0) {
+        Write-Warning "No events matching the filter were found in '$EventLogPath'."
+    }
 
     # Apply subnet filter to produce the set of client IPs.
     #   Exclude: keep addresses outside every listed subnet.
@@ -503,11 +560,8 @@ function Invoke-LdapAudit {
     # Identify active DCs (communicated with at least one client IP)
     $activeDcIPs = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
-    foreach ($pair in $dcConnectionPairs) {
-        if ($clientIPs.Contains($pair.Item1) -or $clientIPs.Contains($pair.Item2)) {
-            if ($dcHashSet.Contains($pair.Item1)) { [void]$activeDcIPs.Add($pair.Item1) }
-            if ($dcHashSet.Contains($pair.Item2)) { [void]$activeDcIPs.Add($pair.Item2) }
-        }
+    foreach ($dcIp in $dcPeers.Keys) {
+        if ($clientIPs.Overlaps($dcPeers[$dcIp])) { [void]$activeDcIPs.Add($dcIp) }
     }
 
     # Collect DCs absent from secure LDAP traffic
@@ -616,7 +670,9 @@ if ($isLiveLog -and $PSBoundParameters.ContainsKey('Path')) {
 if (-not $isLiveLog -and -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
     throw "File not found for -Path: '$Path'. Export the event log to this path, pass a different file with -Path, or query a live log with -LogName."
 }
-$logSource = if ($isLiveLog) { $LogName } else { $Path }
+# EventLogReader resolves relative paths against the process directory rather than the
+# current PowerShell location, so pass it a full path.
+$logSource = if ($isLiveLog) { $LogName } else { (Resolve-Path -LiteralPath $Path).ProviderPath }
 
 # Load DC IP list - blank lines and comment lines are stripped
 [string[]]$dcIpList = Read-ListFile -FilePath $ExcludedIPPath -ParameterName 'ExcludedIPPath'
@@ -652,7 +708,24 @@ foreach ($line in (Read-ListFile -FilePath $subnetFilePath -ParameterName $subne
 
 Write-Verbose "Subnets loaded: $($subnets.Count)"
 
-$filterXPath = "*/System/EventID=$EventId"
+# Filter the event ID and the ports in the query itself, so the event log service
+# skips everything else. The service rejects queries with more than about 20 terms,
+# so with more ports than that only the event ID is filtered here and Invoke-LdapAudit
+# checks the port of each event instead.
+$maxPortsInQuery = 20
+$uniquePorts     = @($LdapsPorts | Sort-Object -Unique)
+if ($uniquePorts.Count -gt 0 -and $uniquePorts.Count -le $maxPortsInQuery) {
+    $portTerms   = ($uniquePorts | ForEach-Object { "Data[@Name='DestPort']=$_" }) -join ' or '
+    $filterXPath = "*[System[EventID=$EventId] and EventData[$portTerms]]"
+}
+else {
+    if ($uniquePorts.Count -gt $maxPortsInQuery) {
+        Write-Verbose "More than $maxPortsInQuery ports given; ports will be checked per event instead of in the query."
+    }
+    $filterXPath = "*[System[EventID=$EventId]]"
+}
+
+Write-Verbose "Event log query: $filterXPath"
 
 # Compute (pure data, no formatting)
 $auditResult = Invoke-LdapAudit `

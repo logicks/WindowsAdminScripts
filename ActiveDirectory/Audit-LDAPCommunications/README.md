@@ -8,6 +8,14 @@ Parses Windows Firewall event logs (Event ID 5156) to audit LDAP and LDAPS commu
 - Event ID 5156 must be logged. Enable the **Audit Filtering Platform Connection** (Success) advanced audit policy on the domain controllers, for example with `auditpol /set /subcategory:"Filtering Platform Connection" /success:enable`.
 - Reading the live `Security` log requires an elevated session.
 
+## How it reads the log
+
+The script asks the event log service only for events with the chosen ID on the LDAPS ports, then reads them one at a time. Memory use depends on how many unique addresses appear, not on how many events there are, so large logs are fine. If you pass more than 20 ports with `-LdapsPorts`, only the event ID is filtered in the query and the ports are checked as each event is read, because the event log service rejects longer queries.
+
+`-EventId` accepts 5156 (connection permitted, the default), 5157 (connection blocked), 5152 (packet dropped) and 5153 (packet blocked by a more restrictive filter). These are the Windows Filtering Platform events that record a source and a destination address and port. With 5157, 5152 or 5153 the report shows secure LDAP traffic that was blocked or dropped rather than traffic the DCs handled. Event 5157 needs Failure auditing on **Filtering Platform Connection**, and 5152 and 5153 need the **Filtering Platform Packet Drop** subcategory.
+
+If no events match, the script warns and reports zero events instead of failing.
+
 ## Input files
 
 By default the script looks for these files next to itself. Create the ones you need. `Get-Help .\Audit-LDAPCommunications.ps1 -Full` shows the format of each file with an example.
