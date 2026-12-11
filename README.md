@@ -2,6 +2,17 @@
 
 PowerShell scripts for Windows server administration. Scripts are grouped into folders by the product or role they work with. Each script has its own folder with a README that explains what it does, what it needs and how to run it.
 
+## Disclaimer
+
+These scripts are not made, supported or endorsed by Microsoft. They are provided as-is, without warranty of any kind, as set out in the [license](LICENSE). You use them at your own risk.
+
+Many of them change server configuration, sometimes on several servers at once. Before you run a script in production:
+
+- Read the script and its README so you know what it changes.
+- Test it thoroughly in a non-production environment that matches yours.
+- Take a backup or snapshot of anything it changes, and have a rollback plan.
+- Run it during a maintenance window where it could cause an outage.
+
 ## Scripts
 
 | Category | Script | What it does |
