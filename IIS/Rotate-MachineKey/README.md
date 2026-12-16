@@ -116,9 +116,15 @@ If several servers use one `web.config` on a file share, rotate it once. A remot
 # Preview the changes on this server
 .\Rotate-MachineKey.ps1 -WhatIf
 
-# Give every member of a web farm the same new keys
-.\Rotate-MachineKey.ps1 -ComputerName 'WEB01.contoso.com', 'WEB02.contoso.com' -WebFarm -WhatIf
+# Web farm: inventory every member first, then rotate only the files you confirmed
+$farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
+.\Rotate-MachineKey.ps1 -ComputerName $farm -WebFarm -WhatIf -PassThru
+.\Rotate-MachineKey.ps1 -ComputerName $farm -WebFarm -Path 'C:\inetpub\MyApp\web.config'
 
 # No remoting: run this on each farm member, with the key file on an admin only share
-.\Rotate-MachineKey.ps1 -WebFarm -KeyFile '\\FILESERVER\MachineKeyRotation$\farmkeys.json' -WhatIf
+.\Rotate-MachineKey.ps1 -WebFarm -KeyFile '\\FILESERVER\MachineKeyRotation$\farmkeys.json' -Path 'C:\inetpub\MyApp\web.config'
+
+# List the backups, then undo a rotation on every member
+.\Rotate-MachineKey.ps1 -ComputerName $farm -ListBackups
+.\Rotate-MachineKey.ps1 -ComputerName $farm -Revert Latest -WhatIf
 ```
