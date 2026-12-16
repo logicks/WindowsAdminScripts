@@ -40,6 +40,23 @@ Changing the keys signs users out, so plan for a short outage. Patch Windows and
 - If the second phase doesn't finish on every server, the script ends with an error after it writes the log. A scheduled task or pipeline can use that to tell the rotation is incomplete.
 - A web farm rotation through `-ComputerName` can be resumed. Fix the cause and run the same command again for all members from the same folder, or with the same `-LogFolder`. The script keeps a small links file next to the log. It holds hashes only, no keys, and tells the script which members already have the new key. Every member then gets the same new key.
 
+## Undoing a rotation
+
+Every run that changes files gets a name, which is its timestamp, such as `20261216-154812`. The script prints it at the end with the command to undo that run. The backups for the run are in `%ProgramData%\MachineKeyRotation\<run>` on each server, with a small manifest that records where each file came from.
+
+```powershell
+# List the backup runs on each server
+.\Rotate-MachineKey.ps1 -ComputerName 'WEB01.contoso.com', 'WEB02.contoso.com' -ListBackups
+
+# Check, then restore the files from one run on both servers
+.\Rotate-MachineKey.ps1 -ComputerName 'WEB01.contoso.com', 'WEB02.contoso.com' -Revert 20261216-154812 -WhatIf
+.\Rotate-MachineKey.ps1 -ComputerName 'WEB01.contoso.com', 'WEB02.contoso.com' -Revert 20261216-154812
+```
+
+`-Revert` puts back the whole files from that run, so the old keys come back. It checks every server first. If a backup is damaged, a file was changed after the rotation, or the servers don't have the same number of backups for that run, nothing is restored on any server. Add `-Force` to restore a changed file anyway, which loses the change. Files that are already restored are skipped, so you can run the same command again after a failure. Use `-Revert Latest` for the newest run that every listed server has, and `-Path` to restore only some of the files. If a file was rotated again in a later run, revert the later run first.
+
+A revert signs users out again. If you rotated because the old keys may have leaked, a revert exposes them again. The backups hold the old keys, so delete the run folders once you know you won't need them. With `-WebFarm -KeyFile` each server runs on its own, so each one gets its own run name. Revert those servers one at a time, on each server. Backups made by older versions of the script have no manifest. `-ListBackups` shows them, but you have to restore them by hand.
+
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7 on Windows. Use Windows PowerShell 5.1 if any section is encrypted with the RSA provider.

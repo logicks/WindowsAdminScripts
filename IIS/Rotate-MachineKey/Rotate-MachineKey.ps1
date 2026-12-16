@@ -16,7 +16,9 @@
          the same length. Algorithm attributes (validation=, decryption=) are unchanged. The rest of the file
          keeps its content, encoding and line endings. Spacing and quote style inside a tag may be tidied.
       4. Backs up each file before changing it (%ProgramData%\MachineKeyRotation\<timestamp> on that server,
-         readable by Administrators and SYSTEM only). The backups contain the old keys.
+         readable by Administrators and SYSTEM only). The backups contain the old keys. A manifest.json in the
+         same folder records the original path of each backup and hashes of the file before and after the
+         change, so -Revert can put the files back later.
       5. Writes each changed file to a temporary file first, reads it back to check it, and then swaps it in.
          If a write fails or is interrupted, the original file is left as it was.
 
@@ -106,6 +108,26 @@
     its folder, so limit that folder to the farm administrators. It contains secrets: transfer it securely and
     delete it from all servers when you are done.
 
+.PARAMETER ListBackups
+    Lists the backup runs on each server, read-only. Each run is named by its timestamp (yyyyMMdd-HHmmss), which
+    is also the backup folder name. For each run it shows how many files are still rotated, already restored or
+    changed since the rotation. Works locally or with -ComputerName.
+
+.PARAMETER Revert
+    Puts back the files from one rotation run, by its name (for example 20261216-154812) or Latest for the newest
+    run. Whole files are restored from the backups, so the old keys come back. Phase 1 checks every server first:
+    the backup must match its hash, and the file on disk must still be the one the rotation wrote. If any file on
+    any server fails that check, nothing is restored. With -ComputerName the run must also have the same number
+    of backups on every server, and Latest means the newest run that every listed server has. Files that were
+    already restored are skipped, so a revert that stopped half way can be run again. If the same file was
+    rotated again later, revert the later run first. With -Path, only the backups of matching files or folders
+    are restored. Supports -WhatIf and -RestartIIS.
+
+.PARAMETER Force
+    With -Revert, also restores files that were changed after the rotation (those changes are lost) and files that
+    no longer exist, and goes ahead when the servers have different numbers of backups for the run. A damaged or
+    missing backup is never restored.
+
 .PARAMETER Credential
     Optional. Domain account with local administrator rights on every target server.
 
@@ -131,7 +153,7 @@
     With -WebFarm and -ComputerName the links file used to resume an unfinished rotation is kept here too.
 
 .PARAMETER PassThru
-    Also return one object per <machineKey> element (Server, File, Location, KeyType, Encrypted, Action, KeyId) so the
+    Also return one object per <machineKey> element (Server, File, Location, KeyType, Encrypted, Action, KeyId, Run) so the
     results can be piped to Export-Csv, Out-GridView, Where-Object, etc. Without -PassThru the script only
     writes a readable console report.
 
@@ -176,6 +198,23 @@
     administrators, SMB encryption enabled): run the same command on each member; nothing needs to be copied.
     Delete the key file from the share when every member is done.
 
+.EXAMPLE
+    $farmMembers = @('WEB01.contoso.com', 'WEB02.contoso.com')
+    .\Rotate-MachineKey.ps1 -ComputerName $farmMembers -ListBackups
+    Lists the backup runs on each farm member, to find the run name for -Revert.
+
+.EXAMPLE
+    $farmMembers = @('WEB01.contoso.com', 'WEB02.contoso.com')
+    .\Rotate-MachineKey.ps1 -ComputerName $farmMembers -Revert 20261216-154812 -WhatIf
+    Checks that the files from that run can be restored on both members, without changing anything. Run it
+    again without -WhatIf to put the old keys back on both members.
+
+.EXAMPLE
+    .\Rotate-MachineKey.ps1 -Revert Latest -WhatIf
+    Shows which files the newest rotation run on this server would restore, without changing anything.
+    Run it again without -WhatIf to restore them. With -ComputerName, Latest is the newest run that every
+    listed server has.
+
 .NOTES
     Requires Windows PowerShell 5.1 or PowerShell 7 on the machine running the script, and WinRM enabled on
     the targets when -ComputerName is used. Provided as a sample, as is and without warranty. It is not
@@ -196,7 +235,19 @@
 param(
     [Parameter(ParameterSetName = 'Default')]
     [Parameter(ParameterSetName = 'WebFarmRemote', Mandatory = $true)]
+    [Parameter(ParameterSetName = 'ListBackups')]
+    [Parameter(ParameterSetName = 'Revert')]
     [string[]]$ComputerName,
+
+    [Parameter(ParameterSetName = 'ListBackups', Mandatory = $true)]
+    [switch]$ListBackups,
+
+    [Parameter(ParameterSetName = 'Revert', Mandatory = $true)]
+    [ValidatePattern('^(\d{8}-\d{6}|Latest)$')]
+    [string]$Revert,
+
+    [Parameter(ParameterSetName = 'Revert')]
+    [switch]$Force,
 
     [Parameter(ParameterSetName = 'WebFarmRemote', Mandatory = $true)]
     [Parameter(ParameterSetName = 'WebFarmKeyFile', Mandatory = $true)]
@@ -256,14 +307,14 @@ $Worker = {
         [Parameter(Mandatory = $true)]
         [hashtable]$Options
     )
-    $Mode                = [string]$Options.Mode
-    $KeyMap              = $Options.KeyMap
-    $GenerateMissing     = [bool]$Options.GenerateMissing
-    $Path                = [string[]]$Options.Path
-    $IncludeAutoGenerate = [bool]$Options.IncludeAutoGenerate
-    $Stamp               = [string]$Options.Stamp
-    $RestartIIS          = [bool]$Options.RestartIIS
-    $SkipIds             = @($Options.SkipIds | Where-Object -FilterScript { $_ })    # current keys that are already the new keys (key file mode)
+    $Mode                = [string]$Options['Mode']
+    $KeyMap              = $Options['KeyMap']
+    $GenerateMissing     = [bool]$Options['GenerateMissing']
+    $Path                = [string[]]$Options['Path']
+    $IncludeAutoGenerate = [bool]$Options['IncludeAutoGenerate']
+    $Stamp               = [string]$Options['Stamp']
+    $RestartIIS          = [bool]$Options['RestartIIS']
+    $SkipIds             = @($Options['SkipIds'] | Where-Object -FilterScript { $_ })    # current keys that are already the new keys (key file mode)
 
     Set-StrictMode -Version 2.0
     $ErrorActionPreference = 'Stop'
@@ -529,7 +580,149 @@ $Worker = {
     }
     if (-not $KeyMap) { $KeyMap = @{} }
 
+    # ---- Backups: -ListBackups and -Revert ----
+    # Every rotation run writes manifest.json next to its backups. For each changed file it records the original
+    # path, the backup file name, a hash of the backup (the file before rotation) and a hash of the file the
+    # script wrote. A revert uses those hashes to check that the backup is intact and that the file on disk is
+    # still the one the rotation wrote.
+    function Get-FileSha256([string]$File) {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $fs = [IO.File]::OpenRead($File)
+        try { $h = $sha.ComputeHash($fs) } finally { $fs.Dispose(); $sha.Dispose() }
+        -join ($h | ForEach-Object -Process { $_.ToString('x2') })
+    }
+
+    function Read-BackupManifest([string]$Folder) {
+        $m = Join-Path -Path $Folder -ChildPath 'manifest.json'
+        if (-not (Test-Path -LiteralPath $m -PathType Leaf)) { return $null }
+        $json = Get-Content -LiteralPath $m -Raw | ConvertFrom-Json
+        return @($json.Files)
+    }
+
+    function Test-InScope([string]$File) {
+        # With -Path, a revert only restores files that match a -Path entry or sit under a -Path folder.
+        if (-not $Path) { return $true }
+        foreach ($p in $Path) {
+            $full = [IO.Path]::GetFullPath($p).TrimEnd('\', '/')
+            if ($File.Equals($full, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+            if ($File.StartsWith($full + '\', [StringComparison]::OrdinalIgnoreCase) -or $File.StartsWith($full + '/', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+        return $false
+    }
+
+    function Get-BackupFileState($Entry, [string]$Folder) {
+        # Compares the backup and the file on disk with the hashes in the manifest.
+        $bak = Join-Path -Path $Folder -ChildPath ([string]$Entry.Backup)
+        if (-not (Test-Path -LiteralPath $bak -PathType Leaf)) { return 'Backup missing' }
+        if ((Get-FileSha256 -File $bak) -ne [string]$Entry.BackupHash) { return 'Backup damaged' }
+        if (-not (Test-Path -LiteralPath ([string]$Entry.File) -PathType Leaf)) { return 'File missing' }
+        $current = Get-FileSha256 -File ([string]$Entry.File)
+        if ($current -eq [string]$Entry.BackupHash) { return 'Already restored' }
+        if ($current -eq [string]$Entry.RotatedHash) { return 'Will restore' }
+        return 'Changed since rotation'
+    }
+
+    $backupRoot = Join-Path -Path $env:ProgramData -ChildPath 'MachineKeyRotation'
+    $RevertStamp = [string]$Options['RevertStamp']
+    $Force = [bool]$Options['Force']
+
+    if ($Mode -eq 'ListBackups') {
+        $runs = New-Object -TypeName 'System.Collections.Generic.List[object]'
+        try {
+            if (Test-Path -LiteralPath $backupRoot -PathType Container) {
+                foreach ($dir in @(Get-ChildItem -LiteralPath $backupRoot -Directory | Where-Object -FilterScript { $_.Name -match '^\d{8}-\d{6}$' } | Sort-Object -Property Name)) {
+                    $run = [pscustomobject]@{ Server = $env:COMPUTERNAME; Run = $dir.Name; Files = 0; Status = ''; Folder = $dir.FullName }
+                    try {
+                        $entries = Read-BackupManifest -Folder $dir.FullName
+                        if ($null -eq $entries) {
+                            $run.Files = @(Get-ChildItem -LiteralPath $dir.FullName -Filter '*.bak' -File).Count
+                            $run.Status = 'No manifest (made by an older version of the script). Restore by hand.'
+                        }
+                        else {
+                            $run.Files = $entries.Count
+                            $states = @($entries | ForEach-Object -Process { Get-BackupFileState -Entry $_ -Folder $dir.FullName })
+                            $counts = foreach ($g in ($states | Group-Object | Sort-Object -Property Name)) {
+                                $label = switch ($g.Name) {
+                                    'Will restore'           { 'still rotated' }
+                                    'Already restored'       { 'already restored' }
+                                    'Changed since rotation' { 'changed since rotation' }
+                                    default                  { $g.Name.ToLowerInvariant() }
+                                }
+                                "$($g.Count) $label"
+                            }
+                            $run.Status = $counts -join ', '
+                        }
+                    }
+                    catch { $run.Status = "Could not read the manifest ($($_.Exception.GetBaseException().Message))" }
+                    $runs.Add($run)
+                }
+            }
+        }
+        catch { $out.Error = $_.Exception.Message }
+        $out.Elements = $runs.ToArray()
+        $out.Warnings = $warnings.ToArray()
+        return $out
+    }
+
+    if ($Mode -eq 'RevertCheck' -or $Mode -eq 'Revert') {
+        $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
+        $folder = Join-Path -Path $backupRoot -ChildPath $RevertStamp
+        $frameworkConfigChanged = $false
+        try {
+            if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+                $warnings.Add("There are no backups from run $RevertStamp on this server. Nothing will be restored here.")
+            }
+            else {
+                $entries = Read-BackupManifest -Folder $folder
+                if ($null -eq $entries) {
+                    throw "The backups from run $RevertStamp have no manifest.json (they were made by an older version of the script), so the original paths are not known. Restore them by hand from $folder."
+                }
+                $inScope = @($entries | Where-Object -FilterScript { Test-InScope -File ([string]$_.File) })
+                if ($Path -and $inScope.Count -eq 0) { $warnings.Add("None of the backups from run $RevertStamp match -Path.") }
+                foreach ($entry in $inScope) {
+                    $file = [string]$entry.File
+                    $state = Get-BackupFileState -Entry $entry -Folder $folder
+                    $row = [pscustomobject]@{ Server = $env:COMPUTERNAME; Run = $RevertStamp; File = $file; State = $state; Action = '' }
+                    $restore = ($state -eq 'Will restore') -or ($Force -and ($state -eq 'Changed since rotation' -or $state -eq 'File missing'))
+                    if ($Mode -eq 'RevertCheck' -or -not $restore) {
+                        $row.Action = if ($restore) { 'Will restore' } else { $state }
+                        $rows.Add($row)
+                        continue
+                    }
+                    # Copy the backup next to the file, check it, then swap it in, the same way a rotation saves a file.
+                    $temp = "$file.mkrevert.tmp"
+                    try {
+                        Copy-Item -LiteralPath (Join-Path -Path $folder -ChildPath ([string]$entry.Backup)) -Destination $temp -Force -WhatIf:$false -Confirm:$false
+                        if ((Get-FileSha256 -File $temp) -ne [string]$entry.BackupHash) { throw 'the copy of the backup did not match its hash' }
+                        if (Test-Path -LiteralPath $file -PathType Leaf) { [IO.File]::Replace($temp, $file, [NullString]::Value) }
+                        else { Move-Item -LiteralPath $temp -Destination $file -WhatIf:$false -Confirm:$false }
+                        $row.Action = 'Restored'
+                        $out.FilesChanged++
+                        if ($file -like "$env:windir\Microsoft.NET\*") { $frameworkConfigChanged = $true }
+                    }
+                    catch { $row.Action = "Error: not restored ($($_.Exception.GetBaseException().Message))" }
+                    finally {
+                        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force -WhatIf:$false -Confirm:$false -ErrorAction SilentlyContinue }
+                    }
+                    $rows.Add($row)
+                }
+                if ($Mode -eq 'Revert' -and $out.FilesChanged -gt 0) {
+                    if ($RestartIIS) {
+                        & iisreset.exe '/restart' | Out-Null
+                        if ($LASTEXITCODE -ne 0) { $warnings.Add("iisreset /restart failed (exit code $LASTEXITCODE). Restart IIS on this server yourself.") }
+                    }
+                    elseif ($frameworkConfigChanged) { $warnings.Add('machine.config or root web.config was restored: run "iisreset /restart" (or use -RestartIIS).') }
+                }
+            }
+        }
+        catch { $out.Error = $_.Exception.Message }
+        $out.Elements = $rows.ToArray()
+        $out.Warnings = $warnings.ToArray()
+        return $out
+    }
+
     $backupFolder = Join-Path -Path $env:ProgramData -ChildPath "MachineKeyRotation\$Stamp"
+    $manifest = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $elements = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $frameworkConfigChanged = $false
 
@@ -662,11 +855,25 @@ $Worker = {
                         & icacls.exe $backupFolder '/inheritance:r' '/grant:r' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
                         if ($LASTEXITCODE -ne 0) { $warnings.Add("Could not restrict permissions on $backupFolder (icacls exit code $LASTEXITCODE). It holds the old keys, so make sure only administrators can read it.") }
                     }
-                    Copy-Item -LiteralPath $file -Destination (Join-Path -Path $backupFolder -ChildPath (($file -replace '[:\\/]', '_') + '.bak')) -Force -WhatIf:$false -Confirm:$false
+                    # Two different paths can give the same backup name (C:\a_b\web.config and C:\a\b\web.config),
+                    # so add a number when the name is taken. manifest.json records which backup belongs to which file.
+                    $bakName = ($file -replace '[:\\/]', '_') + '.bak'
+                    $n = 1
+                    while (Test-Path -LiteralPath (Join-Path -Path $backupFolder -ChildPath $bakName)) { $n++; $bakName = ($file -replace '[:\\/]', '_') + ".$n.bak" }
+                    $bakPath = Join-Path -Path $backupFolder -ChildPath $bakName
+                    Copy-Item -LiteralPath $file -Destination $bakPath -Force -WhatIf:$false -Confirm:$false
+                    $backupHash = Get-FileSha256 -File $bakPath
                     Save-XmlPreservingFormat -Doc $doc -File $file -Encoding (Get-FileEncoding -File $file -Doc $doc)
                     $out.FilesChanged++
                     $out.BackupFolder = $backupFolder
                     if ($file -like "$env:windir\Microsoft.NET\*") { $frameworkConfigChanged = $true }
+                    # Written after every file, so a run that stops half way still has a complete manifest for what it changed.
+                    $manifest.Add([pscustomobject]@{ File = $file; Backup = $bakName; BackupHash = $backupHash; RotatedHash = (Get-FileSha256 -File $file) })
+                    try {
+                        ConvertTo-Json -InputObject ([ordered]@{ Version = 1; Run = $Stamp; Server = $env:COMPUTERNAME; Files = $manifest.ToArray() }) -Depth 4 |
+                            Set-Content -LiteralPath (Join-Path -Path $backupFolder -ChildPath 'manifest.json') -Encoding UTF8 -WhatIf:$false -Confirm:$false
+                    }
+                    catch { $warnings.Add("Could not write the backup manifest in $backupFolder ($($_.Exception.GetBaseException().Message)). -Revert won't work for this run. The .bak files are still there.") }
                 }
                 catch {
                     $msg = $_.Exception.GetBaseException().Message
@@ -734,7 +941,7 @@ function Import-KeyLinks {
         }
     }
 }
-$resultProperties = @('Server', 'File', 'Location', 'KeyType', 'Encrypted', 'Action', 'KeyId')
+$resultProperties = @('Server', 'File', 'Location', 'KeyType', 'Encrypted', 'Action', 'KeyId', 'Run')
 
 function Get-Plural([int]$Count, [string]$Singular, [string]$Plural) {
     if ($Count -eq 1) { "$Count $Singular" } else { "$Count $Plural" }
@@ -861,6 +1068,171 @@ function Get-MissingTargets([object[]]$Results) {
     @($ComputerName | Where-Object -FilterScript { $answered -notcontains $_ })
 }
 
+$targetsText = if ($remote) { $ComputerName -join ', ' } else { "$env:COMPUTERNAME (local)" }
+
+# ---- -ListBackups: show the backup runs on each server (read-only) ----
+function Get-BackupRuns {
+    $list = Invoke-OnTargets -Options @{ Mode = 'ListBackups' }
+    $issues = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    foreach ($m in (Get-MissingTargets -Results $list)) { $issues.Add("${m}: no response (check WinRM, DNS, firewall and credentials)") }
+    foreach ($r in $list) {
+        if (-not $r.IsAdmin) { $issues.Add("$($r.Server): $($r.Error) The backups can only be read by administrators.") }
+        elseif ($r.Error) { $issues.Add("$($r.Server): $($r.Error)") }
+    }
+    return @{ Runs = @($list | ForEach-Object -Process { $_.Elements }); Issues = $issues.ToArray(); Servers = @($list | ForEach-Object -Process { $_.Server }) }
+}
+
+if ($ListBackups) {
+    $found = Get-BackupRuns
+    $found.Issues | ForEach-Object -Process { Write-Warning -Message $_ }
+    $runs = @($found.Runs)
+    Write-Host -Object ''
+    if ($runs.Count -eq 0) {
+        Write-Host -Object 'No machine key backups were found.' -ForegroundColor Green
+    }
+    else {
+        Write-Host -Object 'Machine key backups (one row per run and server). Use the run name with -Revert.' -ForegroundColor Cyan
+        foreach ($g in ($runs | Group-Object -Property Run | Sort-Object -Property Name -Descending)) {
+            Write-Host -Object ''
+            Write-Host -Object "  Run $($g.Name)" -ForegroundColor White
+            foreach ($r in ($g.Group | Sort-Object -Property Server)) {
+                Write-Host -Object ("    {0,-20} {1,-9}  {2}" -f $r.Server, (Get-Plural -Count $r.Files -Singular 'file' -Plural 'files'), $r.Status) -ForegroundColor Gray
+            }
+            if ($remote) {
+                $missing = @($found.Servers | Where-Object -FilterScript { @($g.Group | ForEach-Object -Process { $_.Server }) -notcontains $_ })
+                if ($missing.Count -gt 0) { Write-Host -Object "    No backups from this run on $($missing -join ', ') (nothing was changed there in that run, or the backups were deleted)." -ForegroundColor DarkGray }
+            }
+        }
+        Write-Host -Object ''
+        Write-Host -Object '  "still rotated" files can be restored with -Revert. The backups hold the old keys: delete the folders you no longer need.' -ForegroundColor DarkGray
+    }
+    Write-Host -Object ''
+    if ($PassThru) { $runs | Sort-Object -Property @('Run', 'Server') | Select-Object -Property Server, Run, Files, Status, Folder }
+    return
+}
+
+# ---- -Revert: put back the files from one rotation run ----
+if ($PSCmdlet.ParameterSetName -eq 'Revert') {
+    $revertStamp = $Revert
+    if ($Revert -eq 'Latest') {
+        $found = Get-BackupRuns
+        if ($found.Issues.Count -gt 0) {
+            $found.Issues | ForEach-Object -Process { Write-Warning -Message $_ }
+            throw 'Could not read the backups on every server. Nothing was changed.'
+        }
+        $usable = @($found.Runs | Where-Object -FilterScript { $_.Status -notlike 'No manifest*' })
+        if ($usable.Count -eq 0) { throw 'No backups that can be restored with -Revert were found. Nothing was changed.' }
+        # Latest is the newest run that every listed server has, so the servers are put back to the same point.
+        $serverCount = @($found.Servers).Count
+        $latest = @($usable | Group-Object -Property Run | Where-Object -FilterScript { @($_.Group | Select-Object -ExpandProperty Server -Unique).Count -eq $serverCount } |
+            Sort-Object -Property Name -Descending | Select-Object -First 1)
+        if ($latest.Count -eq 0) {
+            throw ('No backup run exists on every listed server, so Latest is not clear. Use -ListBackups to compare the servers, ' +
+                   'then pass a run name to -Revert. Nothing was changed.')
+        }
+        $newest = @($usable | Sort-Object -Property Run -Descending)[0].Run
+        if ($newest -ne $latest[0].Name) { Write-Warning -Message "The newest run, $newest, is not on every listed server. Using $($latest[0].Name), the newest run they all have." }
+        $revertStamp = $latest[0].Name
+        Write-Host -Object "Latest run with backups: $revertStamp" -ForegroundColor Cyan
+    }
+
+    Write-Host -Object "Phase 1: checking the backups from run $revertStamp on $targetsText ..." -ForegroundColor Cyan
+    $revertOptions = @{ Mode = 'RevertCheck'; RevertStamp = $revertStamp; Force = [bool]$Force; Path = $Path; RestartIIS = [bool]$RestartIIS }
+    $check = Invoke-OnTargets -Options $revertOptions
+
+    $problems = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    foreach ($m in (Get-MissingTargets -Results $check)) { $problems.Add("${m}: no response (check WinRM, DNS, firewall and credentials)") }
+    foreach ($r in $check) {
+        if (-not $r.IsAdmin) { $problems.Add("$($r.Server): $($r.Error) Use a domain account in the local Administrators group.") }
+        elseif ($r.Error) { $problems.Add("$($r.Server): $($r.Error)") }
+        foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.Server): $w" } }
+    }
+    $rows = @($check | ForEach-Object -Process { $_.Elements })
+    $revertHints = @{
+        'Changed since rotation' = 'The file was changed after the rotation, so restoring it would undo those changes. Add -Force to restore it anyway.'
+        'File missing'           = 'The file no longer exists. Add -Force to put the backup back in its place.'
+        'Backup missing'         = 'The backup file is gone, so this file cannot be restored.'
+        'Backup damaged'         = 'The backup no longer matches its hash, so it is not safe to restore.'
+    }
+    # With several servers, the run must have the same number of backups on each of them. Otherwise a revert
+    # would put the old keys back on some servers and not on others.
+    if ($remote) {
+        $answered = @($check | Where-Object -FilterScript { $_.IsAdmin -and -not $_.Error } | ForEach-Object -Process { $_.Server })
+        $perServer = foreach ($srv in $answered) { [pscustomobject]@{ Server = $srv; Count = @($rows | Where-Object -FilterScript { $_.Server -eq $srv }).Count } }
+        $perServer = @($perServer)
+        if (@($perServer | Select-Object -ExpandProperty Count -Unique).Count -gt 1) {
+            $countText = ($perServer | ForEach-Object -Process { "$($_.Server): $($_.Count)" }) -join ', '
+            $mismatch = "Run $revertStamp does not have the same number of backups on every server ($countText). Restoring it would leave the servers with different keys. " +
+                        'Check with -ListBackups. If these servers are not a web farm, revert them one at a time.'
+            if ($Force) { Write-Warning -Message "$mismatch Going ahead because -Force was used." }
+            else { $problems.Add("$mismatch Add -Force to restore anyway.") }
+        }
+    }
+    foreach ($row in $rows) {
+        if (@('Will restore', 'Already restored') -notcontains $row.Action) { $problems.Add("$($row.Server): $($row.File): $($row.Action). $($revertHints[$row.Action])") }
+    }
+
+    Write-Host -Object ''
+    Write-Host -Object "Phase 1: files from run $revertStamp (nothing changed yet)" -ForegroundColor Cyan
+    foreach ($sg in ($rows | Group-Object -Property Server | Sort-Object -Property Name)) {
+        Write-Host -Object "  $($sg.Name)" -ForegroundColor White
+        foreach ($row in ($sg.Group | Sort-Object -Property File)) {
+            $color = switch ($row.Action) { 'Will restore' { 'Yellow' } 'Already restored' { 'DarkGray' } default { 'Red' } }
+            Write-Host -Object ("    {0,-24} {1}" -f $row.Action, $row.File) -ForegroundColor $color
+        }
+    }
+    Write-Host -Object ''
+
+    if ($problems.Count -gt 0) {
+        $problems | ForEach-Object -Process { Write-Warning -Message $_ }
+        throw 'Phase 1 found problems. Nothing was restored.'
+    }
+    $toRestore = @($rows | Where-Object -FilterScript { $_.Action -eq 'Will restore' })
+    if ($toRestore.Count -eq 0) {
+        Write-Host -Object 'Nothing to restore. Nothing was changed.' -ForegroundColor Green
+        if ($PassThru) { $rows | Select-Object -Property Server, Run, File, Action }
+        return
+    }
+
+    Write-Warning -Message ('A revert puts the OLD machine keys back and signs users out again. If you rotated because the old keys ' +
+                            'may have leaked, they will be exposed again.')
+    if (-not $PSCmdlet.ShouldProcess($targetsText, "Restore $(Get-Plural -Count $toRestore.Count -Singular 'file' -Plural 'files') from run $revertStamp (old machine keys, users will be signed out)")) {
+        Write-Host -Object 'Preview only. Nothing was changed.' -ForegroundColor Yellow
+        if ($PassThru) { $rows | Select-Object -Property Server, Run, File, Action }
+        return
+    }
+
+    Write-Host -Object 'Phase 2: restoring ...' -ForegroundColor Cyan
+    $revertOptions.Mode = 'Revert'
+    $done = Invoke-OnTargets -Options $revertOptions
+    $restored = @($done | ForEach-Object -Process { $_.Elements })
+    foreach ($row in ($restored | Where-Object -FilterScript { $_.Action -eq 'Restored' -or $_.Action -like 'Error*' } | Sort-Object -Property Server, File)) {
+        $color = if ($row.Action -eq 'Restored') { 'Green' } else { 'Red' }
+        Write-Host -Object ("  {0}: {1}  {2}" -f $row.Server, $row.Action, $row.File) -ForegroundColor $color
+    }
+    foreach ($r in $done) {
+        foreach ($w in @($r.Warnings)) { if ($w -and $w -notlike 'There are no backups from run*') { Write-Warning -Message "$($r.Server): $w" } }
+        if ($r.Error) { Write-Warning -Message "$($r.Server): $($r.Error)" }
+    }
+
+    if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+    $logFile = Join-Path -Path $LogFolder -ChildPath "MachineKeyRevert-$stamp.csv"
+    $csvParams = @{ LiteralPath = $logFile }
+    if ($PSVersionTable.PSVersion.Major -lt 6) { $csvParams.NoTypeInformation = $true }
+    $restored | Select-Object -Property Server, Run, File, Action | Export-Csv @csvParams
+    Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
+
+    if ($PassThru) { $restored | Select-Object -Property Server, Run, File, Action }
+    $failed = @(@(Get-MissingTargets -Results $done) +
+                @($done | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { $_.Server }) +
+                @($restored | Where-Object -FilterScript { $_.Action -like 'Error*' } | ForEach-Object -Process { $_.Server }) | Sort-Object -Unique)
+    if ($failed.Count -gt 0) {
+        throw "The revert did not complete on: $($failed -join ', '). Fix the cause and run the same command again. Files that were already restored are skipped."
+    }
+    Write-Host -Object 'Revert complete. The backups are kept. Delete them when you no longer need the old keys.' -ForegroundColor Green
+    return
+}
+
 # ---- Key file mode: load the key file (if this is not the first server) ----
 $keyMap = @{}
 $skipIds = @()
@@ -900,7 +1272,6 @@ if ($useKeyFile) {
 }
 
 # ---- Phase 1: read-only inventory and permission check on every server ----
-$targetsText = if ($remote) { $ComputerName -join ', ' } else { "$env:COMPUTERNAME (local)" }
 Write-Host -Object "Phase 1: checking permissions and inventorying <machineKey> elements on $targetsText ..." -ForegroundColor Cyan
 
 $discover = Invoke-OnTargets -Options @{
@@ -1057,6 +1428,8 @@ $apply = Invoke-OnTargets -Options @{
 $keyMap.Clear()   # drop key material from this session
 
 $applied = @($apply | ForEach-Object -Process { $_.Elements })
+# The run name is the backup folder name on each server. -ListBackups shows it and -Revert takes it.
+foreach ($e in $applied) { Add-Member -InputObject $e -NotePropertyName Run -NotePropertyValue $stamp -Force }
 Write-Report -Elements $applied -Title 'Phase 2 results (changes and problems only)' -ChangesOnly
 
 foreach ($r in $apply) {
@@ -1105,6 +1478,10 @@ if ($useKeyFile) {
         Write-Host -Object "Next: copy $KeyFile securely to the same path on the next farm member and run the same command there." -ForegroundColor Yellow
         Write-Host -Object 'When every member is done, delete the key file from all servers: it contains the new keys.' -ForegroundColor Yellow
     }
+}
+if (@($apply | Where-Object -FilterScript { $_.FilesChanged -gt 0 }).Count -gt 0) {
+    $undo = if ($remote) { "-ComputerName $($ComputerName -join ', ') -Revert $stamp" } else { "-Revert $stamp" }
+    Write-Host -Object "To undo this run, put the backups back with: .\Rotate-MachineKey.ps1 $undo" -ForegroundColor DarkGray
 }
 if ($PassThru) { Get-ResultObjects -Elements $applied }
 if ($failureText) {
