@@ -64,6 +64,35 @@ Microsoft's documentation:
 - [Enable-PSRemoting](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/enable-psremoting) shows how to turn it on.
 - [about_Remote_Troubleshooting](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_remote_troubleshooting) helps when a connection fails.
 
+## Recommended steps for a web farm
+
+1. **Discover first.** Run the script with `-WhatIf -PassThru` and without `-Path` to list every `<machineKey>` element it can read on each server. Discovery reports what is in each configuration file. It doesn't tell you which element each app inherits or uses. Read the warnings and any skipped entries before you go on.
+
+   ```powershell
+   $farm = @('WEB01.contoso.com', 'WEB02.contoso.com')
+   .\Rotate-MachineKey.ps1 -WebFarm -ComputerName $farm -WhatIf -PassThru
+   ```
+
+2. **Confirm what each app uses.** For each app you plan to rotate, check where its key really comes from on every server. Check that the key ids match on the servers that should share a key. With `-WebFarm` the script also warns when a key is only on some of the servers.
+
+3. **Scope the rotation with `-Path` and preview it.** List the files you confirmed and check the preview. Then run the same command without `-WhatIf` in a maintenance window. Users are signed out and existing tokens stop working.
+
+   ```powershell
+   $paths = @('C:\inetpub\MyApp\web.config')
+   .\Rotate-MachineKey.ps1 -WebFarm -ComputerName $farm -Path $paths -WhatIf -PassThru
+   .\Rotate-MachineKey.ps1 -WebFarm -ComputerName $farm -Path $paths
+   ```
+
+Some things to know about `-Path`:
+
+- Every `-Path` entry must exist on every server, or the run stops before anything is changed.
+- With `-Path` the script doesn't look at `machine.config` or the root `web.config`. If an app takes its key from the root `web.config`, pointing `-Path` at the app's own `web.config` rotates nothing.
+- Leave `-Path` out of the real run only when you have checked that every element found on every server should be rotated. That includes the .NET Framework files, which affect every app on the server.
+
+If WinRM isn't available, run `-WhatIf -PassThru` on each server for the inventory. Then run `-WebFarm -KeyFile` on each server in turn, with the same `-Path`.
+
+If several servers use one `web.config` on a file share, rotate it once. A remote session can't reach the share, so discovery only warns about it and a UNC `-Path` stops the run. Use `-WebFarm -KeyFile` instead. The first server rotates the shared file and the others report it as already rotated.
+
 ## Examples
 
 ```powershell
