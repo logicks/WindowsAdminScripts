@@ -35,6 +35,7 @@ Many of them change server configuration, sometimes on several servers at once. 
 | Active Directory | [Audit-LDAPCommunications.ps1](ActiveDirectory/Audit-LDAPCommunications) | Finds which clients talk to your domain controllers over secure LDAP, and which domain controllers see no LDAPS traffic. |
 | .NET | [Get-DotNetCompatibility.ps1](DotNet/Get-DotNetCompatibility) | Finds running processes and installed apps that use a .NET runtime older than a target version. |
 | IIS | [Rotate-MachineKey.ps1](IIS/Rotate-MachineKey) | Replaces ASP.NET machine keys on one or more IIS servers, including web farms. |
+| IIS | [Set-ConfigRsaKey.ps1](IIS/Set-ConfigRsaKey) | Reports the RSA key size behind encrypted ASP.NET configuration and moves those sections to a new key of the size you choose. |
 | PKI | [Get-CATemplateDetails.ps1](PKI/Get-CATemplateDetails) | Counts valid issued certificates per template on your ADCS CAs and shows each template's settings and permissions. |
 
 ## Layout
@@ -51,6 +52,9 @@ DotNet/
 IIS/
     Rotate-MachineKey/
         Rotate-MachineKey.ps1
+        README.md
+    Set-ConfigRsaKey/
+        Set-ConfigRsaKey.ps1
         README.md
 PKI/
     Get-CATemplateDetails/
