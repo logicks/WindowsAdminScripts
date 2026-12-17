@@ -947,7 +947,7 @@ function Write-ServerReport($Result) {
     $sec = @($Result.Sections)
     if ($sec.Count -gt 0) {
         Write-Host -Object 'Encrypted sections:'
-        $sec | Sort-Object -Property File, Section | Format-Table -AutoSize -Wrap -Property $(if ($switchMode) { @('File', 'Section', 'Provider', 'KeySize', 'NewProvider', 'Action') } else { @('File', 'Section', 'Provider', 'KeySize', 'Action') }) | Out-String -Width 220 | Write-Host
+        $sec | Sort-Object -Property File, Section | Format-Table -AutoSize -Wrap -Property $(if ($switchMode) { @('File', 'Section', 'Provider', 'Container', 'KeySize', 'NewProvider', 'Action') } else { @('File', 'Section', 'Provider', 'Container', 'KeySize', 'Action') }) | Out-String -Width 220 | Write-Host
     }
     else { Write-Host -Object 'No encrypted sections found.' }
     foreach ($w in $Result.Warnings) { Write-Host -Object "  $w" -ForegroundColor DarkYellow }
