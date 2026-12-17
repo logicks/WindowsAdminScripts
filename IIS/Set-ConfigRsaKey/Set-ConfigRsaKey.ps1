@@ -131,6 +131,33 @@
     .\Set-ConfigRsaKey.ps1 -KeySize 3072 -Path 'C:\inetpub\MyApp\web.config' -ProviderName MyAppRsa3072 -ContainerName MyAppKey3072
     Gives one app its own 3072-bit key on this server. Other apps keep the key they use today.
 
+.EXAMPLE
+    .\Set-ConfigRsaKey.ps1 -Report -Path 'C:\inetpub\MyApp'
+    Shows only the encrypted sections in the web.config files under one app folder, and the keys behind them.
+
+.EXAMPLE
+    $farm = @('WEB01.contoso.com', 'WEB02.contoso.com')
+    .\Set-ConfigRsaKey.ps1 -ComputerName $farm -KeySize 2048 -FromProvider RsaProtectedConfigurationProvider -SetDefault
+    Moves only the sections that use the built-in RsaProtectedConfigurationProvider to a new 2048-bit key, and makes
+    the new provider the default for later "aspnet_regiis -pe" runs. Sections that use other providers are left alone.
+
+.EXAMPLE
+    $farm = @('WEB01.contoso.com', 'WEB02.contoso.com')
+    $cred = Get-Credential -Message 'Domain account with local admin rights on the web servers'
+    .\Set-ConfigRsaKey.ps1 -ComputerName $farm -Credential $cred -UseSSL -KeySize 4096 -Exportable -WhatIf
+    Previews a farm switch to an exportable 4096-bit key, using a specific admin account over WinRM HTTPS.
+    An exportable key can be copied to a new farm member later with "aspnet_regiis -px" and "-pi".
+
+.EXAMPLE
+    .\Set-ConfigRsaKey.ps1 -KeySize 4096 -Path 'D:\Sites\Billing' -SkipAppPoolAccess -GrantAccount 'CONTOSO\svc-billing'
+    Moves one app to a 4096-bit key and gives read access only to the named service account, not to the app pool
+    identities the script finds in IIS.
+
+.EXAMPLE
+    $farm = @('WEB01.contoso.com', 'WEB02.contoso.com')
+    .\Set-ConfigRsaKey.ps1 -ComputerName $farm -KeySize 4096 -AcceptDisclaimer -Confirm:$false
+    Unattended run, for example from a scheduled task or a deployment tool. Run it with -WhatIf first.
+
 .NOTES
     Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
     and test it thoroughly in a non-production environment first.
