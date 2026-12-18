@@ -34,8 +34,17 @@ Many of them change server configuration, sometimes on several servers at once. 
 | --- | --- | --- |
 | Active Directory | [Audit-LDAPCommunications.ps1](ActiveDirectory/Audit-LDAPCommunications) | Finds which clients talk to your domain controllers over secure LDAP, and which domain controllers see no LDAPS traffic. |
 | .NET | [Get-DotNetCompatibility.ps1](DotNet/Get-DotNetCompatibility) | Finds running processes and installed apps that use a .NET runtime older than a target version. |
+| IIS | [Copy-ConfigRsaKey.ps1](IIS/Copy-ConfigRsaKey) | Copies an RSA protected configuration key from one server, or from an exported key file, to other members of a web farm. |
+| IIS | [Find-PlaintextConfigSecret.ps1](IIS/Find-PlaintextConfigSecret) | Finds passwords, keys and other secrets stored in plain text in ASP.NET and IIS configuration files. |
+| IIS | [Get-AppPoolIdentityReport.ps1](IIS/Get-AppPoolIdentityReport) | Lists the account each IIS app pool runs as and flags pools that run as LocalSystem, an administrator or a shared account. |
+| IIS | [Get-IisBindingCertificate.ps1](IIS/Get-IisBindingCertificate) | Lists the certificate behind every IIS HTTPS binding and flags certificates that are expiring, weak or missing. |
+| IIS | [Protect-ConfigSection.ps1](IIS/Protect-ConfigSection) | Encrypts sections of ASP.NET configuration, such as connection strings, on one or more servers, and can decrypt them again. |
 | IIS | [Rotate-MachineKey.ps1](IIS/Rotate-MachineKey) | Replaces ASP.NET machine keys on one or more IIS servers, including web farms. |
 | IIS | [Set-ConfigRsaKey.ps1](IIS/Set-ConfigRsaKey) | Reports the RSA key size behind encrypted ASP.NET configuration and moves those sections to a new key of the size you choose. |
+| IIS | [Test-AspNetHardening.ps1](IIS/Test-AspNetHardening) | Checks ASP.NET and IIS configuration for settings that weaken security, such as debug mode, detailed errors or a disabled ViewState MAC. |
+| IIS | [Test-IisTlsConfig.ps1](IIS/Test-IisTlsConfig) | Checks the TLS protocols, cipher suites and .NET Framework TLS settings that IIS and ASP.NET apps use. |
+| IIS | [Test-MachineKeyExposure.ps1](IIS/Test-MachineKeyExposure) | Checks ASP.NET machine keys against the list of publicly disclosed keys that Microsoft published. |
+| IIS | [Update-IisBindingCertificate.ps1](IIS/Update-IisBindingCertificate) | Replaces a certificate on every IIS HTTPS binding that uses it, on one or more servers. |
 | PKI | [Get-CATemplateDetails.ps1](PKI/Get-CATemplateDetails) | Counts valid issued certificates per template on your ADCS CAs and shows each template's settings and permissions. |
 
 ## Layout
@@ -50,11 +59,38 @@ DotNet/
         Get-DotNetCompatibility.ps1
         README.md
 IIS/
+    Copy-ConfigRsaKey/
+        Copy-ConfigRsaKey.ps1
+        README.md
+    Find-PlaintextConfigSecret/
+        Find-PlaintextConfigSecret.ps1
+        README.md
+    Get-AppPoolIdentityReport/
+        Get-AppPoolIdentityReport.ps1
+        README.md
+    Get-IisBindingCertificate/
+        Get-IisBindingCertificate.ps1
+        README.md
+    Protect-ConfigSection/
+        Protect-ConfigSection.ps1
+        README.md
     Rotate-MachineKey/
         Rotate-MachineKey.ps1
         README.md
     Set-ConfigRsaKey/
         Set-ConfigRsaKey.ps1
+        README.md
+    Test-AspNetHardening/
+        Test-AspNetHardening.ps1
+        README.md
+    Test-IisTlsConfig/
+        Test-IisTlsConfig.ps1
+        README.md
+    Test-MachineKeyExposure/
+        Test-MachineKeyExposure.ps1
+        README.md
+    Update-IisBindingCertificate/
+        Update-IisBindingCertificate.ps1
         README.md
 PKI/
     Get-CATemplateDetails/
