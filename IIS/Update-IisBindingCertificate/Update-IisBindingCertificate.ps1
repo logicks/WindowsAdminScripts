@@ -313,25 +313,31 @@ $Worker = {
     }
 
     function Get-HttpSysCertificate([object]$Binding) {
-        # HTTP.sys keeps its SSL settings in the registry, the same list "netsh http show sslcert" shows.
-        $root = 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters'
+        # Asks HTTP.sys for the SSL setting of the binding, the same as "netsh http show sslcert". Newer Windows
+        # versions don't always keep these in the registry, so netsh is the reliable source. The labels in its
+        # output are translated, so values are read by position and pattern: host or IP and port, certificate
+        # hash, application ID, then certificate store name.
         $candidates = @()
-        if ($Binding.Sni) { $candidates = @(@{ Key = "$root\SslSniBindingInfo\$($Binding.HostName):$($Binding.Port)"; Name = "hostnameport=$($Binding.HostName):$($Binding.Port)" }) }
+        if ($Binding.Ccs) { $candidates = @("ccs=$($Binding.Port)") }
+        elseif ($Binding.Sni) { $candidates = @("hostnameport=$($Binding.HostName):$($Binding.Port)") }
         else {
             $ip = if (-not $Binding.Ip -or $Binding.Ip -eq '*') { '0.0.0.0' } else { $Binding.Ip }
-            $candidates += @{ Key = "$root\SslBindingInfo\$($ip):$($Binding.Port)"; Name = "ipport=$($ip):$($Binding.Port)" }
-            if ($ip -ne '0.0.0.0' -and $ip -notlike '`[*') { $candidates += @{ Key = "$root\SslBindingInfo\0.0.0.0:$($Binding.Port)"; Name = "ipport=0.0.0.0:$($Binding.Port)" } }
+            $candidates += "ipport=$($ip):$($Binding.Port)"
+            if ($ip -ne '0.0.0.0' -and $ip -notlike '`[*') { $candidates += "ipport=0.0.0.0:$($Binding.Port)" }
         }
         foreach ($c in $candidates) {
-            if (-not (Test-Path -LiteralPath $c.Key)) { continue }
-            $v = Get-ItemProperty -LiteralPath $c.Key
-            $hash = if ($v.PSObject.Properties['SslCertHash'] -and $v.SslCertHash) { -join ($v.SslCertHash | ForEach-Object -Process { $_.ToString('X2') }) } else { '' }
-            $store = if ($v.PSObject.Properties['SslCertStoreName']) { [string]$v.SslCertStoreName } else { '' }
-            return [pscustomobject]@{ Key = $c.Name; RegistryKey = $c.Key; Hash = $hash; Store = $store }
+            $text = @(& netsh.exe http show sslcert $c 2>$null)
+            if ($LASTEXITCODE -ne 0) { continue }
+            $values = @($text | Where-Object -FilterScript { $_ -match '^\s{2,}\S.*?:\s' } | ForEach-Object -Process { ($_ -split ':\s', 2)[1].Trim() })
+            $hashIndex = -1
+            for ($k = 0; $k -lt $values.Count; $k++) { if ($values[$k] -match '^[0-9A-Fa-f]{40,}$') { $hashIndex = $k; break } }
+            if ($hashIndex -lt 0) { continue }
+            $appId = if ($values.Count -gt $hashIndex + 1 -and $values[$hashIndex + 1] -match '^\{[0-9A-Fa-f-]{36}\}$') { $values[$hashIndex + 1] } else { '' }
+            $store = if ($values.Count -gt $hashIndex + 2 -and $values[$hashIndex + 2] -match '^[A-Za-z]+$') { $values[$hashIndex + 2] } else { '' }
+            return [pscustomobject]@{ Key = $c; Hash = $values[$hashIndex].ToUpperInvariant(); Store = $store; AppId = $appId }
         }
-        return [pscustomobject]@{ Key = $candidates[0].Name; RegistryKey = ''; Hash = ''; Store = '' }
+        return [pscustomobject]@{ Key = $candidates[0]; Hash = ''; Store = ''; AppId = '' }
     }
-
     function Get-CertificateFromStore([string]$Thumbprint, [string]$Store) {
         $s = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Store -ArgumentList @($Store, [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine)
         try {
@@ -530,11 +536,7 @@ $Worker = {
             foreach ($t in @($targets | Where-Object -FilterScript { $_.Action -eq 'Updated' })) {
                 $now = Get-HttpSysCertificate -Binding $t.Info
                 if ($now.Hash -eq $New) { continue }
-                $appId = '{4dc3e181-e14b-4a21-b022-59fc669b0914}'    # IIS
-                if ($now.RegistryKey) {
-                    $v = Get-ItemProperty -LiteralPath $now.RegistryKey
-                    if ($v.PSObject.Properties['AppId'] -and $v.AppId) { $appId = ([guid][byte[]]$v.AppId).ToString('B') }
-                }
+                $appId = if ($now.AppId) { $now.AppId } else { '{4dc3e181-e14b-4a21-b022-59fc669b0914}' }    # IIS
                 $verb = if ($now.Hash) { 'update' } else { 'add' }
                 $result = & netsh.exe http $verb sslcert $now.Key "certhash=$New" "certstorename=$Store" "appid=$appId" 2>&1
                 if ($LASTEXITCODE -ne 0) { $t.Action = "Failed: netsh http $verb sslcert $($now.Key) returned: $(($result | Out-String).Trim())" }
