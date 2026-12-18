@@ -575,7 +575,8 @@ $Worker = {
         $m = Join-Path -Path $Folder -ChildPath 'manifest.json'
         if (-not (Test-Path -LiteralPath $m -PathType Leaf)) { return $null }
         $json = Get-Content -LiteralPath $m -Raw | ConvertFrom-Json
-        return @($json.Files)
+        # The comma keeps a list of one file as a list, so .Count works on it.
+        return , @($json.Files)
     }
 
     function Test-InScope([string]$File) {
