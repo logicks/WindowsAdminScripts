@@ -48,12 +48,6 @@
 .PARAMETER ConfigurationName
     Optional remoting endpoint (session configuration). Default: microsoft.powershell.
 
-.PARAMETER LogFolder
-    Optional. Also writes the results on the machine running the script. A path ending in .json is written as
-    that JSON file. Any other path is a folder, and a CSV file is written in it.
-
-.PARAMETER PassThru
-    No longer needed, because the objects are always returned. Kept so existing commands still run.
 
 .PARAMETER AcceptDisclaimer
     Skips the disclaimer prompt so the script can run unattended.
@@ -70,6 +64,10 @@
 .EXAMPLE
     Get-IisBindingCertificate -ComputerName $farm | Where-Object Thumbprint -eq $old | Update-IisBindingCertificate -NewThumbprint $new
     Moves every binding on the farm that uses the old certificate to the new one.
+
+.EXAMPLE
+    Get-IisBindingCertificate -ComputerName $farm | Export-Csv -Path .\certificates.csv -NoTypeInformation
+    Saves the results for Excel. Use ConvertTo-Json -Depth 4 for a JSON file.
 
 .EXAMPLE
     Get-IisBindingCertificate -ComputerName $farm | Format-List Site, Binding, Severity, Findings
@@ -98,9 +96,6 @@ param(
 
     [string]$ConfigurationName,
 
-    [string]$LogFolder,
-
-    [switch]$PassThru,
 
     [switch]$AcceptDisclaimer
 )
@@ -223,8 +218,5 @@ end {
             $row
         }
     }
-    if ($LogFolder) {
-        $logFile = Write-ResultLog -Path $LogFolder -BaseName 'IisCertificates' -Stamp (Get-Date -Format 'yyyyMMdd-HHmmss') -Rows $rows.ToArray() -Property ComputerName, Site, Binding, HostName, Sni, Ccs, Severity, Thumbprint, Subject, Issuer, NotAfter, DaysLeft, KeyAlgorithm, KeySize, Signature, Findings
-        Write-Verbose -Message "Log: $logFile"
-    }
+
 }

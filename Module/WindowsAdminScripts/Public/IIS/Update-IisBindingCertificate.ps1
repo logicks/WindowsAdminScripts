@@ -67,9 +67,8 @@
     Optional remoting endpoint (session configuration). Default: microsoft.powershell.
 
 .PARAMETER LogFolder
-    Where the log is written on the machine running the script. A path ending in .json is written as that JSON
-    file. Any other path is a folder, and a CSV file is written in it. Default: IisCertificateUpdateLogs in the
-    current folder.
+    Folder for the CSV audit log on the machine running the script. A log is written for every run that changes
+    something. Default: IisCertificateUpdateLogs in the current folder.
 
 .PARAMETER PassThru
     With -WhatIf, also return the bindings that would change. After a change the results are always returned.

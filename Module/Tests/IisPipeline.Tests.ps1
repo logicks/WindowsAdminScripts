@@ -97,24 +97,11 @@ Describe 'Get-IisBindingCertificate' {
         Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { @($ComputerName).Count -eq 2 }
     }
 
-    It 'writes a CSV only when -LogFolder is given' {
-        $folder = Join-Path -Path $TestDrive -ChildPath 'logs'
-        $null = Get-IisBindingCertificate -ComputerName WEB01 -LogFolder $folder -AcceptDisclaimer
-        @(Get-ChildItem -Path $folder -Filter '*.csv').Count | Should -Be 1
-    }
-
-    It 'writes JSON when -LogFolder ends in .json, with the findings as a list' {
-        $file = Join-Path -Path $TestDrive -ChildPath 'out\certs.JSON'
-        $null = Get-IisBindingCertificate -ComputerName WEB01 -LogFolder $file -AcceptDisclaimer
-        $text = Get-Content -LiteralPath $file -Raw
-        $data = @(ConvertFrom-Json -InputObject $text | ForEach-Object { $_ })
-        $data.Count | Should -Be 2
-        @($data | Where-Object Site -EQ 'Shop')[0].Findings | Should -Contain 'Medium: expires in 10 days'
-        $text | Should -Match '"NotAfter":\s*"\d{4}-\d{2}-\d{2}T'
-    }
-
-    It 'still accepts -PassThru' {
-        @(Get-IisBindingCertificate -ComputerName WEB01 -PassThru -AcceptDisclaimer).Count | Should -Be 2
+    It 'writes no files of its own' {
+        Push-Location -Path $TestDrive
+        try { $null = Get-IisBindingCertificate -ComputerName WEB01 -AcceptDisclaimer }
+        finally { Pop-Location }
+        @(Get-ChildItem -Path $TestDrive -Recurse -File).Count | Should -Be 0
     }
 }
 
@@ -146,10 +133,12 @@ Describe 'Update-IisBindingCertificate' {
         Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' }
     }
 
-    It 'writes its log as JSON when -LogFolder ends in .json' {
-        $file = Join-Path -Path $TestDrive -ChildPath 'update.json'
-        $null = Update-IisBindingCertificate -ComputerName WEB01 -OldThumbprint $old -NewThumbprint $new -LogFolder $file -Confirm:$false -AcceptDisclaimer 6>$null
-        @(ConvertFrom-Json -InputObject (Get-Content -LiteralPath $file -Raw) | ForEach-Object { $_ }).Count | Should -Be 2
+    It 'writes a CSV audit log of the change' {
+        $folder = Join-Path -Path $TestDrive -ChildPath 'audit'
+        $null = Update-IisBindingCertificate -ComputerName WEB01 -OldThumbprint $old -NewThumbprint $new -LogFolder $folder -Confirm:$false -AcceptDisclaimer 6>$null
+        $log = @(Get-ChildItem -Path $folder -Filter 'IisCertificateUpdate-*.csv')
+        $log.Count | Should -Be 1
+        @(Import-Csv -LiteralPath $log[0].FullName | Where-Object Action -EQ 'Updated').Count | Should -Be 2
     }
 
     It 'changes nothing with -WhatIf' {
