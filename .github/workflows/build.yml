@@ -33,3 +33,27 @@ jobs:
         run: |
           Import-Module ./Module/WindowsAdminScripts/WindowsAdminScripts.psd1 -DisableNameChecking -ErrorAction Stop
           Get-Command -Module WindowsAdminScripts | Format-Table -Property Name
+
+      - name: Pester tests (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module -Name Pester -MinimumVersion 5.5 -Scope CurrentUser -Force -SkipPublisherCheck
+          Import-Module -Name Pester -MinimumVersion 5.5
+          $config = New-PesterConfiguration
+          $config.Run.Path = '.\Module\Tests'
+          $config.Run.Exit = $true
+          $config.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $config
+
+      - name: Pester tests (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module -Name Pester -MinimumVersion 5.5 -Scope CurrentUser -Force -SkipPublisherCheck
+          Import-Module -Name Pester -MinimumVersion 5.5
+          $config = New-PesterConfiguration
+          $config.Run.Path = './Module/Tests'
+          $config.Run.Exit = $true
+          $config.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $config
