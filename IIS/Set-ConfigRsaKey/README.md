@@ -2,7 +2,7 @@
 
 Shows which RSA keys protect the encrypted sections in your ASP.NET configuration, and moves those sections to a new RSA key of the size you pick.
 
-ASP.NET can encrypt sections such as `connectionStrings` or `machineKey` with protected configuration. The RSA provider keeps its key in a Windows machine key container, which is `NetFrameworkConfigurationKey` unless someone set up their own. When `aspnet_regiis` creates that key without a size, Windows makes it 2048 bits. Older servers may still have 1024-bit keys. An RSA key can't be resized, so moving to a bigger key takes a new key container, a new provider that uses it, and encrypting each section again. This script does all of that, on one server or a whole web farm.
+ASP.NET can encrypt sections such as `connectionStrings` or `machineKey` with protected configuration. The RSA provider keeps its key in a Windows machine key container, which is `NetFrameworkConfigurationKey` unless someone set up their own. When `aspnet_regiis` creates that key without a size, Windows makes it 2048 bits. Older servers may still have 1024-bit keys. `aspnet_regiis -pc -size` doesn't always use the size you give it, so check the result with `-Report`. An RSA key can't be resized, so moving to a bigger key takes a new key container, a new provider that uses it, and encrypting each section again. This script does all of that, on one server or a whole web farm.
 
 ## Report
 
