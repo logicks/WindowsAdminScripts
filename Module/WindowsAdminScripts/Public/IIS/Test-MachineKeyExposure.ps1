@@ -18,10 +18,17 @@
 
     Keys set to AutoGenerate are made by Windows for each server and can't be on the list.
 
+    It returns one object per <machineKey> element, with Disclosed set when either key is on the list. Elements
+    from Get-MachineKey can be piped in instead of server names. They are then checked on the machine running
+    the script, without reading the servers again. The objects can be piped on to Rotate-MachineKey.
+
     If a key is on the list, treat the server as possibly compromised. Check it for signs of compromise first, then
     replace the key with Rotate-MachineKey.ps1. Rotating the key alone does not remove a backdoor an attacker may
     already have left. See "Code injection attacks using publicly disclosed ASP.NET machine keys" on the Microsoft
     Security Blog.
+
+.PARAMETER InputObject
+    Elements from Get-MachineKey, or server names. Takes pipeline input.
 
 .PARAMETER ComputerName
     Servers to check through PowerShell remoting. Without it the local server is checked.
@@ -48,12 +55,6 @@
 .PARAMETER ConfigurationName
     Optional remoting endpoint (session configuration). Default: microsoft.powershell.
 
-.PARAMETER LogFolder
-    Where the CSV log is written on the machine running the script. It holds no key values.
-
-.PARAMETER PassThru
-    Also return one object per key.
-
 .PARAMETER AcceptDisclaimer
     Skips the disclaimer prompt so the script can run unattended.
 
@@ -70,6 +71,10 @@
     .\Test-MachineKeyExposure.ps1 -HashListPath 'D:\Tools\MachineKeys.csv' -Path 'D:\Sites'
     Checks the web.config files under D:\Sites with a hash list that was copied to the server by hand.
 
+.EXAMPLE
+    Get-MachineKey -ComputerName $farm | Test-MachineKeyExposure | Where-Object Disclosed | Rotate-MachineKey -WebFarm
+    Replaces every disclosed key on the farm, with the same new key on every member.
+
 .NOTES
     Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
     and test it thoroughly in a non-production environment first.
@@ -82,6 +87,9 @@
 #>
 [CmdletBinding()]
 param(
+    [Parameter(ValueFromPipeline = $true)]
+    [object]$InputObject,
+
     [string[]]$ComputerName,
 
     [string[]]$Path,
@@ -98,180 +106,94 @@ param(
 
     [string]$ConfigurationName,
 
-    [string]$LogFolder = (Join-Path -Path (Get-Location).Path -ChildPath 'MachineKeyExposureLogs'),
-
-    [switch]$PassThru,
-
     [switch]$AcceptDisclaimer
 )
 
-Set-StrictMode -Version 2.0
-$ErrorActionPreference = 'Stop'
-
-if (-not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)) {
-    return
-}
-
-$remote = [bool]$ComputerName
-
-# ---- The hash list ----
-if ($HashListPath) {
-    $csvText = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $HashListPath).ProviderPath)
-}
-else {
-    Write-Host -Object "Downloading the hash list from $HashListUri ..." -ForegroundColor Cyan
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    try { $csvText = (Invoke-WebRequest -Uri $HashListUri -UseBasicParsing).Content }
-    catch { throw "The hash list could not be downloaded ($($_.Exception.Message)). Download MachineKeys.csv yourself and use -HashListPath." }
-    if ($csvText -is [byte[]]) { $csvText = [Text.Encoding]::UTF8.GetString($csvText) }
-}
-$hashes = @([regex]::Matches($csvText, '\b[0-9A-Fa-f]{64}\b') | ForEach-Object -Process { $_.Value.ToLowerInvariant() } | Sort-Object -Unique)
-if ($hashes.Count -lt 100) { throw "The hash list has only $($hashes.Count) hashes. Check that it is Microsoft's MachineKeys.csv." }
-Write-Host -Object "The hash list has $($hashes.Count) key hashes."
-
-#region Worker: runs on each target server (locally or through Invoke-Command) -------------------------------
-$Worker = {
-    param(
-        [Parameter(Mandatory = $true)]
-        [hashtable]$Options
-    )
-    $Path = [string[]]@($Options['Path'] | Where-Object -FilterScript { $_ })
-    $disclosed = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, [string[]]$Options['Hashes'])
-
+begin {
+    # Errors for single servers follow the caller's -ErrorAction, while the script itself stops on any error.
+    $callerErrorAction = $ErrorActionPreference
     Set-StrictMode -Version 2.0
     $ErrorActionPreference = 'Stop'
 
-    $warnings = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    $missingPaths = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $isAdmin = (New-Object -TypeName System.Security.Principal.WindowsPrincipal -ArgumentList @(, $identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    $out = [pscustomobject]@{ Server = $env:COMPUTERNAME; Rows = @(); Warnings = @(); Error = '' }
-    if (-not $isAdmin) {
-        $out.Error = "Session for '$($identity.Name)' is not running with administrator rights on this server."
-        return $out
-    }
-    $canDecrypt = $PSVersionTable.PSEdition -eq 'Desktop'
-    if ($canDecrypt) { Add-Type -AssemblyName System.Configuration }
-    $rsaTypeName = 'System.Configuration.RsaProtectedConfigurationProvider'
-    $dpapiTypeName = 'System.Configuration.DpapiProtectedConfigurationProvider'
+    $accepted = Confirm-Disclaimer -Accepted:$AcceptDisclaimer
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.MachineKeyExposure'
+    $elements = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    $computers = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    foreach ($c in @($ComputerName)) { if ($c) { $computers.Add($c) } }
+    $failedServers = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
-#@include framework
+#@include machinekeyworker
+}
 
-#@include providers
+process {
+    if (-not $accepted -or $null -eq $InputObject) { return }
+    if ($InputObject -is [string]) { $computers.Add($InputObject); return }
+    $p = $InputObject.PSObject.Properties
+    if ($p['ValidationKeyHash'] -and $p['DecryptionKeyHash']) { $elements.Add($InputObject); return }
+    if ($p['ComputerName'] -and $InputObject.ComputerName) { $computers.Add([string]$InputObject.ComputerName); return }
+    throw "Test-MachineKeyExposure can't use the piped object: it is not an element from Get-MachineKey or a server name."
+}
 
-#@include iis
+end {
+    if (-not $accepted) { return }
 
-#@include files
-
-#@include xml
-
-    function Get-KeyHash([string]$Key) {
-        # Same as Microsoft's list: SHA-256 of the key in upper case, as UTF-8.
-        $sha = [System.Security.Cryptography.SHA256]::Create()
-        try { $h = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Key.ToUpperInvariant())) } finally { $sha.Dispose() }
-        -join ($h | ForEach-Object -Process { $_.ToString('x2') })
-    }
-
-    $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
-    function Test-MachineKeyNode([System.Xml.XmlElement]$Node, [string]$File, [string]$Location, [bool]$Encrypted) {
-        foreach ($kind in @('validationKey', 'decryptionKey')) {
-            $raw = $Node.GetAttribute($kind)
-            $key = ($raw -split ',')[0].Trim()
-            $row = [pscustomobject]@{ Server = $env:COMPUTERNAME; File = $File; Location = $Location; KeyType = $kind; Encrypted = $Encrypted; KeyId = ''; Result = '' }
-            if (-not $key -or $key -like 'AutoGenerate*') { $row.Result = 'AutoGenerate (not on the list)' }
-            elseif ($key -notmatch '^[0-9A-Fa-f]+$') { $row.Result = 'Not a hex key, not checked' }
-            else {
-                $h = Get-KeyHash -Key $key
-                $row.KeyId = $h.Substring(0, 12)
-                $row.Result = if ($disclosed.Contains($h)) { 'DISCLOSED' } else { 'Not on the list' }
-            }
-            $rows.Add($row)
-        }
-    }
-
-    try {
-        $queue = New-Object -TypeName 'System.Collections.Generic.Queue[string]'
-        $queued = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, [StringComparer]::OrdinalIgnoreCase)
-        foreach ($f in @(Get-ConfigFiles)) { if ($queued.Add($f)) { $queue.Enqueue($f) } }
-        if ($missingPaths.Count -gt 0) { throw "These -Path entries were not found on this server: $($missingPaths -join ', ')." }
-        while ($queue.Count -gt 0) {
-            $file = $queue.Dequeue()
-            $doc = New-Object -TypeName System.Xml.XmlDocument
-            try { $doc.Load($file) }
-            catch { $warnings.Add("$file is not valid XML and was skipped ($($_.Exception.GetBaseException().Message))."); continue }
-            foreach ($node in @($doc.SelectNodes("//*[local-name()='machineKey']"))) {
-                $location = Get-SectionName -Node $node
-                if ($node.HasAttribute('configSource')) {
-                    $target = Join-Path -Path (Split-Path -Path $file -Parent) -ChildPath $node.GetAttribute('configSource')
-                    if ((Test-Path -LiteralPath $target -PathType Leaf) -and $queued.Add($target)) { $queue.Enqueue($target) }
-                    elseif (-not (Test-Path -LiteralPath $target -PathType Leaf)) { $warnings.Add("$file points to $target with configSource, but that file was not found.") }
-                    continue
-                }
-                $providerName = $node.GetAttribute('configProtectionProvider')
-                if (-not $providerName) { Test-MachineKeyNode -Node $node -File $file -Location $location -Encrypted $false; continue }
-                if (-not $canDecrypt) {
-                    $rows.Add([pscustomobject]@{ Server = $env:COMPUTERNAME; File = $file; Location = $location; KeyType = ''; Encrypted = $true; KeyId = ''; Result = 'Encrypted, not checked: needs Windows PowerShell 5.1' })
-                    continue
-                }
-                try {
-                    $settings = Find-ProviderSettings -Name $providerName -Doc $doc
-                    if (-not $settings) { throw "the provider '$providerName' is not defined" }
-                    $encryptedData = $node.SelectSingleNode("*[local-name()='EncryptedData']")
-                    $plain = (New-Provider -Name $providerName -Settings $settings).Decrypt($encryptedData)
-                    $plainDoc = New-Object -TypeName System.Xml.XmlDocument
-                    $plainDoc.LoadXml($plain.OuterXml)
-                    Test-MachineKeyNode -Node $plainDoc.DocumentElement -File $file -Location $location -Encrypted $true
-                }
-                catch {
-                    $rows.Add([pscustomobject]@{ Server = $env:COMPUTERNAME; File = $file; Location = $location; KeyType = ''; Encrypted = $true; KeyId = ''; Result = "Encrypted, not checked: $($_.Exception.GetBaseException().Message)" })
-                }
+    # Read the servers when no elements were piped in.
+    if ($elements.Count -eq 0 -and -not ($MyInvocation.ExpectingInput -and $computers.Count -eq 0)) {
+        $options = @{ Mode = 'Discover'; KeyMap = @{}; SkipIds = @(); GenerateMissing = $false; Path = $Path; IncludeAutoGenerate = $true; Stamp = ''; RestartIIS = $false }
+        $run = Invoke-RemoteWorker -ComputerName @($computers | Select-Object -Unique) -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+        foreach ($m in $run.Missing) { Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction; $failedServers.Add($m) }
+        foreach ($r in $run.Results) {
+            if ($r.Error) { Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; $failedServers.Add($r.ComputerName); continue }
+            foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.ComputerName): $w" } }
+            foreach ($e in @($r.Elements | Sort-Object -Property File, Location)) {
+                $note = if ($e.Action -eq 'Will rotate') { '' } else { $e.Action -replace '^(Skipped|Not changed): ', '' }
+                $elements.Add([pscustomobject]@{
+                    ComputerName = $r.ComputerName; Server = $e.Server; File = $e.File; Location = $e.Location; KeyType = $e.KeyType
+                    Encrypted = $e.Encrypted; KeyId = $e.KeyId; ValidationKeyHash = $e.ValidationKeyHash; DecryptionKeyHash = $e.DecryptionKeyHash; Note = $note
+                })
             }
         }
     }
-    catch { $out.Error = $_.Exception.Message }
-    $out.Rows = $rows.ToArray()
-    $out.Warnings = @($warnings | Select-Object -Unique)
-    return $out
-}
-#endregion
-
-#region Main --------------------------------------------------------------------------------------------------
-#@include remoting
-
-$targetsText = if ($remote) { $ComputerName -join ', ' } else { "$env:COMPUTERNAME (local)" }
-Write-Host -Object "Checking $targetsText ..." -ForegroundColor Cyan
-$results = Invoke-OnTargets -Options @{ Path = $Path; Hashes = $hashes }
-
-$rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
-foreach ($r in $results) {
-    Write-Host -Object ''
-    Write-Host -Object "=== $($r.Server) ===" -ForegroundColor Cyan
-    if ($r.Error) { Write-Host -Object "Error: $($r.Error)" -ForegroundColor Red }
-    $found = @($r.Rows)
-    if ($found.Count -gt 0) { $found | Sort-Object -Property File, Location, KeyType | Format-Table -AutoSize -Wrap -Property Result, KeyType, Location, Encrypted, KeyId, File | Out-String -Width 220 | Write-Host }
-    elseif (-not $r.Error) { Write-Host -Object 'No <machineKey> elements found.' }
-    foreach ($d in @($found | Where-Object -FilterScript { $_.Result -eq 'DISCLOSED' })) {
-        Write-Host -Object "  DISCLOSED: the $($d.KeyType) in $($d.File) ($($d.Location)) is on Microsoft's list of public keys." -ForegroundColor Red
+    if ($elements.Count -eq 0) {
+        if ($failedServers.Count -gt 0) { throw "The check did not finish on: $(($failedServers | Select-Object -Unique) -join ', ')." }
+        return
     }
-    foreach ($w in $r.Warnings) { Write-Host -Object "  $w" -ForegroundColor DarkYellow }
-    foreach ($x in $found) { $rows.Add($x) }
-}
-$missing = @(Get-MissingTargets -Results $results)
-foreach ($m in $missing) { Write-Warning -Message "$m did not answer." }
 
-if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force | Out-Null }
-$logFile = Join-Path -Path $LogFolder -ChildPath "MachineKeyExposure-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv"
-$rows | Select-Object -Property Server, File, Location, KeyType, Encrypted, KeyId, Result | Export-Csv -LiteralPath $logFile -NoTypeInformation
-$exposed = @($rows | Where-Object -FilterScript { $_.Result -eq 'DISCLOSED' })
-Write-Host -Object ''
-if ($exposed.Count -gt 0) {
-    Write-Host -Object "$($exposed.Count) disclosed keys found. Check those servers for signs of compromise, then replace the keys with Rotate-MachineKey.ps1." -ForegroundColor Red
-}
-else { Write-Host -Object 'No disclosed keys found.' -ForegroundColor Green }
-Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
-if ($PassThru) { $rows | Select-Object -Property Server, File, Location, KeyType, Encrypted, KeyId, Result }
+    # ---- The hash list ----
+    if ($HashListPath) {
+        $csvText = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $HashListPath).ProviderPath)
+    }
+    else {
+        Write-Verbose -Message "Downloading the hash list from $HashListUri"
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        try { $csvText = (Invoke-WebRequest -Uri $HashListUri -UseBasicParsing).Content }
+        catch { throw "The hash list could not be downloaded ($($_.Exception.Message)). Download MachineKeys.csv yourself and use -HashListPath." }
+        if ($csvText -is [byte[]]) { $csvText = [Text.Encoding]::UTF8.GetString($csvText) }
+    }
+    $hashes = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, [string[]]@([regex]::Matches($csvText, '\b[0-9A-Fa-f]{64}\b') | ForEach-Object -Process { $_.Value.ToLowerInvariant() }))
+    if ($hashes.Count -lt 100) { throw "The hash list has only $($hashes.Count) hashes. Check that it is Microsoft's MachineKeys.csv." }
+    Write-Verbose -Message "The hash list has $($hashes.Count) key hashes."
 
-$failedServers = @($missing) + @($results | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { $_.Server })
-if ($failedServers.Count -gt 0) { throw "The check did not finish on: $($failedServers -join ', ')." }
-if ($FailOnExposure -and $exposed.Count -gt 0) { throw "$($exposed.Count) publicly disclosed machine keys were found." }
-#endregion
+    $exposed = 0
+    foreach ($e in $elements) {
+        $which = @()
+        if ($e.ValidationKeyHash -and $hashes.Contains(([string]$e.ValidationKeyHash).ToLowerInvariant())) { $which += 'validationKey' }
+        if ($e.DecryptionKeyHash -and $hashes.Contains(([string]$e.DecryptionKeyHash).ToLowerInvariant())) { $which += 'decryptionKey' }
+        $checked = [bool]($e.ValidationKeyHash -or $e.DecryptionKeyHash)
+        $result = if ($which.Count -gt 0) { 'DISCLOSED' } elseif ($checked) { 'Not on the list' } elseif ($e.KeyType -eq 'AutoGenerate') { 'AutoGenerate (not on the list)' } else { "Not checked$(if ($e.Note) { ": $($e.Note)" })" }
+        if ($which.Count -gt 0) {
+            $exposed++
+            Write-Warning -Message "$($e.ComputerName): the $($which -join ' and ') in $($e.File) ($($e.Location)) is on Microsoft's list of public keys."
+        }
+        $o = [pscustomobject]@{
+            PSTypeName = 'WindowsAdminScripts.MachineKeyExposure'
+            ComputerName = $e.ComputerName; Server = $e.Server; File = $e.File; Location = $e.Location; KeyType = $e.KeyType; Encrypted = $e.Encrypted
+            KeyId = $e.KeyId; ValidationKeyHash = $e.ValidationKeyHash; DecryptionKeyHash = $e.DecryptionKeyHash; Note = $e.Note
+            Disclosed = ($which.Count -gt 0); DisclosedKeys = @($which); Result = $result
+        }
+        $o
+    }
+    if ($exposed -gt 0) { Write-Warning -Message "$exposed elements use a disclosed key. Check those servers for signs of compromise, then replace the keys with Rotate-MachineKey." }
+    if ($failedServers.Count -gt 0) { throw "The check did not finish on: $(($failedServers | Select-Object -Unique) -join ', ')." }
+    if ($FailOnExposure -and $exposed -gt 0) { throw "$exposed elements use a publicly disclosed machine key." }
+}

@@ -16,7 +16,10 @@
         'Get-DotNetCompatibility'
         'Get-IisApplication'
         'Get-IisBindingCertificate'
+        'Get-MachineKey'
+        'Get-MachineKeyBackup'
         'Protect-ConfigSection'
+        'Restore-MachineKeyBackup'
         'Rotate-MachineKey'
         'Set-ConfigRsaKey'
         'Test-AspNetHardening'
@@ -28,6 +31,11 @@
         'Formats\WindowsAdminScripts.IisApplication.Format.ps1xml'
         'Formats\WindowsAdminScripts.IisBindingCertificate.Format.ps1xml'
         'Formats\WindowsAdminScripts.IisBindingUpdate.Format.ps1xml'
+        'Formats\WindowsAdminScripts.MachineKey.Format.ps1xml'
+        'Formats\WindowsAdminScripts.MachineKeyBackup.Format.ps1xml'
+        'Formats\WindowsAdminScripts.MachineKeyExposure.Format.ps1xml'
+        'Formats\WindowsAdminScripts.MachineKeyRestore.Format.ps1xml'
+        'Formats\WindowsAdminScripts.MachineKeyRotation.Format.ps1xml'
     )
     CmdletsToExport      = @()
     VariablesToExport    = @()
