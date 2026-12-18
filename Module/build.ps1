@@ -9,7 +9,9 @@
 
     This build writes each public file to <Category>\<Name>\<Name>.ps1 at the root of the repository, so admins
     can still download and run a single script with nothing to install. The private helpers that the script
-    calls are copied in right after its param block, and a header says the file is generated.
+    calls are copied in right after its param block, and a header says the file is generated. Before that, each
+    "#@include <name>" line is replaced with Private\Include\<name>.ps1, shared code that runs inside remoting
+    script blocks.
 
     With -Check nothing is written. The build compares what it would write with the files in the repository and
     ends with an error if any of them differ, so CI can catch a script that was edited by hand or not rebuilt.
@@ -39,6 +41,7 @@ $ErrorActionPreference = 'Stop'
 $moduleRoot = Join-Path -Path $PSScriptRoot -ChildPath 'WindowsAdminScripts'
 $repoRoot = Split-Path -Path $PSScriptRoot -Parent
 $newLine = "`r`n"
+. (Join-Path -Path $moduleRoot -ChildPath 'Private\Expand-Include.ps1')
 
 function ConvertTo-Crlf([string]$Text) {
     return ($Text -replace "`r`n", "`n") -replace "`n", "`r`n"
@@ -67,7 +70,7 @@ foreach ($file in @(Get-ChildItem -Path (Join-Path -Path $moduleRoot -ChildPath 
     $ast = Get-ScriptAst -File $file.FullName
     $functions = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Parent -eq $ast.EndBlock }, $false))
     if ($functions.Count -eq 0) { throw "$($file.FullName) defines no function." }
-    foreach ($f in $functions) {
+    foreach ($f in @($functions | Where-Object -FilterScript { $_.Name -ne 'Expand-Include' })) {
         $helpers[$f.Name] = [pscustomobject]@{ Name = $f.Name; Text = ConvertTo-Crlf -Text $f.Extent.Text; Calls = Get-CalledNames -Ast $f.Body }
     }
 }
@@ -99,7 +102,7 @@ if (Compare-Object -ReferenceObject $listed -DifferenceObject $found) {
 foreach ($file in $publicFiles) {
     $category = Split-Path -Path (Split-Path -Path $file.FullName -Parent) -Leaf
     $name = $file.BaseName
-    $source = ConvertTo-Crlf -Text ([IO.File]::ReadAllText($file.FullName))
+    $source = ConvertTo-Crlf -Text (Expand-Include -Text ([IO.File]::ReadAllText($file.FullName)) -IncludeFolder (Join-Path -Path $moduleRoot -ChildPath 'Private\Include') -Source $file.Name)
     $ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null)
     if (-not $ast.ParamBlock) { throw "$($file.FullName) has no param block." }
 

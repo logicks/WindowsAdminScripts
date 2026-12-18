@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/IIS/Copy-ConfigRsaKey.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Copies an RSA protected configuration key from one IIS server, or from an exported key file, to other servers.
@@ -111,10 +114,15 @@ param(
     [switch]$AcceptDisclaimer
 )
 
-Set-StrictMode -Version 2.0
-$ErrorActionPreference = 'Stop'
-
-$disclaimer = @"
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { return $true }
+    $disclaimer = @"
 
 DISCLAIMER:
 This Sample Code is provided for the purpose of illustration only and is not
@@ -124,13 +132,21 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-if (-not $AcceptDisclaimer) {
     Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
     if ($response -notin @('Y', 'Yes')) {
         Write-Host "Script execution cancelled." -ForegroundColor Red
-        return
+        return $false
     }
+    return $true
+}
+#endregion
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+if (-not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)) {
+    return
 }
 
 if (-not $ContainerName -and -not $ProviderName) { throw 'Name the key with -ContainerName, or the provider that uses it with -ProviderName.' }
@@ -232,7 +248,6 @@ $Worker = {
         $containerCache[$Container] = $info
         return $info
     }
-
 
     function Grant-KeyAccess([string]$Container, [string[]]$Accounts) {
         # Adds read access for each account and full control for SYSTEM and Administrators. Rules that are already

@@ -117,6 +117,7 @@ Module/
         WindowsAdminScripts.psd1
         WindowsAdminScripts.psm1
         Private/
+            Include/
         Public/
             ActiveDirectory/
             DotNet/
@@ -128,8 +129,8 @@ Module/
 
 The module is the source for every script. The .ps1 files in the category folders are generated from it, and each one starts with a note saying so. Don't edit them by hand.
 
-1. Change the script in `Module/WindowsAdminScripts/Public/<Category>/<Name>.ps1`. Code that more than one script uses goes in `Module/WindowsAdminScripts/Private` as a function.
-2. Run `.\Module\build.ps1`. It writes each standalone script to `<Category>/<Name>/<Name>.ps1` and copies in the private functions that script calls.
+1. Change the script in `Module/WindowsAdminScripts/Public/<Category>/<Name>.ps1`. Code that more than one script uses goes in `Module/WindowsAdminScripts/Private` as a function. Code that runs inside a remoting script block can't call a module function, so it goes in `Private/Include/<name>.ps1` instead, and the script pulls it in with a `#@include <name>` line where the code belongs.
+2. Run `.\Module\build.ps1`. It writes each standalone script to `<Category>/<Name>/<Name>.ps1` with each `#@include` line replaced by its file and the private functions the script calls copied in. The module does the same includes when it loads.
 3. Commit both the module file and the generated script.
 
 To add a script, put it in `Public/<Category>/`, add its name to `FunctionsToExport` in the manifest, run the build, and add a README in the new `<Category>/<Name>/` folder. Add a new category folder when a script doesn't fit an existing one.

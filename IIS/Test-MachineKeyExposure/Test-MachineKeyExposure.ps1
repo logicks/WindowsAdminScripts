@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/IIS/Test-MachineKeyExposure.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Checks the ASP.NET machine keys on one or more IIS servers against Microsoft's list of publicly disclosed keys.
@@ -105,10 +108,15 @@ param(
     [switch]$AcceptDisclaimer
 )
 
-Set-StrictMode -Version 2.0
-$ErrorActionPreference = 'Stop'
-
-$disclaimer = @"
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { return $true }
+    $disclaimer = @"
 
 DISCLAIMER:
 This Sample Code is provided for the purpose of illustration only and is not
@@ -118,13 +126,21 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-if (-not $AcceptDisclaimer) {
     Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
     if ($response -notin @('Y', 'Yes')) {
         Write-Host "Script execution cancelled." -ForegroundColor Red
-        return
+        return $false
     }
+    return $true
+}
+#endregion
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+if (-not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)) {
+    return
 }
 
 $remote = [bool]$ComputerName
@@ -229,7 +245,6 @@ $Worker = {
         return $provider
     }
 
-
     # ---- IIS: site folders, apps and app pool identities ----
     function Get-IisConfig {
         $config = $null
@@ -328,7 +343,6 @@ $Worker = {
         return @($poolAccounts[$best.Pool] | Where-Object -FilterScript { $_ })
     }
 
-
     function Get-TopLevelFolders([string[]]$Folders) {
         $kept = New-Object -TypeName 'System.Collections.Generic.List[string]'
         foreach ($f in ($Folders | ForEach-Object -Process { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
@@ -377,7 +391,6 @@ $Worker = {
         $seen = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, [StringComparer]::OrdinalIgnoreCase)
         foreach ($f in $files) { if ($seen.Add($f)) { $f } }
     }
-
 
     function Get-SectionName([System.Xml.XmlElement]$Node) {
         $parts = New-Object -TypeName 'System.Collections.Generic.List[string]'

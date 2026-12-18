@@ -8,7 +8,8 @@ foreach ($file in @(Get-ChildItem -Path (Join-Path -Path $PSScriptRoot -ChildPat
 
 $publicFiles = @(Get-ChildItem -Path (Join-Path -Path $PSScriptRoot -ChildPath 'Public') -Filter '*.ps1' -File -Recurse)
 foreach ($file in $publicFiles) {
-    $scriptBlock = [scriptblock]::Create([IO.File]::ReadAllText($file.FullName))
+    $text = Expand-Include -Text ([IO.File]::ReadAllText($file.FullName)) -IncludeFolder (Join-Path -Path $PSScriptRoot -ChildPath 'Private\Include') -Source $file.Name
+    $scriptBlock = [scriptblock]::Create($text)
     # Binding the script block to this module lets the command call the private helpers and keeps them hidden.
     $bound = $ExecutionContext.SessionState.Module.NewBoundScriptBlock($scriptBlock)
     Set-Item -Path "function:script:$($file.BaseName)" -Value $bound

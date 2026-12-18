@@ -9,10 +9,19 @@
     CompatiblePSEditions = @('Desktop', 'Core')
     FunctionsToExport    = @(
         'Audit-LDAPCommunications'
+        'Copy-ConfigRsaKey'
+        'Find-PlaintextConfigSecret'
+        'Get-AppPoolIdentityReport'
         'Get-CATemplateDetails'
         'Get-DotNetCompatibility'
+        'Get-IisBindingCertificate'
+        'Protect-ConfigSection'
         'Rotate-MachineKey'
         'Set-ConfigRsaKey'
+        'Test-AspNetHardening'
+        'Test-IisTlsConfig'
+        'Test-MachineKeyExposure'
+        'Update-IisBindingCertificate'
     )
     CmdletsToExport      = @()
     VariablesToExport    = @()

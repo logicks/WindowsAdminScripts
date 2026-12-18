@@ -386,6 +386,39 @@ $Worker = {
         return $info
     }
 
+    function Grant-KeyAccess([string]$Container, [string[]]$Accounts) {
+        # Adds read access for each account and full control for SYSTEM and Administrators. Rules that are already
+        # there are kept: they are read from the key file, because CspKeyContainerInfo.CryptoKeySecurity can come back
+        # empty. Setting CryptoKeySecurity on CspParameters then applies the new ACL to the existing container.
+        $cp = New-CspParameters -Container $Container -Existing $true
+        $probe = New-Object -TypeName System.Security.Cryptography.RSACryptoServiceProvider -ArgumentList @(, $cp)
+        try { $keyFile = Get-KeyFile -Rsa $probe } finally { $probe.PersistKeyInCsp = $true; $probe.Dispose() }
+        $sec = New-Object -TypeName System.Security.AccessControl.CryptoKeySecurity
+        $sec.SetSecurityDescriptorSddlForm((Get-Acl -LiteralPath $keyFile).GetSecurityDescriptorSddlForm('Access'), 'Access')
+        $full = [System.Security.AccessControl.CryptoKeyRights]::FullControl
+        $read = [System.Security.AccessControl.CryptoKeyRights]::GenericRead
+        $allow = [System.Security.AccessControl.AccessControlType]::Allow
+        foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
+            $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @((New-Object -TypeName Security.Principal.SecurityIdentifier -ArgumentList $sid), $full, $allow)))
+        }
+        $granted = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        foreach ($a in ($Accounts | Where-Object -FilterScript { $_ } | Sort-Object -Unique)) {
+            try {
+                $sid = (New-Object -TypeName Security.Principal.NTAccount -ArgumentList $a).Translate([Security.Principal.SecurityIdentifier])
+                $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @($sid, $read, $allow)))
+                $granted.Add($a)
+            }
+            catch { $warnings.Add("The account '$a' was not found on this server, so it was not given access to the key.") }
+        }
+        $cp2 = New-CspParameters -Container $Container -Existing $true
+        $cp2.CryptoKeySecurity = $sec
+        $rsa = New-Object -TypeName System.Security.Cryptography.RSACryptoServiceProvider -ArgumentList @(, $cp2)
+        $rsa.PersistKeyInCsp = $true
+        $rsa.Dispose()
+        $containerCache.Remove($Container)
+        return $granted.ToArray()
+    }
+
     # Providers defined in the framework config files, by name. A web.config can define its own as well.
     function Read-ProviderNodes([System.Xml.XmlDocument]$Doc) {
         @($Doc.SelectNodes('/configuration/configProtectedData/providers/add'))
@@ -548,7 +581,7 @@ $Worker = {
             }
         }
         if (-not $best) {
-            $warnings.Add("No IIS app was found for $File, so no app pool was given access to the new key. Use -GrantAccount for the account that reads it.")
+            $warnings.Add("No IIS app was found for $File, so no app pool account was added for the key. Use -GrantAccount for the account that reads it.")
             return @()
         }
         if (-not $poolAccounts.ContainsKey($best.Pool)) {
@@ -660,38 +693,6 @@ $Worker = {
         }
     }
 
-    function Grant-KeyAccess([string]$Container, [string[]]$Accounts) {
-        # Adds read access for each account and full control for SYSTEM and Administrators. Rules that are already
-        # there are kept: they are read from the key file, because CspKeyContainerInfo.CryptoKeySecurity can come back
-        # empty. Setting CryptoKeySecurity on CspParameters then applies the new ACL to the existing container.
-        $cp = New-CspParameters -Container $Container -Existing $true
-        $probe = New-Object -TypeName System.Security.Cryptography.RSACryptoServiceProvider -ArgumentList @(, $cp)
-        try { $keyFile = Get-KeyFile -Rsa $probe } finally { $probe.PersistKeyInCsp = $true; $probe.Dispose() }
-        $sec = New-Object -TypeName System.Security.AccessControl.CryptoKeySecurity
-        $sec.SetSecurityDescriptorSddlForm((Get-Acl -LiteralPath $keyFile).GetSecurityDescriptorSddlForm('Access'), 'Access')
-        $full = [System.Security.AccessControl.CryptoKeyRights]::FullControl
-        $read = [System.Security.AccessControl.CryptoKeyRights]::GenericRead
-        $allow = [System.Security.AccessControl.AccessControlType]::Allow
-        foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
-            $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @((New-Object -TypeName Security.Principal.SecurityIdentifier -ArgumentList $sid), $full, $allow)))
-        }
-        $granted = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($a in ($Accounts | Where-Object -FilterScript { $_ } | Sort-Object -Unique)) {
-            try {
-                $sid = (New-Object -TypeName Security.Principal.NTAccount -ArgumentList $a).Translate([Security.Principal.SecurityIdentifier])
-                $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @($sid, $read, $allow)))
-                $granted.Add($a)
-            }
-            catch { $warnings.Add("The account '$a' was not found on this server, so it was not given access to the key.") }
-        }
-        $cp2 = New-CspParameters -Container $Container -Existing $true
-        $cp2.CryptoKeySecurity = $sec
-        $rsa = New-Object -TypeName System.Security.Cryptography.RSACryptoServiceProvider -ArgumentList @(, $cp2)
-        $rsa.PersistKeyInCsp = $true
-        $rsa.Dispose()
-        $containerCache.Remove($Container)
-        return $granted.ToArray()
-    }
 
     # ---- Modes that only touch the key container ----
     if ($Mode -eq 'ImportKey') {
