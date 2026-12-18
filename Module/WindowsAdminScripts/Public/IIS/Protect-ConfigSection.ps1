@@ -282,7 +282,8 @@ $Worker = {
                     $original = $node.OuterXml
                     $encryptedNode = $doc.ImportNode($provider.Encrypt($node), $true)
                     $check = $provider.Decrypt($encryptedNode)
-                    if ($check.OuterXml -cne $original) { throw 'the section did not decrypt back to the same content' }
+                    # The provider returns the section with LF line endings, while a file saved on Windows has CRLF.
+                    if ($check.OuterXml.Replace("`r`n", "`n") -cne $original.Replace("`r`n", "`n")) { throw 'the section did not decrypt back to the same content' }
                     $node.RemoveAll()
                     $node.SetAttribute('configProtectionProvider', $ProviderName)
                     [void]$node.AppendChild($encryptedNode)
