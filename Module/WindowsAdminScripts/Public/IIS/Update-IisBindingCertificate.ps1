@@ -67,7 +67,9 @@
     Optional remoting endpoint (session configuration). Default: microsoft.powershell.
 
 .PARAMETER LogFolder
-    Where the CSV log is written on the machine running the script.
+    Where the log is written on the machine running the script. A path ending in .json is written as that JSON
+    file. Any other path is a folder, and a CSV file is written in it. Default: IisCertificateUpdateLogs in the
+    current folder.
 
 .PARAMETER PassThru
     With -WhatIf, also return the bindings that would change. After a change the results are always returned.
@@ -408,9 +410,7 @@ end {
         foreach ($b in @($r.Bindings)) { $rows.Add([pscustomobject]@{ PSTypeName = 'WindowsAdminScripts.IisBindingUpdate'; ComputerName = $r.ComputerName; Site = $b.Site; Binding = $b.Binding; HostName = $b.HostName; Action = $b.Action; Before = $b.Before; Now = $b.Now }) }
     }
     if (-not $LogFolder) { $LogFolder = Join-Path -Path (Get-Location).Path -ChildPath 'IisCertificateUpdateLogs' }
-    if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force -WhatIf:$false -Confirm:$false | Out-Null }
-    $logFile = Join-Path -Path $LogFolder -ChildPath "IisCertificateUpdate-$stamp.csv"
-    $rows | Select-Object -Property ComputerName, Site, Binding, HostName, Action, Before, Now | Export-Csv -LiteralPath $logFile -NoTypeInformation -WhatIf:$false -Confirm:$false
+    $logFile = Write-ResultLog -Path $LogFolder -BaseName 'IisCertificateUpdate' -Stamp $stamp -Rows $rows.ToArray() -Property ComputerName, Site, Binding, HostName, Action, Before, Now
     Write-Host -Object "Log: $logFile. The old certificate is still in the store. Remove it when you no longer need it." -ForegroundColor Cyan
     $rows
 

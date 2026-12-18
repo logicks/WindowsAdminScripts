@@ -49,7 +49,8 @@
     Optional remoting endpoint (session configuration). Default: microsoft.powershell.
 
 .PARAMETER LogFolder
-    Optional. Also writes the results to a CSV file in this folder on the machine running the script.
+    Optional. Also writes the results on the machine running the script. A path ending in .json is written as
+    that JSON file. Any other path is a folder, and a CSV file is written in it.
 
 .PARAMETER PassThru
     No longer needed, because the objects are always returned. Kept so existing commands still run.
@@ -223,10 +224,7 @@ end {
         }
     }
     if ($LogFolder) {
-        if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force | Out-Null }
-        $logFile = Join-Path -Path $LogFolder -ChildPath "IisCertificates-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv"
-        $rows | Select-Object -Property ComputerName, Site, Binding, HostName, Sni, Ccs, Severity, Thumbprint, Subject, Issuer, NotAfter, DaysLeft, KeyAlgorithm, KeySize, Signature,
-            @{ Name = 'Findings'; Expression = { $_.Findings -join ' | ' } } | Export-Csv -LiteralPath $logFile -NoTypeInformation
+        $logFile = Write-ResultLog -Path $LogFolder -BaseName 'IisCertificates' -Stamp (Get-Date -Format 'yyyyMMdd-HHmmss') -Rows $rows.ToArray() -Property ComputerName, Site, Binding, HostName, Sni, Ccs, Severity, Thumbprint, Subject, Issuer, NotAfter, DaysLeft, KeyAlgorithm, KeySize, Signature, Findings
         Write-Verbose -Message "Log: $logFile"
     }
 }
