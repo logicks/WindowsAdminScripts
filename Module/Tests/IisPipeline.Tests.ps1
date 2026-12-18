@@ -205,3 +205,24 @@ Describe 'Standalone scripts' {
         (Get-Content -LiteralPath $script -Raw) | Should -Match "'WindowsAdminScripts.IisBindingCertificate' = @'"
     }
 }
+
+Describe 'Register-OutputFormat in standalone scripts' {
+    It 'loads the views of two scripts one after the other in the same session' {
+        # Update-FormatData reads every view file loaded before, so the first script's file must still be there.
+        $job = Start-Job -ScriptBlock {
+            param($Root)
+            foreach ($name in 'Get-IisBindingCertificate', 'Update-IisBindingCertificate') {
+                $text = [IO.File]::ReadAllText((Join-Path -Path $Root -ChildPath "IIS\$name\$name.ps1"))
+                $ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null)
+                $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Register-OutputFormat' }, $true).Extent.Text
+                $of = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$OutputFormats' }, $true).Extent.Text
+                . ([scriptblock]::Create($fn + [Environment]::NewLine + $of))
+                Register-OutputFormat -TypeName @($OutputFormats.Keys)
+            }
+            [bool](Get-FormatData -TypeName 'WindowsAdminScripts.IisBindingCertificate') -and [bool](Get-FormatData -TypeName 'WindowsAdminScripts.IisBindingUpdate')
+        } -ArgumentList (Resolve-Path -Path (Join-Path -Path $PSScriptRoot -ChildPath '..\..')).Path
+        $result = $job | Wait-Job | Receive-Job
+        $job | Remove-Job
+        $result | Should -BeTrue
+    }
+}

@@ -10,11 +10,15 @@ function Register-OutputFormat {
     foreach ($t in $TypeName) {
         if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
         if (-not $formats -or -not $formats.Contains($t)) { continue }
-        $file = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath "$t.$PID.Format.ps1xml"
-        try {
-            [IO.File]::WriteAllText($file, $formats[$t])
-            Update-FormatData -PrependPath $file
-        }
-        finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object -Process { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
     }
 }
