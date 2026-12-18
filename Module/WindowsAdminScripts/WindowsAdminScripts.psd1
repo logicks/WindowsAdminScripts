@@ -14,6 +14,7 @@
         'Get-AppPoolIdentityReport'
         'Get-CATemplateDetails'
         'Get-DotNetCompatibility'
+        'Get-IisApplication'
         'Get-IisBindingCertificate'
         'Protect-ConfigSection'
         'Rotate-MachineKey'
@@ -22,6 +23,11 @@
         'Test-IisTlsConfig'
         'Test-MachineKeyExposure'
         'Update-IisBindingCertificate'
+    )
+    FormatsToProcess     = @(
+        'Formats\WindowsAdminScripts.IisApplication.Format.ps1xml'
+        'Formats\WindowsAdminScripts.IisBindingCertificate.Format.ps1xml'
+        'Formats\WindowsAdminScripts.IisBindingUpdate.Format.ps1xml'
     )
     CmdletsToExport      = @()
     VariablesToExport    = @()

@@ -28,8 +28,16 @@
 
     Revocation is not checked, so the script works on servers with no internet access.
 
+    It returns one object per binding. Pipe them to Update-IisBindingCertificate to move the bindings to a new
+    certificate, or to Where-Object, Sort-Object and Export-Csv. Objects from Get-IisApplication can be piped in
+    to check only those sites.
+
 .PARAMETER ComputerName
-    Servers to check through PowerShell remoting. Without it the local server is checked.
+    Servers to check through PowerShell remoting. Without it the local server is checked. Accepts pipeline input,
+    including objects with a ComputerName property.
+
+.PARAMETER Site
+    Only check the bindings of these sites. Wildcards are allowed. Accepts the Site property of piped objects.
 
 .PARAMETER WarningDays
     Flag certificates that expire within this many days. Default: 30.
@@ -44,10 +52,10 @@
     Optional remoting endpoint (session configuration). Default: microsoft.powershell.
 
 .PARAMETER LogFolder
-    Where the CSV log is written on the machine running the script.
+    Optional. Also writes the results to a CSV file in this folder on the machine running the script.
 
 .PARAMETER PassThru
-    Also return one object per binding.
+    No longer needed, because the objects are always returned. Kept so existing commands still run.
 
 .PARAMETER AcceptDisclaimer
     Skips the disclaimer prompt so the script can run unattended.
@@ -58,12 +66,16 @@
 
 .EXAMPLE
     $farm = @('WEB01.contoso.com', 'WEB02.contoso.com')
-    .\Get-IisBindingCertificate.ps1 -ComputerName $farm -WarningDays 60 -PassThru | Where-Object DaysLeft -lt 60
+    .\Get-IisBindingCertificate.ps1 -ComputerName $farm -WarningDays 60 | Where-Object DaysLeft -lt 60
     Lists the bindings on both servers whose certificates expire within 60 days.
 
 .EXAMPLE
-    .\Get-IisBindingCertificate.ps1 -ComputerName WEB01.contoso.com -PassThru | Select-Object -ExpandProperty Thumbprint -Unique
-    Gets the thumbprints in use on WEB01, for example to plan a renewal with Update-IisBindingCertificate.ps1.
+    Get-IisBindingCertificate -ComputerName $farm | Where-Object Thumbprint -eq $old | Update-IisBindingCertificate -NewThumbprint $new
+    Moves every binding on the farm that uses the old certificate to the new one.
+
+.EXAMPLE
+    Get-IisBindingCertificate -ComputerName $farm | Format-List Site, Binding, Severity, Findings
+    Shows what was found for each binding.
 
 .NOTES
     Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
@@ -71,7 +83,13 @@
 #>
 [CmdletBinding()]
 param(
+    [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
+    [Alias('Server', 'PSComputerName', 'CN')]
     [string[]]$ComputerName,
+
+    [Parameter(ValueFromPipelineByPropertyName = $true)]
+    [SupportsWildcards()]
+    [string[]]$Site,
 
     [ValidateRange(1, 3650)]
     [int]$WarningDays = 30,
@@ -82,21 +100,25 @@ param(
 
     [string]$ConfigurationName,
 
-    [string]$LogFolder = (Join-Path -Path (Get-Location).Path -ChildPath 'IisCertificateLogs'),
+    [string]$LogFolder,
 
     [switch]$PassThru,
 
     [switch]$AcceptDisclaimer
 )
 
+begin {
+
 #region Shared helpers (from Module/WindowsAdminScripts/Private)
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
-    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
     param(
         [switch]$Accepted
     )
-    if ($Accepted) { return $true }
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
     $disclaimer = @"
 
 DISCLAIMER:
@@ -113,19 +135,129 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         Write-Host "Script execution cancelled." -ForegroundColor Red
         return $false
     }
+    $script:DisclaimerAccepted = $true
     return $true
 }
-#endregion
 
+function Invoke-RemoteWorker {
+    # Runs a worker script block on each computer: locally for this computer, through Invoke-Command for the rest.
+    # Every result gets a ComputerName property with the name the caller used, so it can be piped to the next
+    # command. Returns the results and the computers that did not answer.
+    param(
+        [string[]]$ComputerName,
+
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$Worker,
+
+        [hashtable]$Options = @{},
+
+        [System.Management.Automation.PSCredential]$Credential,
+
+        [switch]$UseSSL,
+
+        [string]$ConfigurationName
+    )
+    $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
+    $targets = @($ComputerName | Where-Object -FilterScript { $_ } | Select-Object -Unique)
+    $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $remoteTargets = @($targets | Where-Object -FilterScript { $localNames -notcontains $_ })
+    if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
+        $name = @($targets | Where-Object -FilterScript { $localNames -contains $_ } | Select-Object -First 1)
+        $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
+        foreach ($r in @(& $Worker -Options $Options)) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
+            $results.Add($r)
+        }
+    }
+    if ($remoteTargets.Count -gt 0) {
+        $icm = @{ ComputerName = $remoteTargets; ScriptBlock = $Worker; ArgumentList = @(, $Options); ErrorAction = 'SilentlyContinue'; ErrorVariable = 'icmErrors' }
+        if ($Credential) { $icm.Credential = $Credential }
+        if ($UseSSL) { $icm.UseSSL = $true }
+        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
+        $remoteResults = @(Invoke-Command @icm)
+        foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+        foreach ($r in $remoteResults) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
+            $results.Add($r)
+        }
+        $answered = @($remoteResults | ForEach-Object -Process { $_.PSComputerName })
+        foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
+    }
+    return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        $file = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath "$t.$PID.Format.ps1xml"
+        try {
+            [IO.File]::WriteAllText($file, $formats[$t])
+            Update-FormatData -PrependPath $file
+        }
+        finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.IisBindingCertificate' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.IisBindingCertificate</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.IisBindingCertificate</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>Severity</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Site</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Binding</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Subject</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Expires</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>DaysLeft</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Thumbprint</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>Severity</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Site</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Binding</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Subject</PropertyName></TableColumnItem>
+                            <TableColumnItem><ScriptBlock>if ($_.NotAfter) { $_.NotAfter.ToString('yyyy-MM-dd') }</ScriptBlock></TableColumnItem>
+                            <TableColumnItem><PropertyName>DaysLeft</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Thumbprint</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+# Errors for single servers follow the caller's -ErrorAction, while the script itself stops on any error.
+$callerErrorAction = $ErrorActionPreference
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-if (-not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)) {
-    return
-}
-
-$remote = [bool]$ComputerName
-$severityRank = @{ '' = 0; Info = 1; Low = 2; Medium = 3; High = 4 }
+$accepted = Confirm-Disclaimer -Accepted:$AcceptDisclaimer
+Register-OutputFormat -TypeName 'WindowsAdminScripts.IisBindingCertificate'
+# Computer name -> the sites piped in for it. An empty list means every site.
+$targets = [ordered]@{}
 
 #region Worker: runs on each target server (locally or through Invoke-Command) -------------------------------
 $Worker = {
@@ -434,66 +566,46 @@ $Worker = {
 }
 #endregion
 
-#region Main --------------------------------------------------------------------------------------------------
-function Invoke-OnTargets([hashtable]$Options) {
-    if (-not $remote) { return , @(& $Worker -Options $Options) }
-    $icm = @{
-        ComputerName  = $ComputerName
-        ScriptBlock   = $Worker
-        ArgumentList  = @(, $Options)
-        ErrorAction   = 'SilentlyContinue'
-        ErrorVariable = 'icmErrors'
+}
+
+process {
+    $names = if ($ComputerName) { @($ComputerName) } else { @('') }
+    foreach ($c in $names) {
+        if (-not $targets.Contains($c)) { $targets[$c] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
+        if ($Site) { foreach ($s in $Site) { $targets[$c].Add($s) } }
+        elseif ($MyInvocation.ExpectingInput) { $targets[$c].Add('*') }
     }
-    if ($Credential) { $icm.Credential = $Credential }
-    if ($UseSSL) { $icm.UseSSL = $true }
-    if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-    $results = @(Invoke-Command @icm)
-    foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-    return , $results
 }
 
-function Get-MissingTargets([object[]]$Results) {
-    if (-not $remote) { return @() }
-    $answered = @($Results | ForEach-Object -Process { $_.PSComputerName })
-    @($ComputerName | Where-Object -FilterScript { $answered -notcontains $_ })
-}
-
-$targetsText = if ($remote) { $ComputerName -join ', ' } else { "$env:COMPUTERNAME (local)" }
-Write-Host -Object "Checking $targetsText ..." -ForegroundColor Cyan
-$results = Invoke-OnTargets -Options @{ WarningDays = $WarningDays }
-
-$rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
-foreach ($r in $results) {
-    Write-Host -Object ''
-    Write-Host -Object "=== $($r.Server) ===" -ForegroundColor Cyan
-    if ($r.Error) { Write-Host -Object "Error: $($r.Error)" -ForegroundColor Red; continue }
-    $b = @($r.Bindings)
-    if ($b.Count -eq 0) { Write-Host -Object 'No HTTPS bindings.' }
-    else {
-        $b | Sort-Object -Property Site, Binding | Format-Table -AutoSize -Wrap -Property Severity, Site, Binding, Subject,
-            @{ Name = 'Expires'; Expression = { if ($_.NotAfter) { $_.NotAfter.ToString('yyyy-MM-dd') } } }, DaysLeft,
-            @{ Name = 'Key'; Expression = { if ($_.KeySize) { "$($_.KeyAlgorithm) $($_.KeySize)" } } }, Thumbprint | Out-String -Width 240 | Write-Host
-        foreach ($x in @($b | Where-Object -FilterScript { @($_.Findings).Count -gt 0 } | Sort-Object -Property Site, Binding)) {
-            foreach ($line in $x.Findings) {
-                $color = if ($line -like 'High:*') { 'Red' } elseif ($line -like 'Medium:*') { 'Yellow' } else { 'Gray' }
-                Write-Host -Object "  $($x.Site) $($x.Binding) $line" -ForegroundColor $color
+end {
+    if (-not $accepted) { return }
+    $computers = @($targets.Keys | Where-Object -FilterScript { $_ })
+    $run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options @{ WarningDays = $WarningDays } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+    foreach ($m in $run.Missing) { Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
+    $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    foreach ($r in $run.Results) {
+        if ($r.Error) { Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
+        foreach ($w in $r.Warnings) { Write-Warning -Message "$($r.ComputerName): $w" }
+        $key = if ($targets.Contains($r.ComputerName)) { $r.ComputerName } elseif ($targets.Contains('')) { '' } else { $r.ComputerName }
+        $sites = @(if ($targets.Contains($key)) { $targets[$key] })
+        if ($sites -contains '*') { $sites = @() }
+        foreach ($b in @($r.Bindings | Sort-Object -Property Site, Binding)) {
+            if ($sites.Count -gt 0 -and -not @($sites | Where-Object -FilterScript { $b.Site -like $_ }).Count) { continue }
+            $row = [pscustomobject]@{
+                PSTypeName = 'WindowsAdminScripts.IisBindingCertificate'
+                ComputerName = $r.ComputerName; Site = $b.Site; Binding = $b.Binding; HostName = $b.HostName; Sni = $b.Sni; Ccs = $b.Ccs
+                Severity = $b.Severity; Thumbprint = $b.Thumbprint; Subject = $b.Subject; Issuer = $b.Issuer; NotAfter = $b.NotAfter
+                DaysLeft = $b.DaysLeft; KeyAlgorithm = $b.KeyAlgorithm; KeySize = $b.KeySize; Signature = $b.Signature; Findings = @($b.Findings)
             }
+            $rows.Add($row)
+            $row
         }
     }
-    foreach ($w in $r.Warnings) { Write-Host -Object "  $w" -ForegroundColor DarkYellow }
-    foreach ($x in $b) { $rows.Add($x) }
+    if ($LogFolder) {
+        if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force | Out-Null }
+        $logFile = Join-Path -Path $LogFolder -ChildPath "IisCertificates-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv"
+        $rows | Select-Object -Property ComputerName, Site, Binding, HostName, Sni, Ccs, Severity, Thumbprint, Subject, Issuer, NotAfter, DaysLeft, KeyAlgorithm, KeySize, Signature,
+            @{ Name = 'Findings'; Expression = { $_.Findings -join ' | ' } } | Export-Csv -LiteralPath $logFile -NoTypeInformation
+        Write-Verbose -Message "Log: $logFile"
+    }
 }
-$missing = @(Get-MissingTargets -Results $results)
-foreach ($m in $missing) { Write-Warning -Message "$m did not answer." }
-
-if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force | Out-Null }
-$logFile = Join-Path -Path $LogFolder -ChildPath "IisCertificates-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv"
-$rows | Select-Object -Property Server, Site, Binding, HostName, Sni, Ccs, Severity, Thumbprint, Subject, Issuer, NotAfter, DaysLeft, KeyAlgorithm, KeySize, Signature,
-    @{ Name = 'Findings'; Expression = { $_.Findings -join ' | ' } } | Export-Csv -LiteralPath $logFile -NoTypeInformation
-Write-Host -Object ''
-Write-Host -Object "$($rows.Count) HTTPS bindings, $(@($rows | Where-Object -FilterScript { $severityRank[$_.Severity] -ge 3 }).Count) need attention. Log: $logFile" -ForegroundColor Cyan
-if ($PassThru) { $rows | Select-Object -Property Server, Site, Binding, HostName, Sni, Ccs, Severity, Thumbprint, Subject, Issuer, NotAfter, DaysLeft, KeyAlgorithm, KeySize, Signature, Findings }
-
-$failedServers = @($missing) + @($results | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { $_.Server })
-if ($failedServers.Count -gt 0) { throw "The check did not finish on: $($failedServers -join ', ')." }
-#endregion

@@ -1,10 +1,12 @@
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
-    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
     param(
         [switch]$Accepted
     )
-    if ($Accepted) { return $true }
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
     $disclaimer = @"
 
 DISCLAIMER:
@@ -21,5 +23,6 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         Write-Host "Script execution cancelled." -ForegroundColor Red
         return $false
     }
+    $script:DisclaimerAccepted = $true
     return $true
 }

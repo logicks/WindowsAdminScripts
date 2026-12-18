@@ -17,7 +17,12 @@
     ends with an error if any of them differ, so CI can catch a script that was edited by hand or not rebuilt.
     Line endings are ignored in the comparison.
 
-    It also checks that FunctionsToExport in the module manifest lists exactly the files in Public.
+    Output objects get their table views from Formats\<TypeName>.Format.ps1xml. The module loads them through
+    FormatsToProcess. A standalone script gets the views for the types it outputs in an $OutputFormats table,
+    which Register-OutputFormat loads when the script runs.
+
+    It also checks that FunctionsToExport in the module manifest lists exactly the files in Public, and that
+    FormatsToProcess lists exactly the files in Formats.
 
 .PARAMETER Check
     Compare only. Ends with an error if a standalone script is out of date.
@@ -97,6 +102,13 @@ $problems = New-Object -TypeName 'System.Collections.Generic.List[string]'
 if (Compare-Object -ReferenceObject $listed -DifferenceObject $found) {
     $problems.Add("FunctionsToExport in WindowsAdminScripts.psd1 ($($listed -join ', ')) doesn't match the files in Public ($($found -join ', ')).")
 }
+$formatFiles = @(Get-ChildItem -Path (Join-Path -Path $moduleRoot -ChildPath 'Formats') -Filter '*.Format.ps1xml' -File -ErrorAction SilentlyContinue | Sort-Object -Property Name)
+$formats = @{}
+foreach ($f in $formatFiles) { $formats[$f.Name -replace '\.Format\.ps1xml$', ''] = (ConvertTo-Crlf -Text ([IO.File]::ReadAllText($f.FullName))).Trim() }
+$listedFormats = @($manifest['FormatsToProcess'] | Where-Object -FilterScript { $_ } | ForEach-Object -Process { Split-Path -Path $_ -Leaf } | Sort-Object)
+if (Compare-Object -ReferenceObject $listedFormats -DifferenceObject @($formatFiles | ForEach-Object -Process { $_.Name })) {
+    $problems.Add("FormatsToProcess in WindowsAdminScripts.psd1 doesn't match the files in Formats.")
+}
 
 # ---- Standalone scripts ----
 foreach ($file in $publicFiles) {
@@ -107,11 +119,28 @@ foreach ($file in $publicFiles) {
     if (-not $ast.ParamBlock) { throw "$($file.FullName) has no param block." }
 
     $insertAt = $ast.ParamBlock.Extent.EndOffset
+    $namedBlocks = $ast.BeginBlock -or $ast.ProcessBlock -or $ast.DynamicParamBlock -or ($ast.EndBlock -and -not $ast.EndBlock.Unnamed)
+    if ($namedBlocks) {
+        # A script with begin, process and end blocks can't have code between them, so the helpers go at the start
+        # of the begin block.
+        if (-not $ast.BeginBlock) { throw "$($file.FullName) uses named blocks, so it needs a begin block for the shared helpers." }
+        $insertAt = $source.IndexOf('{', $ast.BeginBlock.Extent.StartOffset) + 1
+    }
     $needed = @(Get-NeededHelpers -Calls (Get-CalledNames -Ast $ast))
     $inline = ''
     if ($needed.Count -gt 0) {
         $inline = $newLine + $newLine + '#region Shared helpers (from Module/WindowsAdminScripts/Private)' + $newLine
         $inline += (($needed | ForEach-Object -Process { $helpers[$_].Text }) -join ($newLine + $newLine)) + $newLine
+        if ($needed -contains 'Register-OutputFormat') {
+            # The table views for the types this script outputs.
+            $types = @([regex]::Matches($source, "PSTypeName\s*=\s*'([\w.]+)'") | ForEach-Object -Process { $_.Groups[1].Value } | Select-Object -Unique | Sort-Object)
+            $inline += $newLine + '$OutputFormats = @{' + $newLine
+            foreach ($type in $types) {
+                if (-not $formats.ContainsKey($type)) { throw "$($file.FullName) outputs $type, but Formats has no $type.Format.ps1xml." }
+                $inline += "    '$type' = @'" + $newLine + $formats[$type] + $newLine + "'@" + $newLine
+            }
+            $inline += '}' + $newLine
+        }
         $inline += '#endregion'
     }
 
