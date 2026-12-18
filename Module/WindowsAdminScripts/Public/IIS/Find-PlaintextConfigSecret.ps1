@@ -25,14 +25,18 @@
     like a placeholder for a deployment tool, such as #{Password}, $(Password), __Password__ or {{Password}}, are
     skipped too.
 
-    Use Protect-ConfigSection to encrypt the sections it finds. Secrets in JSON files can't be encrypted that way:
-    move them to a secret store, environment variables or user secrets.
+    It returns one object per finding, with the server, the file, the configuration section that holds it and
+    whether Protect-ConfigSection can encrypt that section. Pipe the findings to Protect-ConfigSection to encrypt
+    exactly those sections. Secrets in JSON files and in sections that IIS reads itself can't be encrypted that
+    way: move them to a secret store, environment variables or user secrets.
 
 .PARAMETER ComputerName
-    Servers to search through PowerShell remoting. Without it the local server is searched.
+    Servers to search through PowerShell remoting. Without it the local server is searched. Accepts pipeline
+    input, including objects with a ComputerName property such as the output of Get-IisApplication.
 
 .PARAMETER Path
     Optional. Files or folders to search instead of automatic discovery. Folders are searched recursively.
+    Accepts the PhysicalPath property of piped objects, so only the apps piped in are searched.
 
 .PARAMETER ExcludeJson
     Don't search appsettings*.json files.
@@ -49,11 +53,6 @@
 .PARAMETER ConfigurationName
     Optional remoting endpoint (session configuration). Default: microsoft.powershell.
 
-.PARAMETER LogFolder
-    Where the CSV log is written on the machine running the script. It holds no secret values.
-
-.PARAMETER PassThru
-    Also return one object per finding.
 
 .PARAMETER AcceptDisclaimer
     Skips the disclaimer prompt so the script can run unattended.
@@ -64,8 +63,16 @@
 
 .EXAMPLE
     $farm = @('WEB01.contoso.com', 'WEB02.contoso.com')
-    .\Find-PlaintextConfigSecret.ps1 -ComputerName $farm -PassThru | Export-Csv .\plaintext-secrets.csv -NoTypeInformation
-    Searches both servers and saves the findings to a CSV file.
+    .\Find-PlaintextConfigSecret.ps1 -ComputerName $farm | Export-Csv .\plaintext-secrets.csv -NoTypeInformation
+    Searches both servers and saves the findings to a CSV file. The file holds no secret values.
+
+.EXAMPLE
+    Find-PlaintextConfigSecret -ComputerName $farm | Where-Object CanProtect | Protect-ConfigSection -GrantAppPoolAccess -WhatIf
+    Shows which sections would be encrypted to cover every secret that can be protected that way.
+
+.EXAMPLE
+    Get-IisApplication -ComputerName $farm -Site Billing | Find-PlaintextConfigSecret
+    Searches only the Billing site on both servers.
 
 .EXAMPLE
     .\Find-PlaintextConfigSecret.ps1 -Path 'D:\Sites\Billing' -ExcludeJson
@@ -81,8 +88,12 @@
 #>
 [CmdletBinding()]
 param(
+    [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
+    [Alias('Server', 'PSComputerName', 'CN')]
     [string[]]$ComputerName,
 
+    [Parameter(ValueFromPipelineByPropertyName = $true)]
+    [Alias('PhysicalPath')]
     [string[]]$Path,
 
     [switch]$ExcludeJson,
@@ -95,22 +106,19 @@ param(
 
     [string]$ConfigurationName,
 
-    [string]$LogFolder = (Join-Path -Path (Get-Location).Path -ChildPath 'ConfigSecretLogs'),
-
-    [switch]$PassThru,
-
     [switch]$AcceptDisclaimer
 )
 
+begin {
+# Errors for single servers follow the caller's -ErrorAction, while the script itself stops on any error.
+$callerErrorAction = $ErrorActionPreference
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-if (-not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)) {
-    return
-}
-
-$remote = [bool]$ComputerName
-
+$accepted = Confirm-Disclaimer -Accepted:$AcceptDisclaimer
+Register-OutputFormat -TypeName 'WindowsAdminScripts.ConfigSecret'
+# Computer name -> the paths piped in for it. An empty list means automatic discovery.
+$targets = [ordered]@{}
 #region Worker: runs on each target server (locally or through Invoke-Command) -------------------------------
 $Worker = {
     param(
@@ -141,6 +149,25 @@ $Worker = {
 
 #@include xml
 
+    function Get-ConfigSection([System.Xml.XmlElement]$Node) {
+        # The configuration section that holds the node, as Protect-ConfigSection names it: system.web/identity,
+        # system.net/mailSettings/smtp, connectionStrings and so on. Section groups are walked through.
+        $parts = @(((Get-SectionName -Node $Node) -replace ' \(location .*\)$', '') -split '/' | Where-Object -FilterScript { $_ })
+        if ($parts.Count -eq 0) { return '' }
+        $groups = @('system.web', 'system.net', 'system.net/mailSettings', 'applicationSettings', 'userSettings', 'system.serviceModel', 'system.webServer', 'system.webServer/security')
+        $i = 0
+        while ($i -lt $parts.Count - 1 -and $groups -contains ($parts[0..$i] -join '/')) { $i++ }
+        return ($parts[0..$i] -join '/')
+    }
+
+    function Test-CanProtect([string]$Section) {
+        if (-not $Section) { return $false }
+        foreach ($b in @('system.webServer', 'configProtectedData', 'configSections', 'system.web/processModel', 'system.web/runtime', 'startup', 'runtime')) {
+            if ($Section -ieq $b -or $Section.StartsWith("$b/", [StringComparison]::OrdinalIgnoreCase)) { return $false }
+        }
+        return $true
+    }
+
     # Names that usually hold a secret. Plain "key" is left out because it matches too many harmless settings.
     $secretName = '(?i)(passw(or)?d|pwd|secret|api[_.-]?key|access[_.-]?key|private[_.-]?key|account[_.-]?key|auth[_.-]?key|signing[_.-]?key|encryption[_.-]?key|token|credential|connection[_.-]?string|sas[_.-]?key)'
     $secretInConnection = '(?i)(^|;)\s*(password|pwd|accountkey|sharedaccesskey|sharedaccesssignature|clientsecret)\s*=\s*([^;]*)'
@@ -154,22 +181,26 @@ $Worker = {
         return $false
     }
 
-    function Add-Finding([string]$File, [string]$Where, [string]$Kind, [string]$Severity, [string]$Value) {
+    function Add-Finding([string]$File, [string]$Where, [string]$Kind, [string]$Severity, [string]$Value, [System.Xml.XmlElement]$Node) {
+        # JSON findings have no node: they can't be encrypted with protected configuration.
+        $section = if ($Node) { Get-ConfigSection -Node $Node } else { '' }
         $findings.Add([pscustomobject]@{
-            Server   = $env:COMPUTERNAME
-            File     = $File
-            Where    = $Where
+            Server     = $env:COMPUTERNAME
+            File       = $File
+            Section    = $section
+            CanProtect = (Test-CanProtect -Section $section)
+            Where      = $Where
             Kind     = $Kind
             Severity = $Severity
             Length   = $Value.Length
         })
     }
 
-    function Test-ConnectionString([string]$File, [string]$Where, [string]$Value) {
+    function Test-ConnectionString([string]$File, [string]$Where, [string]$Value, [System.Xml.XmlElement]$Node) {
         foreach ($m in [regex]::Matches($Value, $secretInConnection)) {
             $secret = $m.Groups[3].Value
             if (-not (Test-Placeholder -Value $secret)) {
-                Add-Finding -File $File -Where $Where -Kind "Connection string with $($m.Groups[2].Value)" -Severity 'High' -Value $secret
+                Add-Finding -File $File -Where $Where -Kind "Connection string with $($m.Groups[2].Value)" -Severity 'High' -Value $secret -Node $Node
                 return $true
             }
         }
@@ -206,7 +237,7 @@ $Worker = {
             if (Test-Encrypted -Node $n) { continue }
             [void]$handled.Add($n)
             $where = "$(Get-SectionName -Node $n.ParentNode) name='$($n.GetAttribute('name'))'"
-            [void](Test-ConnectionString -File $File -Where $where -Value $n.GetAttribute('connectionString'))
+            [void](Test-ConnectionString -File $File -Where $where -Value $n.GetAttribute('connectionString') -Node $n)
         }
         foreach ($n in @($doc.SelectNodes("//*[local-name()='appSettings']/*[local-name()='add']"))) {
             if (Test-Encrypted -Node $n) { continue }
@@ -214,29 +245,29 @@ $Worker = {
             $key = $n.GetAttribute('key')
             $value = $n.GetAttribute('value')
             $where = "$(Get-SectionName -Node $n.ParentNode) key='$key'"
-            if (Test-ConnectionString -File $File -Where $where -Value $value) { continue }
-            if ($key -match $secretName -and -not (Test-Placeholder -Value $value)) { Add-Finding -File $File -Where $where -Kind 'Setting that looks like a secret' -Severity 'Medium' -Value $value }
+            if (Test-ConnectionString -File $File -Where $where -Value $value -Node $n) { continue }
+            if ($key -match $secretName -and -not (Test-Placeholder -Value $value)) { Add-Finding -File $File -Where $where -Kind 'Setting that looks like a secret' -Severity 'Medium' -Value $value -Node $n }
         }
         foreach ($n in @($doc.SelectNodes("//*[local-name()='applicationSettings']//*[local-name()='setting']"))) {
             if (Test-Encrypted -Node $n) { continue }
             $value = [string]$n.InnerText
             $where = "$(Get-SectionName -Node $n.ParentNode) name='$($n.GetAttribute('name'))'"
-            if (Test-ConnectionString -File $File -Where $where -Value $value) { continue }
-            if ($n.GetAttribute('name') -match $secretName -and -not (Test-Placeholder -Value $value)) { Add-Finding -File $File -Where $where -Kind 'Setting that looks like a secret' -Severity 'Medium' -Value $value }
+            if (Test-ConnectionString -File $File -Where $where -Value $value -Node $n) { continue }
+            if ($n.GetAttribute('name') -match $secretName -and -not (Test-Placeholder -Value $value)) { Add-Finding -File $File -Where $where -Kind 'Setting that looks like a secret' -Severity 'Medium' -Value $value -Node $n }
         }
         foreach ($n in @($doc.SelectNodes("//*[local-name()='machineKey']"))) {
             if (Test-Encrypted -Node $n) { continue }
             [void]$handled.Add($n)
             foreach ($attr in @('validationKey', 'decryptionKey')) {
                 $v = ($n.GetAttribute($attr) -split ',')[0].Trim()
-                if ($v -match '^[0-9A-Fa-f]{16,}$') { Add-Finding -File $File -Where "$(Get-SectionName -Node $n) $attr" -Kind 'Explicit machine key' -Severity 'High' -Value $v }
+                if ($v -match '^[0-9A-Fa-f]{16,}$') { Add-Finding -File $File -Where "$(Get-SectionName -Node $n) $attr" -Kind 'Explicit machine key' -Severity 'High' -Value $v -Node $n }
             }
         }
         foreach ($n in @($doc.SelectNodes("//*[local-name()='sessionState']"))) {
             if (Test-Encrypted -Node $n) { continue }
             [void]$handled.Add($n)
             foreach ($attr in @('sqlConnectionString', 'stateConnectionString')) {
-                if ($n.HasAttribute($attr)) { [void](Test-ConnectionString -File $File -Where "$(Get-SectionName -Node $n) $attr" -Value $n.GetAttribute($attr)) }
+                if ($n.HasAttribute($attr)) { [void](Test-ConnectionString -File $File -Where "$(Get-SectionName -Node $n) $attr" -Value $n.GetAttribute($attr) -Node $n) }
             }
         }
         # Any other attribute that holds a password or client secret (identity, SMTP, membership providers and so on).
@@ -245,10 +276,10 @@ $Worker = {
             if ($handled.Contains($owner) -or (Test-Encrypted -Node $owner)) { continue }
             if ($attr.LocalName -match '^(?i)(password|pwd|clientSecret|secret|apiKey)$' -and -not (Test-Placeholder -Value $attr.Value)) {
                 $kind = if ($owner.LocalName -eq 'identity') { 'Impersonation password' } else { 'Password attribute' }
-                Add-Finding -File $File -Where "$(Get-SectionName -Node $owner) $($attr.LocalName)" -Kind $kind -Severity 'High' -Value $attr.Value
+                Add-Finding -File $File -Where "$(Get-SectionName -Node $owner) $($attr.LocalName)" -Kind $kind -Severity 'High' -Value $attr.Value -Node $owner
             }
             elseif ($attr.LocalName -match '(?i)connectionString$') {
-                [void](Test-ConnectionString -File $File -Where "$(Get-SectionName -Node $owner) $($attr.LocalName)" -Value $attr.Value)
+                [void](Test-ConnectionString -File $File -Where "$(Get-SectionName -Node $owner) $($attr.LocalName)" -Value $attr.Value -Node $owner)
             }
         }
     }
@@ -307,40 +338,41 @@ $Worker = {
     return $out
 }
 #endregion
-
-#region Main --------------------------------------------------------------------------------------------------
-#@include remoting
-
-$targetsText = if ($remote) { $ComputerName -join ', ' } else { "$env:COMPUTERNAME (local)" }
-Write-Host -Object "Searching $targetsText ..." -ForegroundColor Cyan
-$results = Invoke-OnTargets -Options @{ Path = $Path; ExcludeJson = [bool]$ExcludeJson }
-
-$rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
-foreach ($r in $results) {
-    Write-Host -Object ''
-    Write-Host -Object "=== $($r.Server) ($($r.FilesSearched) files searched) ===" -ForegroundColor Cyan
-    if ($r.Error) { Write-Host -Object "Error: $($r.Error)" -ForegroundColor Red }
-    $f = @($r.Findings)
-    if ($f.Count -gt 0) {
-        $f | Sort-Object -Property @{ Expression = { if ($_.Severity -eq 'High') { 0 } else { 1 } } }, File, Where |
-            Format-Table -AutoSize -Wrap -Property Severity, Kind, File, Where, Length | Out-String -Width 220 | Write-Host
-    }
-    elseif (-not $r.Error) { Write-Host -Object 'No plain text secrets found.' -ForegroundColor Green }
-    foreach ($w in $r.Warnings) { Write-Host -Object "  $w" -ForegroundColor DarkYellow }
-    foreach ($x in $f) { $rows.Add($x) }
 }
-$missing = @(Get-MissingTargets -Results $results)
-foreach ($m in $missing) { Write-Warning -Message "$m did not answer." }
 
-if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force | Out-Null }
-$logFile = Join-Path -Path $LogFolder -ChildPath "ConfigSecrets-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv"
-$rows | Select-Object -Property Server, File, Where, Kind, Severity, Length | Export-Csv -LiteralPath $logFile -NoTypeInformation
-Write-Host -Object ''
-Write-Host -Object "Found $($rows.Count) plain text secrets. Log: $logFile" -ForegroundColor Cyan
-if ($rows.Count -gt 0) { Write-Host -Object 'Encrypt the XML sections with Protect-ConfigSection.ps1. Move secrets in JSON files to a secret store.' -ForegroundColor DarkGray }
+process {
+    $names = if ($ComputerName) { @($ComputerName) } else { @('') }
+    foreach ($c in $names) {
+        if (-not $targets.Contains($c)) { $targets[$c] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
+        foreach ($p in @($Path)) { if ($p -and -not $targets[$c].Contains($p)) { $targets[$c].Add($p) } }
+    }
+}
 
-if ($PassThru) { $rows | Select-Object -Property Server, File, Where, Kind, Severity, Length }
-$failedServers = @($missing) + @($results | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { $_.Server })
-if ($failedServers.Count -gt 0) { throw "The search did not finish on: $($failedServers -join ', ')." }
-if ($FailOnFinding -and $rows.Count -gt 0) { throw "$($rows.Count) plain text secrets were found." }
-#endregion
+end {
+    if (-not $accepted) { return }
+    $found = 0
+    $failed = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    # One remoting call for every group of servers that have the same paths.
+    $groups = @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' })
+    foreach ($g in $groups) {
+        $computers = @($g.Group | Where-Object -FilterScript { $_ })
+        $options = @{ Path = @($targets[$g.Group[0]]); ExcludeJson = [bool]$ExcludeJson }
+        $run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+        foreach ($m in $run.Missing) { $failed.Add($m); Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
+        foreach ($r in $run.Results) {
+            foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.ComputerName): $w" } }
+            if ($r.Error) { $failed.Add($r.ComputerName); Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
+            Write-Verbose -Message "$($r.ComputerName): $($r.FilesSearched) files searched."
+            foreach ($x in @($r.Findings | Sort-Object -Property @{ Expression = { if ($_.Severity -eq 'High') { 0 } else { 1 } } }, File, Where)) {
+                $found++
+                [pscustomobject]@{
+                    PSTypeName = 'WindowsAdminScripts.ConfigSecret'
+                    ComputerName = $r.ComputerName; Server = $x.Server; File = $x.File; Section = $x.Section; CanProtect = $x.CanProtect
+                    Where = $x.Where; Kind = $x.Kind; Severity = $x.Severity; Length = $x.Length
+                }
+            }
+        }
+    }
+    if ($FailOnFinding -and $failed.Count -gt 0) { throw "The search did not finish on: $(@($failed | Select-Object -Unique) -join ', ')." }
+    if ($FailOnFinding -and $found -gt 0) { throw "$found plain text secrets were found." }
+}

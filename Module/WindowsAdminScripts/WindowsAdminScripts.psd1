@@ -28,6 +28,8 @@
         'Update-IisBindingCertificate'
     )
     FormatsToProcess     = @(
+        'Formats\WindowsAdminScripts.ConfigSecret.Format.ps1xml'
+        'Formats\WindowsAdminScripts.ConfigSectionChange.Format.ps1xml'
         'Formats\WindowsAdminScripts.IisApplication.Format.ps1xml'
         'Formats\WindowsAdminScripts.IisBindingCertificate.Format.ps1xml'
         'Formats\WindowsAdminScripts.IisBindingUpdate.Format.ps1xml'

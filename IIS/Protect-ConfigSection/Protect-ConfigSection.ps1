@@ -36,9 +36,21 @@
 
     Writing a web.config restarts the app that uses it.
 
+PIPELINE
+    Pipe the output of Find-PlaintextConfigSecret to encrypt exactly the sections that hold the secrets it found,
+    in the files and on the servers where it found them. -Section and -Path are not used for those objects.
+    Findings that can't be encrypted this way (JSON files, sections that IIS reads) are skipped with a warning.
+    Pipe the output of Get-IisApplication to work on the web.config of each app piped in, with -Section.
+    Server names can be piped too.
+
+    It returns one object per section, and always writes a CSV audit log to -LogFolder.
+
+.PARAMETER InputObject
+    Findings from Find-PlaintextConfigSecret, apps from Get-IisApplication, or server names.
+
 .PARAMETER Section
     Sections to encrypt, by name or path. Default: connectionStrings. Examples: appSettings, system.web/machineKey,
-    system.web/identity, system.web/sessionState.
+    system.web/identity, system.web/sessionState. Not used for piped findings, which name their own section.
 
 .PARAMETER ProviderName
     The protected configuration provider to use. Default: the defaultProvider set in machine.config, which is
@@ -66,10 +78,7 @@
     Optional remoting endpoint (session configuration). Default: microsoft.powershell.
 
 .PARAMETER LogFolder
-    Where the CSV log is written on the machine running the script. It holds no secret values.
-
-.PARAMETER PassThru
-    Also return one object per section.
+    Where the CSV audit log is written on the machine running the script. It holds no secret values.
 
 .PARAMETER AcceptDisclaimer
     Skips the disclaimer prompt so the script can run unattended.
@@ -89,6 +98,14 @@
     Encrypts two sections of one app with a provider created by Set-ConfigRsaKey.ps1.
 
 .EXAMPLE
+    Find-PlaintextConfigSecret -ComputerName $farm | Where-Object CanProtect | Protect-ConfigSection -GrantAppPoolAccess
+    Encrypts every section that holds a plain text secret on both servers, and nothing else.
+
+.EXAMPLE
+    Get-IisApplication -ComputerName $farm -Site Billing | Protect-ConfigSection -Section connectionStrings, appSettings -WhatIf
+    Shows what would be encrypted in the web.config files of the Billing site on both servers.
+
+.EXAMPLE
     .\Protect-ConfigSection.ps1 -Path 'D:\Sites\Billing\web.config' -Unprotect
     Decrypts connectionStrings in one file and writes it back in plain text.
 
@@ -98,6 +115,9 @@
 #>
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
 param(
+    [Parameter(ValueFromPipeline = $true)]
+    [object]$InputObject,
+
     [string[]]$Section = @('connectionStrings'),
 
     [string]$ProviderName,
@@ -118,10 +138,10 @@ param(
 
     [string]$LogFolder = (Join-Path -Path (Get-Location).Path -ChildPath 'ProtectConfigSectionLogs'),
 
-    [switch]$PassThru,
-
     [switch]$AcceptDisclaimer
 )
+
+begin {
 
 #region Shared helpers (from Module/WindowsAdminScripts/Private)
 function Confirm-Disclaimer {
@@ -152,31 +172,179 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
     $script:DisclaimerAccepted = $true
     return $true
 }
-#endregion
 
-Set-StrictMode -Version 2.0
-$ErrorActionPreference = 'Stop'
+function Invoke-RemoteWorker {
+    # Runs a worker script block on each computer: locally for this computer, through Invoke-Command for the rest.
+    # Every result gets a ComputerName property with the name the caller used, so it can be piped to the next
+    # command. Returns the results and the computers that did not answer.
+    param(
+        [string[]]$ComputerName,
 
-if (-not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)) {
-    return
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$Worker,
+
+        [hashtable]$Options = @{},
+
+        [System.Management.Automation.PSCredential]$Credential,
+
+        [switch]$UseSSL,
+
+        [string]$ConfigurationName
+    )
+    $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
+    $targets = @($ComputerName | Where-Object -FilterScript { $_ } | Select-Object -Unique)
+    $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $remoteTargets = @($targets | Where-Object -FilterScript { $localNames -notcontains $_ })
+    if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
+        $name = @($targets | Where-Object -FilterScript { $localNames -contains $_ } | Select-Object -First 1)
+        $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
+        foreach ($r in @(& $Worker -Options $Options)) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
+            $results.Add($r)
+        }
+    }
+    if ($remoteTargets.Count -gt 0) {
+        $icm = @{ ComputerName = $remoteTargets; ScriptBlock = $Worker; ArgumentList = @(, $Options); ErrorAction = 'SilentlyContinue'; ErrorVariable = 'icmErrors' }
+        if ($Credential) { $icm.Credential = $Credential }
+        if ($UseSSL) { $icm.UseSSL = $true }
+        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
+        $remoteResults = @(Invoke-Command @icm)
+        foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+        foreach ($r in $remoteResults) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
+            $results.Add($r)
+        }
+        $answered = @($remoteResults | ForEach-Object -Process { $_.PSComputerName })
+        foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
+    }
+    return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
 }
 
-$remote = [bool]$ComputerName
-if (-not $remote -and $PSVersionTable.PSEdition -ne 'Desktop') {
-    throw 'Run this script from Windows PowerShell 5.1 (powershell.exe). The protected configuration providers do not work in PowerShell 7.'
-}
-# Sections that the .NET configuration system or IIS reads before protected configuration is available.
-$groups = @('configuration', 'system.web', 'system.net', 'system.serviceModel')
-$blocked = @('configProtectedData', 'configSections', 'system.webServer', 'system.web/processModel', 'system.web/runtime',
-             'mscorlib', 'startup', 'system.runtime.remoting', 'satelliteassemblies', 'cryptographySettings', 'cryptoNameMapping', 'cryptoClasses')
-$Section = @($Section | ForEach-Object -Process { $_.Trim().Trim('/').Replace('\', '/') } | Where-Object -FilterScript { $_ })
-foreach ($s in $Section) {
-    if ($groups -contains $s) { throw "$s is a section group. Name the sections inside it, such as system.web/machineKey." }
-    foreach ($b in $blocked) {
-        if ($s -ieq $b -or $s.StartsWith("$b/", [StringComparison]::OrdinalIgnoreCase)) { throw "The section $s can't be encrypted with protected configuration." }
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object -Process { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
     }
 }
 
+function Write-ResultLog {
+    # Writes the CSV audit log of a command that changes something: <BaseName>-<Stamp>.csv in the -LogFolder
+    # folder, with list properties joined by " | ". Returns the path of the file written.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+
+        [Parameter(Mandatory = $true)]
+        [string]$BaseName,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Stamp,
+
+        [object[]]$Rows = @(),
+
+        [Parameter(Mandatory = $true)]
+        [string[]]$Property
+    )
+    if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Path $Path -Force -WhatIf:$false -Confirm:$false | Out-Null }
+    $file = Join-Path -Path $Path -ChildPath "$BaseName-$Stamp.csv"
+    $columns = foreach ($p in $Property) { @{ Name = $p; Expression = [scriptblock]::Create("`$v = `$_.'$p'; if (`$v -is [array] -or `$v -is [System.Collections.IList]) { `$v -join ' | ' } else { `$v }") } }
+    $csv = @{ LiteralPath = $file; WhatIf = $false; Confirm = $false }
+    if ($PSVersionTable.PSVersion.Major -lt 6) { $csv.NoTypeInformation = $true }    # the default from PowerShell 6
+    $Rows | Select-Object -Property $columns | Export-Csv @csv
+    return $file
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.ConfigSectionChange' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.ConfigSectionChange</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.ConfigSectionChange</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Section</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Provider</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Action</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>File</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Section</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Provider</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Action</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>File</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+$accepted = Confirm-Disclaimer -Accepted:$AcceptDisclaimer
+Register-OutputFormat -TypeName 'WindowsAdminScripts.ConfigSectionChange'
+$LogFolder = $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogFolder)
+
+# Sections that the .NET configuration system or IIS reads before protected configuration is available.
+$sectionGroups = @('configuration', 'system.web', 'system.net', 'system.serviceModel')
+$blocked = @('configProtectedData', 'configSections', 'system.webServer', 'system.web/processModel', 'system.web/runtime',
+             'mscorlib', 'startup', 'system.runtime.remoting', 'satelliteassemblies', 'cryptographySettings', 'cryptoNameMapping', 'cryptoClasses')
+function Get-SectionProblem([string]$Name) {
+    if ($sectionGroups -contains $Name) { return "$Name is a section group. Name the sections inside it, such as system.web/machineKey." }
+    foreach ($b in $blocked) {
+        if ($Name -ieq $b -or $Name.StartsWith("$b/", [StringComparison]::OrdinalIgnoreCase)) { return "The section $Name can't be encrypted with protected configuration." }
+    }
+    return ''
+}
+$Section = @($Section | ForEach-Object -Process { $_.Trim().Trim('/').Replace('\', '/') } | Where-Object -FilterScript { $_ })
+foreach ($s in $Section) { $problem = Get-SectionProblem -Name $s; if ($problem) { throw $problem } }
+
+# Computer name -> what was piped in for it: Paths (files and folders) and Only ("file|section" entries from
+# findings). A computer with neither uses -Path and -Section.
+$targets = [ordered]@{}
+function Get-Target([string]$Name) {
+    if (-not $targets.Contains($Name)) {
+        $targets[$Name] = [pscustomobject]@{
+            Paths = New-Object -TypeName 'System.Collections.Generic.List[string]'
+            Only  = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        }
+    }
+    return $targets[$Name]
+}
+function Get-Property($Object, [string[]]$Names) {
+    foreach ($n in $Names) { $p = $Object.PSObject.Properties[$n]; if ($p -and $p.Value) { return [string]$p.Value } }
+    return ''
+}
 #region Worker: runs on each target server (locally or through Invoke-Command) -------------------------------
 $Worker = {
     param(
@@ -190,6 +358,8 @@ $Worker = {
     $Unprotect    = [bool]$Options['Unprotect']
     $GrantAccess  = [bool]$Options['GrantAppPoolAccess']
     $Stamp        = [string]$Options['Stamp']
+    # "file|section" entries: when given, only those sections of those files are touched.
+    $Only         = [string[]]@($Options['Only'] | Where-Object -FilterScript { $_ })
 
     Set-StrictMode -Version 2.0
     $ErrorActionPreference = 'Stop'
@@ -609,6 +779,7 @@ $Worker = {
             foreach ($node in @($doc.SelectNodes('//*'))) {
                 $name = (Get-SectionName -Node $node) -replace ' \(location .*\)$', ''
                 if (-not ($Sections | Where-Object -FilterScript { $_ -ieq $name })) { continue }
+                if ($Only.Count -gt 0 -and -not ($Only -contains "$file|$name")) { continue }
                 $row = [pscustomobject]@{ Server = $env:COMPUTERNAME; File = $file; Section = (Get-SectionName -Node $node); Provider = $ProviderName; Action = '' }
                 $rows.Add($row)
                 $fileRows.Add($row)
@@ -698,92 +869,115 @@ $Worker = {
     return $out
 }
 #endregion
+}
 
-#region Main --------------------------------------------------------------------------------------------------
-function Invoke-OnTargets([hashtable]$Options) {
-    if (-not $remote) { return , @(& $Worker -Options $Options) }
-    $icm = @{
-        ComputerName  = $ComputerName
-        ScriptBlock   = $Worker
-        ArgumentList  = @(, $Options)
-        ErrorAction   = 'SilentlyContinue'
-        ErrorVariable = 'icmErrors'
+process {
+    if ($null -eq $InputObject) { return }
+    if ($InputObject -is [string]) { [void](Get-Target -Name $InputObject); return }
+    $computer = Get-Property -Object $InputObject -Names @('ComputerName', 'PSComputerName')
+    $file = Get-Property -Object $InputObject -Names @('File')
+    $name = Get-Property -Object $InputObject -Names @('Section')
+    if ($InputObject.PSObject.Properties['Section'] -and $InputObject.PSObject.Properties['File']) {
+        # A finding from Find-PlaintextConfigSecret.
+        $where = Get-Property -Object $InputObject -Names @('Where')
+        $problem = if (-not $name) { 'it is not in a configuration section that can be encrypted, for example a JSON file' } else { Get-SectionProblem -Name $name }
+        if ($InputObject.PSObject.Properties['CanProtect'] -and -not $InputObject.CanProtect -and -not $problem) { $problem = 'Find-PlaintextConfigSecret marked it as one that cannot be encrypted' }
+        if ($problem) { Write-Warning -Message "Skipped $file $where on $(if ($computer) { $computer } else { 'this server' }): $problem"; return }
+        $target = Get-Target -Name $computer
+        if (-not $target.Paths.Contains($file)) { $target.Paths.Add($file) }
+        if (-not $target.Only.Contains("$file|$name")) { $target.Only.Add("$file|$name") }
+        return
     }
-    if ($Credential) { $icm.Credential = $Credential }
-    if ($UseSSL) { $icm.UseSSL = $true }
-    if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-    $results = @(Invoke-Command @icm)
-    foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-    return , $results
+    $folder = Get-Property -Object $InputObject -Names @('WebConfig', 'PhysicalPath', 'Path', 'FullName')
+    if (-not $folder -and -not $computer) { throw "Can't use the piped object: it has no File and Section, WebConfig, PhysicalPath or ComputerName property." }
+    $target = Get-Target -Name $computer
+    if ($folder -and -not $target.Paths.Contains($folder)) { $target.Paths.Add($folder) }
 }
 
-function Get-MissingTargets([object[]]$Results) {
-    if (-not $remote) { return @() }
-    $answered = @($Results | ForEach-Object -Process { $_.PSComputerName })
-    @($ComputerName | Where-Object -FilterScript { $answered -notcontains $_ })
-}
+end {
+    if (-not $accepted) { return }
+    if ($targets.Count -eq 0) {
+        $names = if ($ComputerName) { @($ComputerName) } else { @('') }
+        foreach ($c in $names) { $t = Get-Target -Name $c; foreach ($p in @($Path)) { if ($p) { $t.Paths.Add($p) } } }
+    }
+    $localNames = @('', '.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
+    if (@($targets.Keys | Where-Object -FilterScript { $localNames -contains $_ }).Count -gt 0 -and $PSVersionTable.PSEdition -ne 'Desktop') {
+        throw 'Run this from Windows PowerShell 5.1 (powershell.exe). The protected configuration providers do not work in PowerShell 7.'
+    }
+    $allComputers = @($targets.Keys | Where-Object -FilterScript { $_ })
+    $targetsText = if ($allComputers.Count -gt 0) { $allComputers -join ', ' } else { "$env:COMPUTERNAME (local)" }
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 
-function Write-ServerResult($Result) {
-    Write-Host -Object ''
-    $what = if ($Result.Provider) { "provider $($Result.Provider) ($($Result.ProviderType)$(if ($Result.Container) { ", key $($Result.Container)" }))" } else { '' }
-    Write-Host -Object "=== $($Result.Server) $what ===" -ForegroundColor Cyan
-    if ($Result.Error) { Write-Host -Object "Error: $($Result.Error)" -ForegroundColor Red }
-    $r = @($Result.Rows)
-    if ($r.Count -gt 0) { $r | Sort-Object -Property File, Section | Format-Table -AutoSize -Wrap -Property File, Section, Provider, Action | Out-String -Width 220 | Write-Host }
-    elseif (-not $Result.Error) { Write-Host -Object "No $($Section -join ', ') sections found." }
-    foreach ($w in $Result.Warnings) { Write-Host -Object "  $w" -ForegroundColor DarkYellow }
-}
+    # One remoting call for every group of servers that were given the same files and sections.
+    $groups = @($targets.Keys | Group-Object -Property { $t = $targets[$_]; (@($t.Paths | Sort-Object) -join '|') + '#' + (@($t.Only | Sort-Object) -join '|') })
+    function Invoke-Groups([string]$Mode) {
+        $all = New-Object -TypeName 'System.Collections.Generic.List[object]'
+        $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        foreach ($g in $groups) {
+            $t = $targets[$g.Group[0]]
+            $only = @($t.Only)
+            $sections = if ($only.Count -gt 0) { @($only | ForEach-Object -Process { ($_ -split '\|')[-1] } | Sort-Object -Unique) } else { $Section }
+            $options = @{ Mode = $Mode; Path = @($t.Paths); Section = $sections; Only = $only; ProviderName = $ProviderName; Unprotect = [bool]$Unprotect; GrantAppPoolAccess = [bool]$GrantAppPoolAccess; Stamp = $stamp }
+            $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object -FilterScript { $_ }) -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+            foreach ($r in $run.Results) { foreach ($row in @($r.Rows)) { $row | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.ComputerName -Force }; $all.Add($r) }
+            foreach ($m in $run.Missing) { $missing.Add($m) }
+        }
+        return [pscustomobject]@{ Results = $all.ToArray(); Missing = $missing.ToArray() }
+    }
+    function Write-ServerResult($Result) {
+        Write-Host -Object ''
+        $what = if ($Result.Provider) { "provider $($Result.Provider) ($($Result.ProviderType)$(if ($Result.Container) { ", key $($Result.Container)" }))" } else { '' }
+        Write-Host -Object "=== $($Result.ComputerName) $what ===" -ForegroundColor Cyan
+        if ($Result.Error) { Write-Host -Object "Error: $($Result.Error)" -ForegroundColor Red }
+        $r = @($Result.Rows)
+        if ($r.Count -gt 0) { $r | Sort-Object -Property File, Section | Format-Table -AutoSize -Wrap -Property File, Section, Provider, Action | Out-String -Width 220 | Write-Host }
+        elseif (-not $Result.Error) { Write-Host -Object 'No matching sections found.' }
+        foreach ($w in $Result.Warnings) { Write-Host -Object "  $w" -ForegroundColor DarkYellow }
+    }
+    function Get-Output([object[]]$Rows) {
+        foreach ($x in @($Rows | Sort-Object -Property ComputerName, File, Section)) {
+            [pscustomobject]@{ PSTypeName = 'WindowsAdminScripts.ConfigSectionChange'; ComputerName = $x.ComputerName; Server = $x.Server; File = $x.File; Section = $x.Section; Provider = $x.Provider; Action = $x.Action }
+        }
+    }
 
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$targetsText = if ($remote) { $ComputerName -join ', ' } else { "$env:COMPUTERNAME (local)" }
-$baseOptions = @{ Path = $Path; Section = $Section; ProviderName = $ProviderName; Unprotect = [bool]$Unprotect; GrantAppPoolAccess = [bool]$GrantAppPoolAccess; Stamp = $stamp }
+    Write-Host -Object "Checking $targetsText ..." -ForegroundColor Cyan
+    $discovered = Invoke-Groups -Mode 'Discover'
+    foreach ($r in $discovered.Results) { Write-ServerResult -Result $r }
 
-Write-Host -Object "Checking $targetsText ..." -ForegroundColor Cyan
-$discoverOptions = $baseOptions.Clone()
-$discoverOptions.Mode = 'Discover'
-$discovered = Invoke-OnTargets -Options $discoverOptions
-foreach ($r in $discovered) { Write-ServerResult -Result $r }
+    $problems = @($discovered.Missing | ForEach-Object -Process { "$_ did not answer." }) +
+                @($discovered.Results | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { "$($_.ComputerName): $($_.Error)" })
+    if ($problems.Count -gt 0) {
+        foreach ($p in $problems) { Write-Warning -Message $p }
+        throw 'Nothing was changed. Fix the problems above and run the command again.'
+    }
+    $hashes = @($discovered.Results | Where-Object -FilterScript { $_.KeyHash } | ForEach-Object -Process { $_.KeyHash } | Sort-Object -Unique)
+    if ($hashes.Count -gt 1) {
+        Write-Warning -Message 'The servers have different RSA keys for this provider. That is fine while each server only reads its own files, but a file encrypted on one server can''t be read on another. Use Set-ConfigRsaKey or Copy-ConfigRsaKey to give them the same key.'
+    }
 
-$problems = @(Get-MissingTargets -Results $discovered | ForEach-Object -Process { "$_ did not answer." }) +
-            @($discovered | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { "$($_.Server): $($_.Error)" })
-if ($problems.Count -gt 0) {
-    foreach ($p in $problems) { Write-Warning -Message $p }
-    throw 'Nothing was changed. Fix the problems above and run the command again.'
-}
-$hashes = @($discovered | Where-Object -FilterScript { $_.KeyHash } | ForEach-Object -Process { $_.KeyHash } | Sort-Object -Unique)
-if ($hashes.Count -gt 1) {
-    Write-Warning -Message 'The servers have different RSA keys for this provider. That is fine while each server only reads its own files, but a file encrypted on one server can''t be read on another. Use Set-ConfigRsaKey.ps1 or Copy-ConfigRsaKey.ps1 to give them the same key.'
-}
+    $verb = if ($Unprotect) { 'decrypt' } else { 'encrypt' }
+    $allRows = @($discovered.Results | ForEach-Object -Process { $_.Rows })
+    $pending = @($allRows | Where-Object -FilterScript { $_.Action -like 'Will *' })
+    if ($pending.Count -eq 0) {
+        Write-Host -Object "Nothing to $verb." -ForegroundColor Green
+        Get-Output -Rows $allRows
+        return
+    }
+    if ($Unprotect) { Write-Warning -Message 'The decrypted sections will be written to disk in plain text.' }
+    if (-not $PSCmdlet.ShouldProcess($targetsText, "$((Get-Culture).TextInfo.ToTitleCase($verb)) $($pending.Count) sections")) { return }
 
-$verb = if ($Unprotect) { 'decrypt' } else { 'encrypt' }
-$pending = @($discovered | ForEach-Object -Process { $_.Rows } | Where-Object -FilterScript { $_.Action -like 'Will *' })
-if ($pending.Count -eq 0) {
-    Write-Host -Object "Nothing to $verb." -ForegroundColor Green
-    if ($PassThru) { @($discovered | ForEach-Object -Process { $_.Rows }) }
-    return
-}
-if ($Unprotect) { Write-Warning -Message 'The decrypted sections will be written to disk in plain text.' }
-if (-not $PSCmdlet.ShouldProcess($targetsText, "$((Get-Culture).TextInfo.ToTitleCase($verb)) $($pending.Count) sections")) {
-    if ($PassThru) { @($discovered | ForEach-Object -Process { $_.Rows }) }
-    return
-}
+    $applied = Invoke-Groups -Mode 'Apply'
+    foreach ($r in $applied.Results) {
+        Write-ServerResult -Result $r
+        if ($r.BackupFolder) { Write-Host -Object "  Backups: $($r.BackupFolder)" -ForegroundColor DarkGray }
+    }
+    $rows = @($applied.Results | ForEach-Object -Process { $_.Rows })
+    $logFile = Write-ResultLog -Path $LogFolder -BaseName 'ProtectConfigSection' -Stamp $stamp -Rows $rows -Property ComputerName, Server, File, Section, Provider, Action
+    Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
+    Get-Output -Rows $rows
 
-$applyOptions = $baseOptions.Clone()
-$applyOptions.Mode = 'Apply'
-$applied = Invoke-OnTargets -Options $applyOptions
-foreach ($r in $applied) {
-    Write-ServerResult -Result $r
-    if ($r.BackupFolder) { Write-Host -Object "  Backups: $($r.BackupFolder)" -ForegroundColor DarkGray }
+    $failed = @($applied.Missing) + @($applied.Results | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { $_.ComputerName }) +
+              @($rows | Where-Object -FilterScript { $_.Action -like 'Error*' -or $_.Action -like 'Not written*' } | ForEach-Object -Process { $_.ComputerName })
+    $failed = @($failed | Sort-Object -Unique)
+    if ($failed.Count -gt 0) { throw "The run did not complete on: $($failed -join ', '). Fix the cause and run the same command again. Sections that are already done are skipped." }
 }
-$rows = @($applied | ForEach-Object -Process { $_.Rows })
-if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force -WhatIf:$false -Confirm:$false | Out-Null }
-$logFile = Join-Path -Path $LogFolder -ChildPath "ProtectConfigSection-$stamp.csv"
-$rows | Select-Object -Property Server, File, Section, Provider, Action | Export-Csv -LiteralPath $logFile -NoTypeInformation
-Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
-if ($PassThru) { $rows }
-
-$failed = @(Get-MissingTargets -Results $applied) + @($applied | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { $_.Server }) +
-          @($rows | Where-Object -FilterScript { $_.Action -like 'Error*' -or $_.Action -like 'Not written*' } | ForEach-Object -Process { $_.Server })
-$failed = @($failed | Sort-Object -Unique)
-if ($failed.Count -gt 0) { throw "The run did not complete on: $($failed -join ', '). Fix the cause and run the same command again. Sections that are already done are skipped." }
-#endregion
