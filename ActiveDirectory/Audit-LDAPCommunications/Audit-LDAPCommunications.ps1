@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/ActiveDirectory/Audit-LDAPCommunications.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Audits LDAP/LDAPS communications from Windows Firewall event logs.
@@ -151,17 +154,17 @@ param (
     [ValidateSet(5152, 5153, 5156, 5157)]
     [int] $EventId = 5156,
 
-    [string] $ExcludedIPPath = (Join-Path $PSScriptRoot 'ExcludeDCIPs.txt'),
+    [string] $ExcludedIPPath = (Join-Path -Path $(if ($PSCommandPath) { $PSScriptRoot } else { (Get-Location).Path }) -ChildPath 'ExcludeDCIPs.txt'),
 
     [Parameter(ParameterSetName = 'ExcludedSubnet')]
-    [string] $ExcludedSubnetPath = (Join-Path $PSScriptRoot 'ExcludeSubnets.txt'),
+    [string] $ExcludedSubnetPath = (Join-Path -Path $(if ($PSCommandPath) { $PSScriptRoot } else { (Get-Location).Path }) -ChildPath 'ExcludeSubnets.txt'),
 
     [Parameter(ParameterSetName = 'IncludedSubnet', Mandatory)]
     [string] $IncludedSubnetPath,
 
     # -Path and -LogName are mutually exclusive; this is enforced in the script body
     # rather than with parameter sets, so that -LogName can be used on its own.
-    [string] $Path = (Join-Path $PSScriptRoot 'ForwardedEvents.evtx'),
+    [string] $Path = (Join-Path -Path $(if ($PSCommandPath) { $PSScriptRoot } else { (Get-Location).Path }) -ChildPath 'ForwardedEvents.evtx'),
 
     [ValidateNotNullOrEmpty()]
     [string] $LogName,
@@ -176,10 +179,15 @@ param (
     [switch] $AcceptDisclaimer
 )
 
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-
-$disclaimer = @"
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { return $true }
+    $disclaimer = @"
 
 DISCLAIMER:
 This Sample Code is provided for the purpose of illustration only and is not
@@ -189,13 +197,21 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-if (-not $AcceptDisclaimer) {
     Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
     if ($response -notin @('Y', 'Yes')) {
         Write-Host "Script execution cancelled." -ForegroundColor Red
-        return
+        return $false
     }
+    return $true
+}
+#endregion
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+if (-not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)) {
+    return
 }
 
 # Loads the System.Diagnostics.Eventing.Reader types on PowerShell 7, where they are

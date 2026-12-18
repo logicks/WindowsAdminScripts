@@ -1,0 +1,45 @@
+name: Release
+
+# Push a tag such as v0.1.0 to publish a release. The tag must match ModuleVersion in the module manifest.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the build and the version
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\Module\build.ps1 -Check
+          $version = (Import-PowerShellDataFile .\Module\WindowsAdminScripts\WindowsAdminScripts.psd1).ModuleVersion
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "The tag $env:GITHUB_REF_NAME doesn't match ModuleVersion $version in the manifest." }
+
+      - name: Package the module and the standalone scripts
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Import-PowerShellDataFile .\Module\WindowsAdminScripts\WindowsAdminScripts.psd1).ModuleVersion
+          New-Item -ItemType Directory -Path out\WindowsAdminScripts\$version -Force | Out-Null
+          Copy-Item -Path .\Module\WindowsAdminScripts\* -Destination out\WindowsAdminScripts\$version -Recurse
+          Copy-Item -Path .\LICENSE -Destination out\WindowsAdminScripts\$version
+          Compress-Archive -Path out\WindowsAdminScripts -DestinationPath "out\WindowsAdminScripts-$version.zip"
+          foreach ($f in Get-ChildItem -Path .\Module\WindowsAdminScripts\Public -Filter *.ps1 -Recurse) {
+              $category = Split-Path -Path $f.DirectoryName -Leaf
+              Copy-Item -Path ".\$category\$($f.BaseName)\$($f.BaseName).ps1" -Destination out\
+          }
+
+      - name: Create the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = @(Get-ChildItem -Path out -File | ForEach-Object FullName)
+          gh release create $env:GITHUB_REF_NAME @files --title $env:GITHUB_REF_NAME --generate-notes

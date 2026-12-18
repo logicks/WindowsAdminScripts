@@ -1,0 +1,35 @@
+name: Build check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Standalone scripts match the module (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\Module\build.ps1 -Check
+
+      - name: Module imports and exports every command (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module .\Module\WindowsAdminScripts\WindowsAdminScripts.psd1 -DisableNameChecking
+          $expected = (Import-PowerShellDataFile .\Module\WindowsAdminScripts\WindowsAdminScripts.psd1).FunctionsToExport
+          $found = @(Get-Command -Module WindowsAdminScripts | ForEach-Object Name)
+          if (Compare-Object $expected $found) { throw "Exported commands ($($found -join ', ')) don't match the manifest ($($expected -join ', '))." }
+          if (Get-Command -Name Confirm-Disclaimer -ErrorAction SilentlyContinue) { throw 'A private helper is visible outside the module.' }
+
+      - name: Module imports (PowerShell 7)
+        shell: pwsh
+        run: |
+          Import-Module ./Module/WindowsAdminScripts/WindowsAdminScripts.psd1 -DisableNameChecking -ErrorAction Stop
+          Get-Command -Module WindowsAdminScripts | Format-Table -Property Name
