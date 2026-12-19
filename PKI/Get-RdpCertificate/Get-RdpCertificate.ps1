@@ -132,6 +132,21 @@ param(
 begin {
 
 #region Shared helpers (from Module/ServerGuard/Private)
+function Add-OutputType {
+    # Gives each object a type name, so PowerShell shows it with the table view for that type.
+    param(
+        [Parameter(Mandatory = $true, ValueFromPipeline = $true)]
+        [object]$InputObject,
+
+        [Parameter(Mandatory = $true)]
+        [string]$TypeName
+    )
+    process {
+        $InputObject.PSObject.TypeNames.Insert(0, $TypeName)
+        $InputObject
+    }
+}
+
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
     # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
@@ -151,10 +166,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host $disclaimer -ForegroundColor Yellow
-    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host "Script execution cancelled." -ForegroundColor Red
+        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -179,7 +194,7 @@ function Register-OutputFormat {
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
-        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
         Update-FormatData -PrependPath $file
@@ -643,8 +658,7 @@ end {
             Write-Error -Message $text -ErrorAction $serverErrorAction
         }
         foreach ($l in @($r.Listeners)) {
-            $o = $l | Select-Object -Property $columns
-            $o.PSObject.TypeNames.Insert(0, 'ServerGuard.RdpCertificate')
+            $o = $l | Select-Object -Property $columns | Add-OutputType -TypeName 'ServerGuard.RdpCertificate'
             Add-Member -InputObject $o -MemberType MemberSet -Name PSStandardMembers -Value $standard -Force
             $o
         }

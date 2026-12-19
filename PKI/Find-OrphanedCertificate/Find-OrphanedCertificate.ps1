@@ -100,6 +100,21 @@ param(
 begin {
 
 #region Shared helpers (from Module/ServerGuard/Private)
+function Add-OutputType {
+    # Gives each object a type name, so PowerShell shows it with the table view for that type.
+    param(
+        [Parameter(Mandatory = $true, ValueFromPipeline = $true)]
+        [object]$InputObject,
+
+        [Parameter(Mandatory = $true)]
+        [string]$TypeName
+    )
+    process {
+        $InputObject.PSObject.TypeNames.Insert(0, $TypeName)
+        $InputObject
+    }
+}
+
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
     # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
@@ -119,10 +134,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host $disclaimer -ForegroundColor Yellow
-    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host "Script execution cancelled." -ForegroundColor Red
+        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -147,7 +162,7 @@ function Register-OutputFormat {
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
-        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
         Update-FormatData -PrependPath $file
@@ -419,42 +434,42 @@ $OutputFormats = @{
                 foreach ($site in @($iis.SelectNodes('/configuration/system.applicationHost/sites/site'))) {
                     $siteName = $site.GetAttribute('name')
                     foreach ($b in @($site.SelectNodes("bindings/binding[@protocol='https']"))) {
-                        Add-Use -Thumbprint (ConvertTo-Thumbprint $b.GetAttribute('certificateHash')) -UsedBy "IIS site '$siteName' HTTPS binding $($b.GetAttribute('bindingInformation'))"
+                        Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $b.GetAttribute('certificateHash')) -UsedBy "IIS site '$siteName' HTTPS binding $($b.GetAttribute('bindingInformation'))"
                     }
                     $ssl = $site.SelectSingleNode('ftpServer/security/ssl')
-                    if ($ssl) { Add-Use -Thumbprint (ConvertTo-Thumbprint $ssl.GetAttribute('serverCertHash')) -UsedBy "IIS FTP site '$siteName'" }
+                    if ($ssl) { Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $ssl.GetAttribute('serverCertHash')) -UsedBy "IIS FTP site '$siteName'" }
                 }
                 $ssl = $iis.SelectSingleNode('/configuration/system.applicationHost/sites/siteDefaults/ftpServer/security/ssl')
-                if ($ssl) { Add-Use -Thumbprint (ConvertTo-Thumbprint $ssl.GetAttribute('serverCertHash')) -UsedBy 'IIS FTP site defaults' }
+                if ($ssl) { Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $ssl.GetAttribute('serverCertHash')) -UsedBy 'IIS FTP site defaults' }
             }
 
             # RDP listeners
-            foreach ($r in @(Get-RdpListenerHash)) { Add-Use -Thumbprint (ConvertTo-Thumbprint $r.Hash) -UsedBy "RDP listener $($r.Listener)" }
+            foreach ($r in @(Get-RdpListenerHash)) { Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $r.Hash) -UsedBy "RDP listener $($r.Listener)" }
 
             # SQL Server instances
             $sqlRoot = 'HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server'
             $instances = Get-RegValueTable -Path "$sqlRoot\Instance Names\SQL"
             foreach ($name in @($instances.Keys)) {
                 $cert = Get-RegValue -Path "$sqlRoot\$($instances[$name])\MSSQLServer\SuperSocketNetLib" -Name 'Certificate'
-                Add-Use -Thumbprint (ConvertTo-Thumbprint $cert) -UsedBy "SQL Server instance $name"
+                Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $cert) -UsedBy "SQL Server instance $name"
             }
 
             # WinRM HTTPS listeners
             $wsman = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Listener'
             foreach ($l in @(Get-RegSubKeyName -Path $wsman)) {
-                Add-Use -Thumbprint (ConvertTo-Thumbprint (Get-RegValue -Path "$wsman\$l" -Name 'certThumbprint')) -UsedBy "WinRM listener $l"
+                Add-Use -Thumbprint (ConvertTo-Thumbprint -Value (Get-RegValue -Path "$wsman\$l" -Name 'certThumbprint')) -UsedBy "WinRM listener $l"
             }
 
             # SSTP VPN
             $sstp = 'HKLM:\SYSTEM\CurrentControlSet\Services\SstpSvc\Parameters'
-            Add-Use -Thumbprint (ConvertTo-Thumbprint (Get-RegValue -Path $sstp -Name 'SHA1CertificateHash')) -UsedBy 'SSTP VPN'
-            Add-Use -Sha256 (ConvertTo-Thumbprint (Get-RegValue -Path $sstp -Name 'SHA256CertificateHash')) -UsedBy 'SSTP VPN'
+            Add-Use -Thumbprint (ConvertTo-Thumbprint -Value (Get-RegValue -Path $sstp -Name 'SHA1CertificateHash')) -UsedBy 'SSTP VPN'
+            Add-Use -Sha256 (ConvertTo-Thumbprint -Value (Get-RegValue -Path $sstp -Name 'SHA256CertificateHash')) -UsedBy 'SSTP VPN'
 
             # AD CS
             $certSvc = 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration'
             foreach ($ca in @(Get-RegSubKeyName -Path $certSvc)) {
                 foreach ($h in @(Get-RegValue -Path "$certSvc\$ca" -Name 'CACertHash')) {
-                    Add-Use -Thumbprint (ConvertTo-Thumbprint $h) -UsedBy "AD CS certification authority '$ca'"
+                    Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $h) -UsedBy "AD CS certification authority '$ca'"
                 }
             }
 
@@ -462,11 +477,11 @@ $OutputFormats = @{
             $services = 'HKLM:\SOFTWARE\Microsoft\Cryptography\Services'
             foreach ($svc in @(Get-RegSubKeyName -Path $services)) {
                 $label = if ($svc -eq 'NTDS') { 'LDAPS (NTDS service store)' } elseif ($svc -like 'ADAM_*') { "AD LDS instance $($svc.Substring(5)) (service store)" } else { "$svc service certificate store" }
-                foreach ($t in @(Get-RegSubKeyName -Path "$services\$svc\SystemCertificates\My\Certificates")) { Add-Use -Thumbprint (ConvertTo-Thumbprint $t) -UsedBy $label }
+                foreach ($t in @(Get-RegSubKeyName -Path "$services\$svc\SystemCertificates\My\Certificates")) { Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $t) -UsedBy $label }
             }
 
             # AD FS
-            foreach ($a in @(Get-AdfsCertificateThumbprint)) { Add-Use -Thumbprint (ConvertTo-Thumbprint $a.Thumbprint) -UsedBy "AD FS $($a.Type)" }
+            foreach ($a in @(Get-AdfsCertificateThumbprint)) { Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $a.Thumbprint) -UsedBy "AD FS $($a.Type)" }
 
             return $uses.ToArray()
         }
@@ -500,7 +515,7 @@ $OutputFormats = @{
                 $usedBy = New-Object -TypeName 'System.Collections.Generic.List[string]'
                 if ($byThumb.ContainsKey($thumb)) { $usedBy.AddRange($byThumb[$thumb]) }
                 if ($bySha256.Count -gt 0) {
-                    $h = ConvertTo-Thumbprint $sha256.ComputeHash($cert.RawData)
+                    $h = ConvertTo-Thumbprint -Value $sha256.ComputeHash($cert.RawData)
                     if ($bySha256.ContainsKey($h)) { $usedBy.AddRange($bySha256[$h]) }
                 }
                 $eku = Get-Eku -Cert $cert
@@ -642,10 +657,8 @@ end {
         }
         foreach ($c in @($r.Certificates)) {
             if (-not $IncludeInUse -and $c.InUse) { continue }
-            $row = $c | Select-Object -Property ComputerName, Store, Thumbprint, Subject, FriendlyName, Issuer, Template, NotBefore, NotAfter, DaysLeft,
-                HasPrivateKey, EnhancedKeyUsage, DnsNames, InUse, Status, UsedBy, Notes
-            $row.PSObject.TypeNames.Insert(0, $OutputTypeName)
-            $row
+            $c | Select-Object -Property ComputerName, Store, Thumbprint, Subject, FriendlyName, Issuer, Template, NotBefore, NotAfter, DaysLeft,
+                HasPrivateKey, EnhancedKeyUsage, DnsNames, InUse, Status, UsedBy, Notes | Add-OutputType -TypeName $OutputTypeName
         }
     }
     foreach ($m in $missing) { Write-Error -Message "$($m): the server did not answer, so it was not checked." -ErrorAction $callerErrorAction }

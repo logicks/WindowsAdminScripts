@@ -148,7 +148,8 @@ public static class RegTime {
 }
 '@
     }
-    $bootTime = (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime
+    $os = Get-CimInstance -ClassName Win32_OperatingSystem
+    $bootTime = $os.LastBootUpTime
     $changedKeys = New-Object -TypeName 'System.Collections.Generic.List[string]'
     function Test-ChangedSinceBoot([string]$Key) {
         $sub = $Key -replace '^HKLM:\\', ''
@@ -158,7 +159,6 @@ public static class RegTime {
     }
 
     try {
-        $os = Get-CimInstance -ClassName Win32_OperatingSystem
         $build = [int]$os.BuildNumber
         $out.OS = "$($os.Caption) (build $build)"
         $schannel = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL'

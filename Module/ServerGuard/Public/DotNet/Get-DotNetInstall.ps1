@@ -120,16 +120,6 @@ begin {
         Invoke-TargetScript -ScriptBlock $Block -Options $Options @remoting
     }
 
-    function Read-JsonSource([string]$Source) {
-        if ($Source -match '^https?://') {
-            if ($PSVersionTable.PSVersion.Major -lt 6) {
-                [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            }
-            return Invoke-RestMethod -Uri $Source -UseBasicParsing
-        }
-        return (Get-Content -LiteralPath $Source -Raw | ConvertFrom-Json)
-    }
-
     #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
     $Worker = {
         param([hashtable]$Options)

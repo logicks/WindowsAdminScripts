@@ -1026,7 +1026,7 @@ if ($ExportPath) {
         }
     }
 
-    Write-Host ("Exported {0} row(s) to {1}" -f $output.Count, $fullPath)
+    Write-Host -Object ("Exported {0} row(s) to {1}" -f $output.Count, $fullPath)
 }
 
 if (-not $ExportPath -or $PassThru) {

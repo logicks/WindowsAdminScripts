@@ -508,8 +508,8 @@ $Worker = {
                 $dSplit = Split-KeyValue -Value $keyNode.GetAttribute('decryptionKey')
                 $vk = $vSplit.Key
                 $dk = $dSplit.Key
-                $vExplicit = Test-ExplicitKey $vk
-                $dExplicit = Test-ExplicitKey $dk
+                $vExplicit = Test-ExplicitKey -Value $vk
+                $dExplicit = Test-ExplicitKey -Value $dk
                 $row.KeyType = if ($vExplicit -and $dExplicit) { 'Explicit' } elseif ($vExplicit -or $dExplicit) { 'Partly explicit' } else { 'AutoGenerate' }
                 # Hashes of each key the way Microsoft's list of disclosed keys has them (SHA-256 of the key in upper
                 # case), for Test-MachineKeyExposure. A hash of a random key does not reveal the key.

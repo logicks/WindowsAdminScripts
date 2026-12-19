@@ -543,8 +543,7 @@ end {
             Write-Error -Message $text -ErrorAction $serverErrorAction
         }
         foreach ($l in @($r.Listeners)) {
-            $o = $l | Select-Object -Property $columns
-            $o.PSObject.TypeNames.Insert(0, 'ServerGuard.RdpCertificate')
+            $o = $l | Select-Object -Property $columns | Add-OutputType -TypeName 'ServerGuard.RdpCertificate'
             Add-Member -InputObject $o -MemberType MemberSet -Name PSStandardMembers -Value $standard -Force
             $o
         }

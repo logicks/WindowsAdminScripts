@@ -119,14 +119,29 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host $disclaimer -ForegroundColor Yellow
-    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host "Script execution cancelled." -ForegroundColor Red
+        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
     return $true
+}
+
+function Get-Plural {
+    # "1 file", "2 files": the count with the right form of the word.
+    param(
+        [Parameter(Mandatory = $true)]
+        [int]$Count,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Singular,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Plural
+    )
+    if ($Count -eq 1) { "$Count $Singular" } else { "$Count $Plural" }
 }
 
 function Invoke-RemoteWorker {
@@ -195,7 +210,7 @@ function Register-OutputFormat {
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
-        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
         Update-FormatData -PrependPath $file
@@ -220,9 +235,12 @@ function Write-ResultLog {
         [Parameter(Mandatory = $true)]
         [string[]]$Property
     )
-    if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Path $Path -Force -WhatIf:$false -Confirm:$false | Out-Null }
+    New-Item -ItemType Directory -Path $Path -Force -WhatIf:$false -Confirm:$false | Out-Null
     $file = Join-Path -Path $Path -ChildPath "$BaseName-$Stamp.csv"
-    $columns = foreach ($p in $Property) { @{ Name = $p; Expression = [scriptblock]::Create("`$v = `$_.'$p'; if (`$v -is [array] -or `$v -is [System.Collections.IList]) { `$v -join ' | ' } else { `$v }") } }
+    # Each column keeps its own property name. A list (arrays are lists too) becomes one cell.
+    $columns = foreach ($p in $Property) {
+        @{ Name = $p; Expression = { $v = $_.$p; if ($v -is [System.Collections.IList]) { $v -join ' | ' } else { $v } }.GetNewClosure() }
+    }
     $csv = @{ LiteralPath = $file; WhatIf = $false; Confirm = $false }
     if ($PSVersionTable.PSVersion.Major -lt 6) { $csv.NoTypeInformation = $true }    # the default from PowerShell 6
     $Rows | Select-Object -Property $columns | Export-Csv @csv
@@ -782,8 +800,8 @@ $Worker = {
                 $dSplit = Split-KeyValue -Value $keyNode.GetAttribute('decryptionKey')
                 $vk = $vSplit.Key
                 $dk = $dSplit.Key
-                $vExplicit = Test-ExplicitKey $vk
-                $dExplicit = Test-ExplicitKey $dk
+                $vExplicit = Test-ExplicitKey -Value $vk
+                $dExplicit = Test-ExplicitKey -Value $dk
                 $row.KeyType = if ($vExplicit -and $dExplicit) { 'Explicit' } elseif ($vExplicit -or $dExplicit) { 'Partly explicit' } else { 'AutoGenerate' }
                 # Hashes of each key the way Microsoft's list of disclosed keys has them (SHA-256 of the key in upper
                 # case), for Test-MachineKeyExposure. A hash of a random key does not reveal the key.
@@ -895,25 +913,18 @@ $Worker = {
 }
 #endregion
 
-function Get-Plural([int]$Count, [string]$Singular, [string]$Plural) {
-    if ($Count -eq 1) { "$Count $Singular" } else { "$Count $Plural" }
-}
-
 function Invoke-OnTargets([hashtable]$Options) {
+    # Returns Results (one per server that answered) and Missing (the servers that did not).
     $result = Invoke-RemoteWorker -ComputerName $ComputerName -Worker $Worker -Options $Options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
-    $script:lastMissing = @($result.Missing)
     foreach ($r in $result.Results) { foreach ($e in @($r.Elements)) { $e | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.ComputerName -Force } }
-    return , @($result.Results)
+    return $result
 }
 
-function Get-MissingTargets([object[]]$Results) {
-    # The servers that did not answer the last Invoke-OnTargets call.
-    return @($script:lastMissing)
-}
 function Get-BackupRuns {
-    $list = Invoke-OnTargets -Options @{ Mode = 'ListBackups' }
+    $listRun = Invoke-OnTargets -Options @{ Mode = 'ListBackups' }
     $issues = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    foreach ($m in (Get-MissingTargets -Results $list)) { $issues.Add("${m}: no response (check WinRM, DNS, firewall and credentials)") }
+    $list = $listRun.Results
+    foreach ($m in $listRun.Missing) { $issues.Add("${m}: no response (check WinRM, DNS, firewall and credentials)") }
     foreach ($r in $list) {
         if (-not $r.IsAdmin) { $issues.Add("$($r.Server): $($r.Error) The backups can only be read by administrators.") }
         elseif ($r.Error) { $issues.Add("$($r.Server): $($r.Error)") }
@@ -960,10 +971,11 @@ end {
 
     Write-Host -Object "Phase 1: checking the backups from run $revertStamp on $targetsText ..." -ForegroundColor Cyan
     $revertOptions = @{ Mode = 'RevertCheck'; RevertStamp = $revertStamp; Force = [bool]$Force; Path = $Path; RestartIIS = [bool]$RestartIIS }
-    $check = Invoke-OnTargets -Options $revertOptions
+    $checkRun = Invoke-OnTargets -Options $revertOptions
 
     $problems = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    foreach ($m in (Get-MissingTargets -Results $check)) { $problems.Add("${m}: no response (check WinRM, DNS, firewall and credentials)") }
+    $check = $checkRun.Results
+    foreach ($m in $checkRun.Missing) { $problems.Add("${m}: no response (check WinRM, DNS, firewall and credentials)") }
     foreach ($r in $check) {
         if (-not $r.IsAdmin) { $problems.Add("$($r.Server): $($r.Error) Use a domain account in the local Administrators group.") }
         elseif ($r.Error) { $problems.Add("$($r.Server): $($r.Error)") }
@@ -1025,7 +1037,8 @@ end {
     Write-Host -Object 'Phase 2: restoring ...' -ForegroundColor Cyan
     $revertOptions = $revertOptions.Clone()
     $revertOptions.Mode = 'Revert'
-    $done = Invoke-OnTargets -Options $revertOptions
+    $doneRun = Invoke-OnTargets -Options $revertOptions
+    $done = $doneRun.Results
     $restored = @($done | ForEach-Object { $_.Elements })
     foreach ($row in ($restored | Where-Object { $_.Action -eq 'Restored' -or $_.Action -like 'Error*' } | Sort-Object -Property Server, File)) {
         $color = if ($row.Action -eq 'Restored') { 'Green' } else { 'Red' }
@@ -1040,7 +1053,8 @@ end {
     Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
     foreach ($x in @($restored | Sort-Object -Property ComputerName, File)) {
         [pscustomobject]@{ PSTypeName = 'ServerGuard.MachineKeyRestore'; ComputerName = $x.ComputerName; Server = $x.Server; Run = $x.Run; File = $x.File; Action = $x.Action }
-    }    $failed = @(@(Get-MissingTargets -Results $done) +
+    }
+    $failed = @(@($doneRun.Missing) +
                 @($done | Where-Object { $_.Error } | ForEach-Object { $_.Server }) +
                 @($restored | Where-Object { $_.Action -like 'Error*' } | ForEach-Object { $_.Server }) | Sort-Object -Unique)
     if ($failed.Count -gt 0) {
