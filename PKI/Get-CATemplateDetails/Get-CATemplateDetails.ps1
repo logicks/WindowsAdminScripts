@@ -202,6 +202,98 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
     $script:DisclaimerAccepted = $true
     return $true
 }
+
+function Get-AdInt {
+    # A single-valued integer attribute, or 0 when it isn't set.
+    param($Properties, [string]$Name)
+    $v = Get-AdValue -Properties $Properties -Name $Name
+    if ($null -eq $v) { return 0 }
+    return [int]$v
+}
+
+function Get-AdValue {
+    # The first value of an attribute in a search result's Properties, or $null.
+    param($Properties, [string]$Name)
+    $col = $Properties[$Name]
+    if ($null -eq $col -or $col.Count -eq 0) { return $null }
+    # The comma keeps a byte[] value in one piece instead of sending each byte down the pipeline.
+    return , $col[0]
+}
+
+function Get-AdValues {
+    # Every value of a multi-valued attribute as a string array.
+    param($Properties, [string]$Name)
+    $col = $Properties[$Name]
+    if ($null -eq $col -or $col.Count -eq 0) { return , [string[]]@() }
+    $values = New-Object -TypeName 'string[]' -ArgumentList $col.Count
+    for ($i = 0; $i -lt $col.Count; $i++) { $values[$i] = [string]$col[$i] }
+    return , $values
+}
+
+function Get-EnterpriseCAConfigStrings {
+    # The config strings ("server\CA name") of every enterprise CA in Active Directory. Empty when there are none.
+    $certConfig = New-Object -ComObject CertificateAuthority.Config
+    $configs = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    try {
+        $null = $certConfig.Reset(0)
+        while ($certConfig.Next() -ne -1) { $configs.Add([string]$certConfig.GetField('Config')) }
+    }
+    finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
+    return , $configs.ToArray()
+}
+
+function Get-SingleCAConfigString {
+    # The config string of one CA, picked with a CertificateAuthority.Config constant (0 default, 1 prompt, 3 local).
+    param([int]$Constant)
+    $certConfig = New-Object -ComObject CertificateAuthority.Config
+    try { return [string]$certConfig.GetConfig($Constant) }
+    finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
+}
+
+function New-AdSearcher {
+    # A one-level paged search under an Active Directory container. -SecurityMasks Dacl (or 'Dacl, Owner') loads
+    # nTSecurityDescriptor for those parts.
+    param(
+        [string]$Path,
+        [string]$Filter,
+        [string[]]$Properties,
+        [System.DirectoryServices.SecurityMasks]$SecurityMasks = [System.DirectoryServices.SecurityMasks]::None
+    )
+    $searcher = New-Object -TypeName System.DirectoryServices.DirectorySearcher -ArgumentList @([adsi]$Path, $Filter)
+    $searcher.SearchScope = [System.DirectoryServices.SearchScope]::OneLevel
+    $searcher.PageSize = 1000
+    $searcher.PropertiesToLoad.AddRange($Properties)
+    if ($SecurityMasks -ne [System.DirectoryServices.SecurityMasks]::None) { $searcher.SecurityMasks = $SecurityMasks }
+    return $searcher
+}
+
+function Resolve-SidName {
+    # The account name for a SID. A well-known name, or the SID itself, when it can't be translated. Names are
+    # cached in $script:SidNameCache, which a command can reset at the start of a run.
+    param([string]$Sid)
+    # GetValue returns $null for a missing variable, also under Set-StrictMode.
+    $cache = $ExecutionContext.SessionState.PSVariable.GetValue('SidNameCache')
+    if ($null -eq $cache) { $cache = @{}; $script:SidNameCache = $cache }
+    if (-not $cache.ContainsKey($Sid)) {
+        try { $name = ([System.Security.Principal.SecurityIdentifier]$Sid).Translate([System.Security.Principal.NTAccount]).Value }
+        catch {
+            $wellKnown = @{
+                'S-1-1-0'      = 'Everyone'
+                'S-1-3-0'      = 'CREATOR OWNER'
+                'S-1-5-7'      = 'NT AUTHORITY\ANONYMOUS LOGON'
+                'S-1-5-9'      = 'NT AUTHORITY\ENTERPRISE DOMAIN CONTROLLERS'
+                'S-1-5-10'     = 'NT AUTHORITY\SELF'
+                'S-1-5-11'     = 'NT AUTHORITY\Authenticated Users'
+                'S-1-5-18'     = 'NT AUTHORITY\SYSTEM'
+                'S-1-5-32-544' = 'BUILTIN\Administrators'
+                'S-1-5-32-545' = 'BUILTIN\Users'
+            }
+            $name = if ($wellKnown.ContainsKey($Sid)) { $wellKnown[$Sid] } else { $Sid }
+        }
+        $cache[$Sid] = $name
+    }
+    return $cache[$Sid]
+}
 #endregion
 
 Set-StrictMode -Version Latest
@@ -376,56 +468,6 @@ $script:CertTemplateGenericBits = @{
 
 # SID to account name cache, so each SID is looked up only once
 $script:SidNameCache = @{}
-
-function Get-AdValue {
-    # Returns the first value of an attribute from a search result's Properties, or $null.
-    param($Properties, [string]$Name)
-    $col = $Properties[$Name]
-    if ($null -eq $col -or $col.Count -eq 0) { return $null }
-    # The comma keeps a byte[] value in one piece instead of sending each byte down the pipeline
-    return , $col[0]
-}
-
-function Get-AdValues {
-    # Returns every value of a multi-valued attribute as a string array.
-    param($Properties, [string]$Name)
-    $col = $Properties[$Name]
-    if ($null -eq $col -or $col.Count -eq 0) { return , [string[]]@() }
-    $values = [string[]]::new($col.Count)
-    for ($i = 0; $i -lt $col.Count; $i++) { $values[$i] = [string]$col[$i] }
-    return , $values
-}
-
-function Get-AdInt {
-    # Returns a single-valued integer attribute, or 0 when it isn't set.
-    param($Properties, [string]$Name)
-    $v = Get-AdValue -Properties $Properties -Name $Name
-    if ($null -eq $v) { return 0 }
-    return [int]$v
-}
-
-function New-AdSearcher {
-    # One-level paged search under a container in the configuration partition.
-    param([string]$Path, [string]$Filter, [string[]]$Properties, [switch]$WithDacl)
-    $searcher = [System.DirectoryServices.DirectorySearcher]::new([adsi]$Path, $Filter)
-    $searcher.SearchScope = [System.DirectoryServices.SearchScope]::OneLevel
-    $searcher.PageSize    = 1000
-    $searcher.PropertiesToLoad.AddRange($Properties)
-    if ($WithDacl) {
-        $searcher.SecurityMasks = [System.DirectoryServices.SecurityMasks]::Dacl
-    }
-    return $searcher
-}
-
-function Resolve-SidName {
-    param([string]$Sid)
-    if (-not $script:SidNameCache.ContainsKey($Sid)) {
-        try   { $name = ([System.Security.Principal.SecurityIdentifier]$Sid).Translate([System.Security.Principal.NTAccount]).Value }
-        catch { $name = $Sid }
-        $script:SidNameCache[$Sid] = $name
-    }
-    return $script:SidNameCache[$Sid]
-}
 
 function ConvertFrom-TemplatePermissions {
     param([byte[]]$SecurityDescriptor)
@@ -602,7 +644,7 @@ function Get-CertificateTemplatesFromAD {
         'flags', 'msPKI-Supersede-Templates', 'nTSecurityDescriptor'
     )
     $searcher = New-AdSearcher -Path "LDAP://CN=Certificate Templates,CN=Public Key Services,CN=Services,$ConfigContext" `
-        -Filter '(objectClass=pKICertificateTemplate)' -Properties $attributes -WithDacl
+        -Filter '(objectClass=pKICertificateTemplate)' -Properties $attributes -SecurityMasks Dacl
 
     $oidLookup = @{}
     $cnLookup  = @{}
@@ -706,38 +748,6 @@ function Find-EnrollmentService {
     if ($match.Count -eq 1) { return $match[0] }
     if ($sameHost.Count -eq 1) { return $sameHost[0] }
     return $null
-}
-
-function Get-EnterpriseCAConfigStrings {
-    $certConfigObj = New-Object -ComObject CertificateAuthority.Config
-    $configs = [System.Collections.Generic.List[string]]::new()
-    try {
-        $null = $certConfigObj.Reset(0)
-        while ($certConfigObj.Next() -ne -1) {
-            $configs.Add($certConfigObj.GetField('Config'))
-        }
-
-        if ($configs.Count -eq 0) {
-            Write-Warning -Message 'No CAs found in the enterprise. Falling back to the default CA.'
-            $configs.Add($certConfigObj.GetConfig($CAConfigMap['Default']))
-        }
-    }
-    finally {
-        $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfigObj)
-    }
-
-    return , $configs.ToArray()
-}
-
-function Get-SingleCAConfigString {
-    param([int]$Constant)
-    $certConfigObj = New-Object -ComObject CertificateAuthority.Config
-    try {
-        return $certConfigObj.GetConfig($Constant)
-    }
-    finally {
-        $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfigObj)
-    }
 }
 
 function Invoke-CaViewPage {
@@ -930,6 +940,10 @@ if ($IncludeUnused) {
 if ($CAConfig -eq 'All') {
     Write-Verbose -Message 'Enumerating all enterprise CAs...'
     $caConfigStrings = Get-EnterpriseCAConfigStrings
+    if ($caConfigStrings.Count -eq 0) {
+        Write-Warning -Message 'No CAs found in the enterprise. Falling back to the default CA.'
+        $caConfigStrings = @(Get-SingleCAConfigString -Constant $CAConfigMap['Default'])
+    }
 }
 elseif ($CAConfig -eq 'Prompt') {
     if (-not (Get-Command -Name Out-GridView -ErrorAction SilentlyContinue)) {

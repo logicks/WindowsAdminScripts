@@ -343,56 +343,6 @@ $script:CertTemplateGenericBits = @{
 # SID to account name cache, so each SID is looked up only once
 $script:SidNameCache = @{}
 
-function Get-AdValue {
-    # Returns the first value of an attribute from a search result's Properties, or $null.
-    param($Properties, [string]$Name)
-    $col = $Properties[$Name]
-    if ($null -eq $col -or $col.Count -eq 0) { return $null }
-    # The comma keeps a byte[] value in one piece instead of sending each byte down the pipeline
-    return , $col[0]
-}
-
-function Get-AdValues {
-    # Returns every value of a multi-valued attribute as a string array.
-    param($Properties, [string]$Name)
-    $col = $Properties[$Name]
-    if ($null -eq $col -or $col.Count -eq 0) { return , [string[]]@() }
-    $values = [string[]]::new($col.Count)
-    for ($i = 0; $i -lt $col.Count; $i++) { $values[$i] = [string]$col[$i] }
-    return , $values
-}
-
-function Get-AdInt {
-    # Returns a single-valued integer attribute, or 0 when it isn't set.
-    param($Properties, [string]$Name)
-    $v = Get-AdValue -Properties $Properties -Name $Name
-    if ($null -eq $v) { return 0 }
-    return [int]$v
-}
-
-function New-AdSearcher {
-    # One-level paged search under a container in the configuration partition.
-    param([string]$Path, [string]$Filter, [string[]]$Properties, [switch]$WithDacl)
-    $searcher = [System.DirectoryServices.DirectorySearcher]::new([adsi]$Path, $Filter)
-    $searcher.SearchScope = [System.DirectoryServices.SearchScope]::OneLevel
-    $searcher.PageSize    = 1000
-    $searcher.PropertiesToLoad.AddRange($Properties)
-    if ($WithDacl) {
-        $searcher.SecurityMasks = [System.DirectoryServices.SecurityMasks]::Dacl
-    }
-    return $searcher
-}
-
-function Resolve-SidName {
-    param([string]$Sid)
-    if (-not $script:SidNameCache.ContainsKey($Sid)) {
-        try   { $name = ([System.Security.Principal.SecurityIdentifier]$Sid).Translate([System.Security.Principal.NTAccount]).Value }
-        catch { $name = $Sid }
-        $script:SidNameCache[$Sid] = $name
-    }
-    return $script:SidNameCache[$Sid]
-}
-
 function ConvertFrom-TemplatePermissions {
     param([byte[]]$SecurityDescriptor)
 
@@ -568,7 +518,7 @@ function Get-CertificateTemplatesFromAD {
         'flags', 'msPKI-Supersede-Templates', 'nTSecurityDescriptor'
     )
     $searcher = New-AdSearcher -Path "LDAP://CN=Certificate Templates,CN=Public Key Services,CN=Services,$ConfigContext" `
-        -Filter '(objectClass=pKICertificateTemplate)' -Properties $attributes -WithDacl
+        -Filter '(objectClass=pKICertificateTemplate)' -Properties $attributes -SecurityMasks Dacl
 
     $oidLookup = @{}
     $cnLookup  = @{}
@@ -672,38 +622,6 @@ function Find-EnrollmentService {
     if ($match.Count -eq 1) { return $match[0] }
     if ($sameHost.Count -eq 1) { return $sameHost[0] }
     return $null
-}
-
-function Get-EnterpriseCAConfigStrings {
-    $certConfigObj = New-Object -ComObject CertificateAuthority.Config
-    $configs = [System.Collections.Generic.List[string]]::new()
-    try {
-        $null = $certConfigObj.Reset(0)
-        while ($certConfigObj.Next() -ne -1) {
-            $configs.Add($certConfigObj.GetField('Config'))
-        }
-
-        if ($configs.Count -eq 0) {
-            Write-Warning -Message 'No CAs found in the enterprise. Falling back to the default CA.'
-            $configs.Add($certConfigObj.GetConfig($CAConfigMap['Default']))
-        }
-    }
-    finally {
-        $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfigObj)
-    }
-
-    return , $configs.ToArray()
-}
-
-function Get-SingleCAConfigString {
-    param([int]$Constant)
-    $certConfigObj = New-Object -ComObject CertificateAuthority.Config
-    try {
-        return $certConfigObj.GetConfig($Constant)
-    }
-    finally {
-        $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfigObj)
-    }
 }
 
 function Invoke-CaViewPage {
@@ -896,6 +814,10 @@ if ($IncludeUnused) {
 if ($CAConfig -eq 'All') {
     Write-Verbose -Message 'Enumerating all enterprise CAs...'
     $caConfigStrings = Get-EnterpriseCAConfigStrings
+    if ($caConfigStrings.Count -eq 0) {
+        Write-Warning -Message 'No CAs found in the enterprise. Falling back to the default CA.'
+        $caConfigStrings = @(Get-SingleCAConfigString -Constant $CAConfigMap['Default'])
+    }
 }
 elseif ($CAConfig -eq 'Prompt') {
     if (-not (Get-Command -Name Out-GridView -ErrorAction SilentlyContinue)) {

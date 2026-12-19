@@ -199,6 +199,18 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
     return $true
 }
 
+function Get-EnterpriseCAConfigStrings {
+    # The config strings ("server\CA name") of every enterprise CA in Active Directory. Empty when there are none.
+    $certConfig = New-Object -ComObject CertificateAuthority.Config
+    $configs = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    try {
+        $null = $certConfig.Reset(0)
+        while ($certConfig.Next() -ne -1) { $configs.Add([string]$certConfig.GetField('Config')) }
+    }
+    finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
+    return , $configs.ToArray()
+}
+
 function Register-OutputFormat {
     # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
     # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
@@ -223,6 +235,34 @@ function Register-OutputFormat {
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
         Update-FormatData -PrependPath $file
     }
+}
+
+function Resolve-SidName {
+    # The account name for a SID. A well-known name, or the SID itself, when it can't be translated. Names are
+    # cached in $script:SidNameCache, which a command can reset at the start of a run.
+    param([string]$Sid)
+    # GetValue returns $null for a missing variable, also under Set-StrictMode.
+    $cache = $ExecutionContext.SessionState.PSVariable.GetValue('SidNameCache')
+    if ($null -eq $cache) { $cache = @{}; $script:SidNameCache = $cache }
+    if (-not $cache.ContainsKey($Sid)) {
+        try { $name = ([System.Security.Principal.SecurityIdentifier]$Sid).Translate([System.Security.Principal.NTAccount]).Value }
+        catch {
+            $wellKnown = @{
+                'S-1-1-0'      = 'Everyone'
+                'S-1-3-0'      = 'CREATOR OWNER'
+                'S-1-5-7'      = 'NT AUTHORITY\ANONYMOUS LOGON'
+                'S-1-5-9'      = 'NT AUTHORITY\ENTERPRISE DOMAIN CONTROLLERS'
+                'S-1-5-10'     = 'NT AUTHORITY\SELF'
+                'S-1-5-11'     = 'NT AUTHORITY\Authenticated Users'
+                'S-1-5-18'     = 'NT AUTHORITY\SYSTEM'
+                'S-1-5-32-544' = 'BUILTIN\Administrators'
+                'S-1-5-32-545' = 'BUILTIN\Users'
+            }
+            $name = if ($wellKnown.ContainsKey($Sid)) { $wellKnown[$Sid] } else { $Sid }
+        }
+        $cache[$Sid] = $name
+    }
+    return $cache[$Sid]
 }
 
 $OutputFormats = @{
@@ -322,18 +362,6 @@ $OutputFormats = @{
         '^S-1-5-21-\d+-\d+-\d+-(513|514|515)$'  # Domain Users, Domain Guests, Domain Computers
     )
 
-    # Names for well-known SIDs, used when a SID can't be translated
-    $script:WellKnownSidNames = @{
-        'S-1-1-0'      = 'Everyone'
-        'S-1-3-0'      = 'CREATOR OWNER'
-        'S-1-5-7'      = 'NT AUTHORITY\ANONYMOUS LOGON'
-        'S-1-5-9'      = 'NT AUTHORITY\ENTERPRISE DOMAIN CONTROLLERS'
-        'S-1-5-10'     = 'NT AUTHORITY\SELF'
-        'S-1-5-11'     = 'NT AUTHORITY\Authenticated Users'
-        'S-1-5-18'     = 'NT AUTHORITY\SYSTEM'
-        'S-1-5-32-544' = 'BUILTIN\Administrators'
-        'S-1-5-32-545' = 'BUILTIN\Users'
-    }
 
     $script:SidNameCache  = @{}
     $script:GuidNameCache = @{}
@@ -600,21 +628,6 @@ $OutputFormats = @{
 
     #region --- Lookups and data access ---
 
-    function Resolve-SidName {
-        param([string]$Sid)
-        if (-not $script:SidNameCache.ContainsKey($Sid)) {
-            $name = $null
-            try {
-                $name = ([System.Security.Principal.SecurityIdentifier]$Sid).Translate([System.Security.Principal.NTAccount]).Value
-            }
-            catch {
-                if ($script:WellKnownSidNames.ContainsKey($Sid)) { $name = $script:WellKnownSidNames[$Sid] } else { $name = $Sid }
-            }
-            $script:SidNameCache[$Sid] = $name
-        }
-        return $script:SidNameCache[$Sid]
-    }
-
     function Get-LdapPath {
         param([string]$DistinguishedName)
         if ($Server) { return "LDAP://$Server/$DistinguishedName" }
@@ -709,15 +722,6 @@ $OutputFormats = @{
         param([int]$Constant)
         $certConfig = New-Object -ComObject CertificateAuthority.Config
         try { return [string]$certConfig.GetConfig($Constant) }
-        finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
-    }
-
-    function Get-EnterpriseCAConfigStrings {
-        $certConfig = New-Object -ComObject CertificateAuthority.Config
-        try {
-            $null = $certConfig.Reset(0)
-            while ($certConfig.Next() -ne -1) { [string]$certConfig.GetField('Config') }
-        }
         finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
     }
 
@@ -820,7 +824,7 @@ $OutputFormats = @{
                 if ($req.Kind -eq 'Config') {
                     $value = $req.Value
                     if ($value -eq 'All') {
-                        if ($null -eq $enterprise) { $enterprise = @(Get-EnterpriseCAConfigStrings) }
+                        if ($null -eq $enterprise) { $enterprise = Get-EnterpriseCAConfigStrings }
                         $configs = $enterprise
                         if ($configs.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
                     }
@@ -840,7 +844,7 @@ $OutputFormats = @{
                         $configs = @("$($req.ComputerName)\$($req.CAName)")
                     }
                     else {
-                        if ($null -eq $enterprise) { $enterprise = @(Get-EnterpriseCAConfigStrings) }
+                        if ($null -eq $enterprise) { $enterprise = Get-EnterpriseCAConfigStrings }
                         $short = $req.ComputerName.Split('.')[0]
                         $configs = @($enterprise | Where-Object {
                             $h = $_.Split('\')[0]

@@ -491,25 +491,6 @@ begin {
 
     #region --- CA access ---
 
-    function Get-EnterpriseCAConfigStrings {
-        $certConfig = New-Object -ComObject CertificateAuthority.Config
-        $configs = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        try {
-            $null = $certConfig.Reset(0)
-            while ($certConfig.Next() -ne -1) { $configs.Add($certConfig.GetField('Config')) }
-        }
-        finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
-        if ($configs.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
-        return , $configs.ToArray()
-    }
-
-    function Get-SingleCAConfigString {
-        param([int]$Constant)
-        $certConfig = New-Object -ComObject CertificateAuthority.Config
-        try { return $certConfig.GetConfig($Constant) }
-        finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
-    }
-
     function New-CARequest {
         return (New-Object -ComObject CertificateAuthority.Request)
     }
@@ -976,7 +957,11 @@ end {
     $resolved = New-Object -TypeName 'System.Collections.Generic.List[string]'
     foreach ($item in $configs) {
         $list = switch ($item) {
-            'All'     { Get-EnterpriseCAConfigStrings }
+            'All' {
+                $found = Get-EnterpriseCAConfigStrings
+                if ($found.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
+                $found
+            }
             'Default' { Get-SingleCAConfigString -Constant $CAConfigMap.Default }
             'Local'   { Get-SingleCAConfigString -Constant $CAConfigMap.Local }
             default   { $item }

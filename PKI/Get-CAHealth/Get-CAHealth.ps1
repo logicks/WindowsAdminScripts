@@ -209,6 +209,26 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
     return $true
 }
 
+function Get-EnterpriseCAConfigStrings {
+    # The config strings ("server\CA name") of every enterprise CA in Active Directory. Empty when there are none.
+    $certConfig = New-Object -ComObject CertificateAuthority.Config
+    $configs = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    try {
+        $null = $certConfig.Reset(0)
+        while ($certConfig.Next() -ne -1) { $configs.Add([string]$certConfig.GetField('Config')) }
+    }
+    finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
+    return , $configs.ToArray()
+}
+
+function Get-SingleCAConfigString {
+    # The config string of one CA, picked with a CertificateAuthority.Config constant (0 default, 1 prompt, 3 local).
+    param([int]$Constant)
+    $certConfig = New-Object -ComObject CertificateAuthority.Config
+    try { return [string]$certConfig.GetConfig($Constant) }
+    finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
+}
+
 function Invoke-RemoteWorker {
     # Runs a worker script block on each computer: here, without remoting, for this computer (also when no
     # computer is named), and through Invoke-Command for the rest, over WinRM (-ComputerName) or SSH (-HostName,
@@ -693,25 +713,6 @@ $OutputFormats = @{
 
     #region --- CA access ---
 
-    function Get-EnterpriseCAConfigStrings {
-        $certConfig = New-Object -ComObject CertificateAuthority.Config
-        $configs = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        try {
-            $null = $certConfig.Reset(0)
-            while ($certConfig.Next() -ne -1) { $configs.Add($certConfig.GetField('Config')) }
-        }
-        finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
-        if ($configs.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
-        return , $configs.ToArray()
-    }
-
-    function Get-SingleCAConfigString {
-        param([int]$Constant)
-        $certConfig = New-Object -ComObject CertificateAuthority.Config
-        try { return $certConfig.GetConfig($Constant) }
-        finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
-    }
-
     function New-CARequest {
         return (New-Object -ComObject CertificateAuthority.Request)
     }
@@ -1178,7 +1179,11 @@ end {
     $resolved = New-Object -TypeName 'System.Collections.Generic.List[string]'
     foreach ($item in $configs) {
         $list = switch ($item) {
-            'All'     { Get-EnterpriseCAConfigStrings }
+            'All' {
+                $found = Get-EnterpriseCAConfigStrings
+                if ($found.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
+                $found
+            }
             'Default' { Get-SingleCAConfigString -Constant $CAConfigMap.Default }
             'Local'   { Get-SingleCAConfigString -Constant $CAConfigMap.Local }
             default   { $item }
