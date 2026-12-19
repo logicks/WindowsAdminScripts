@@ -56,6 +56,10 @@
     .\Test-WcfEndpointSecurity.ps1 -ComputerName APP01, APP02 -Path 'D:\Services' | Where-Object { $_.Severity -in 'High', 'Medium' }
     Checks the services under D:\Services on two servers and shows the more serious findings.
 
+.EXAMPLE
+    .\Get-IisApplication.ps1 -ComputerName WEB01, WEB02 | .\Test-WcfEndpointSecurity.ps1
+    Checks the WCF settings of every IIS app on two servers.
+
 .NOTES
     Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
     and test it thoroughly in a non-production environment first.
@@ -63,11 +67,12 @@
 [CmdletBinding()]
 param(
     [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
-    [Alias('FullName')]
+    [Alias('FullName', 'PhysicalPath', 'Folder')]
     [string[]]$Path,
 
     [string[]]$Exclude = @('.git', 'node_modules', 'obj'),
 
+    [Parameter(ValueFromPipelineByPropertyName = $true)]
     [string[]]$ComputerName,
 
     [System.Management.Automation.PSCredential]$Credential,
@@ -84,8 +89,9 @@ begin {
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.WcfEndpointFinding'
 
-    $paths = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $groups = [ordered]@{}
 
     #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
     $Worker = {
@@ -283,18 +289,18 @@ begin {
 
 process {
     if ($cancelled) { return }
-    foreach ($p in @($Path)) { if ($p) { $paths.Add($p) } }
+    # Paths are kept per server, so piped apps and services are scanned where they are.
+    $key = @($ComputerName | Where-Object { $_ }) -join ','
+    if (-not $groups.Contains($key)) { $groups[$key] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
+    foreach ($p in @($Path)) { if ($p) { $groups[$key].Add($p) } }
 }
 
 end {
     if ($cancelled) { return }
-    $options = @{ Path = @($paths); Exclude = $Exclude }
-    if ($ComputerName) {
-        $p = @{ ComputerName = $ComputerName; ScriptBlock = $Worker; ArgumentList = @($options); ErrorAction = 'Continue' }
-        if ($Credential) { $p.Credential = $Credential }
-        if ($UseSSL) { $p.UseSSL = $true }
-        if ($ConfigurationName) { $p.ConfigurationName = $ConfigurationName }
-        Invoke-Command @p | Select-Object -Property * -ExcludeProperty PSComputerName, RunspaceId, PSShowComputerName
+    # Runs the worker once for each set of servers, with the paths that were piped in for those servers.
+    foreach ($key in $groups.Keys) {
+        $remoting = @{ ComputerName = @($key -split ',' | Where-Object { $_ }); Credential = $Credential; UseSSL = $UseSSL; ConfigurationName = $ConfigurationName }
+        $options = @{ Path = @($groups[$key] | Select-Object -Unique); Exclude = $Exclude }
+        Invoke-TargetScript -ScriptBlock $Worker -Options $options @remoting | Add-OutputType -TypeName 'WindowsAdminScripts.WcfEndpointFinding'
     }
-    else { & $Worker $options }
 }

@@ -68,6 +68,10 @@
     .\Get-DotNetMigrationReadiness.ps1 -ComputerName WEB01 | Group-Object -Property Readiness
     Counts the IIS apps on WEB01 by how hard they are to move.
 
+.EXAMPLE
+    .\Get-IisApplication.ps1 -ComputerName WEB01 | .\Get-DotNetMigrationReadiness.ps1 | Sort-Object -Property Readiness
+    Rates every IIS app on WEB01.
+
 .NOTES
     Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
     and test it thoroughly in a non-production environment first.
@@ -75,11 +79,12 @@
 [CmdletBinding()]
 param(
     [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
-    [Alias('FullName')]
+    [Alias('FullName', 'PhysicalPath', 'Folder')]
     [string[]]$Path,
 
     [string[]]$Exclude = @('.git', 'node_modules', 'obj', 'packages'),
 
+    [Parameter(ValueFromPipelineByPropertyName = $true)]
     [string[]]$ComputerName,
 
     [string[]]$HostName,
@@ -102,15 +107,22 @@ begin {
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.DotNetMigrationReadiness'
 
-    $paths = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $groups = [ordered]@{}
 
+    # Runs the worker once for each set of servers, with the paths that were piped in for those servers.
+    # Apps from Get-IisApplication and services from Get-DotNetServiceIdentity are scanned on the server they came from.
     function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
-        $remoting = @{
-            ComputerName = $ComputerName; Credential = $Credential; UseSSL = $UseSSL; ConfigurationName = $ConfigurationName
-            HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
+        foreach ($key in $groups.Keys) {
+            $groupOptions = $Options.Clone()
+            $groupOptions.Path = @($groups[$key] | Select-Object -Unique)
+            $remoting = @{
+                ComputerName = @($key -split ',' | Where-Object { $_ }); Credential = $Credential; UseSSL = $UseSSL
+                ConfigurationName = $ConfigurationName; HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
+            }
+            Invoke-TargetScript -ScriptBlock $Block -Options $groupOptions @remoting
         }
-        Invoke-TargetScript -ScriptBlock $Block -Options $Options @remoting
     }
 
     #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
@@ -359,10 +371,13 @@ begin {
 
 process {
     if ($cancelled) { return }
-    foreach ($p in @($Path)) { if ($p) { $paths.Add($p) } }
+    # Paths are kept per server, so piped apps and services are scanned where they are.
+    $key = @($ComputerName | Where-Object { $_ }) -join ','
+    if (-not $groups.Contains($key)) { $groups[$key] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
+    foreach ($p in @($Path)) { if ($p) { $groups[$key].Add($p) } }
 }
 
 end {
     if ($cancelled) { return }
-    Invoke-Worker -Block $Worker -Options @{ Path = @($paths); Exclude = $Exclude }
+    Invoke-Worker -Block $Worker -Options @{ Exclude = $Exclude } | Add-OutputType -TypeName 'WindowsAdminScripts.DotNetMigrationReadiness'
 }

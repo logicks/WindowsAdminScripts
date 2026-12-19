@@ -108,6 +108,7 @@ begin {
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.DotNetInstall'
 
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
@@ -335,6 +336,7 @@ end {
         }
 
         [pscustomobject]@{
+            PSTypeName = 'WindowsAdminScripts.DotNetInstall'
             ComputerName  = $r.ComputerName
             Platform      = $r.Platform
             Product       = $r.Product

@@ -39,6 +39,10 @@ An app with none of these is Straightforward.
 
 For deployed apps the script checks content files, `web.config` and the names in the assembly metadata in the bin folder. It finds most uses but not every one. A source tree gives better results.
 
+## Pipeline
+
+Pipe apps from [Get-IisApplication.ps1](../../IIS/Get-IisApplication) or services from [Get-DotNetServiceIdentity.ps1](../Get-DotNetServiceIdentity) to check only their folders. The script rates the apps on the server each one came from, so a farm needs no `-ComputerName`. Folders piped from `Get-ChildItem` are checked on this machine, or on the servers in `-ComputerName`.
+
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7. PowerShell 7 on Linux and macOS.
@@ -59,4 +63,7 @@ For deployed apps the script checks content files, `web.config` and the names in
 .\Get-DotNetMigrationReadiness.ps1 -Path D:\Repos |
     Where-Object { $_.Readiness -eq 'Hard' } |
     Format-List -Property Name, TargetFramework, Blockers
+
+# Rates every IIS app on WEB01.
+.\Get-IisApplication.ps1 -ComputerName WEB01 | .\Get-DotNetMigrationReadiness.ps1 | Sort-Object -Property Readiness
 ```

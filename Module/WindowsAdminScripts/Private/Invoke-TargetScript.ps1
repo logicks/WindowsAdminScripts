@@ -23,7 +23,13 @@ function Invoke-TargetScript {
         [string]$KeyFilePath
     )
     $remoteProperties = 'PSComputerName', 'RunspaceId', 'PSShowComputerName'
-    $ComputerName = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    # This machine runs the script block itself, without remoting, also when it was named, for example by objects
+    # that a local Get-IisApplication run returned.
+    $thisMachine = [Environment]::MachineName
+    $isLocal = { param($Name) $Name -in '.', 'localhost', $thisMachine -or $Name -like "$thisMachine.*" }
+    $named = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    $ComputerName = @($named | Where-Object { -not (& $isLocal $_) })
+    $runHere = $named.Count -gt $ComputerName.Count
     $HostName = @($HostName | Where-Object { $_ } | Select-Object -Unique)
     if ($ComputerName.Count -gt 0) {
         $p = @{ ComputerName = $ComputerName; ScriptBlock = $ScriptBlock; ArgumentList = @($Options); ErrorAction = 'Continue' }
@@ -39,5 +45,5 @@ function Invoke-TargetScript {
         if ($KeyFilePath) { $p.KeyFilePath = $KeyFilePath }
         Invoke-Command @p | Select-Object -Property * -ExcludeProperty $remoteProperties
     }
-    if ($ComputerName.Count -eq 0 -and $HostName.Count -eq 0) { & $ScriptBlock $Options }
+    if ($runHere -or ($ComputerName.Count -eq 0 -and $HostName.Count -eq 0)) { & $ScriptBlock $Options }
 }

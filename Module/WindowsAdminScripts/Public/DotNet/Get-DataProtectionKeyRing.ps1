@@ -100,6 +100,7 @@ begin {
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.DotNetDataProtectionKey'
 
     $paths = New-Object -TypeName 'System.Collections.Generic.List[string]'
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
@@ -335,6 +336,6 @@ end {
     }
     foreach ($k in $all) {
         if ($k.KeyId) { $k.SeenOn = $byKey[$k.KeyId.ToLowerInvariant()].Count }
-        $k
+        $k | Add-OutputType -TypeName 'WindowsAdminScripts.DotNetDataProtectionKey'
     }
 }

@@ -21,6 +21,10 @@ It reads the `system.serviceModel` section of every config file under the folder
 
 The script only reads files. On Linux it can check a copy of the files with `-Path`, but it finds the IIS sites only on Windows.
 
+## Pipeline
+
+Pipe apps from [Get-IisApplication.ps1](../../IIS/Get-IisApplication) or services from [Get-DotNetServiceIdentity.ps1](../Get-DotNetServiceIdentity) to check only their folders. The script checks the configuration on the server each one came from, so a farm needs no `-ComputerName`. Folders piped from `Get-ChildItem` are checked on this machine, or on the servers in `-ComputerName`.
+
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7.
@@ -40,4 +44,7 @@ The script only reads files. On Linux it can check a copy of the files with `-Pa
 
 # A copy of the config files on Linux
 ./Test-WcfEndpointSecurity.ps1 -Path ~/wcf-configs
+
+# Checks the WCF settings of every IIS app on two servers.
+.\Get-IisApplication.ps1 -ComputerName WEB01, WEB02 | .\Test-WcfEndpointSecurity.ps1
 ```

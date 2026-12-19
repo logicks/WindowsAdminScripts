@@ -53,7 +53,9 @@
     )
     FormatsToProcess     = @(
         'Formats\WindowsAdminScripts.AppPoolIdentity.Format.ps1xml'
+        'Formats\WindowsAdminScripts.AspNetCoreConfigFinding.Format.ps1xml'
         'Formats\WindowsAdminScripts.AspNetHardeningFinding.Format.ps1xml'
+        'Formats\WindowsAdminScripts.AspNetTempFolder.Format.ps1xml'
         'Formats\WindowsAdminScripts.CAConfigurationFinding.Format.ps1xml'
         'Formats\WindowsAdminScripts.CAHealth.Format.ps1xml'
         'Formats\WindowsAdminScripts.CAPermission.Format.ps1xml'
@@ -64,6 +66,15 @@
         'Formats\WindowsAdminScripts.ConfigRsaKeyMove.Format.ps1xml'
         'Formats\WindowsAdminScripts.ConfigSecret.Format.ps1xml'
         'Formats\WindowsAdminScripts.ConfigSectionChange.Format.ps1xml'
+        'Formats\WindowsAdminScripts.DotNetCrash.Format.ps1xml'
+        'Formats\WindowsAdminScripts.DotNetDataProtectionKey.Format.ps1xml'
+        'Formats\WindowsAdminScripts.DotNetInstall.Format.ps1xml'
+        'Formats\WindowsAdminScripts.DotNetMigrationReadiness.Format.ps1xml'
+        'Formats\WindowsAdminScripts.DotNetPatchLevel.Format.ps1xml'
+        'Formats\WindowsAdminScripts.DotNetSelfContainedApp.Format.ps1xml'
+        'Formats\WindowsAdminScripts.DotNetServiceIdentity.Format.ps1xml'
+        'Formats\WindowsAdminScripts.DotNetUnsafeDeserializer.Format.ps1xml'
+        'Formats\WindowsAdminScripts.DotNetVulnerablePackage.Format.ps1xml'
         'Formats\WindowsAdminScripts.IisApplication.Format.ps1xml'
         'Formats\WindowsAdminScripts.IisBindingCertificate.Format.ps1xml'
         'Formats\WindowsAdminScripts.IisBindingUpdate.Format.ps1xml'
@@ -79,6 +90,7 @@
         'Formats\WindowsAdminScripts.ProtectedConfigSection.Format.ps1xml'
         'Formats\WindowsAdminScripts.RdpCertificate.Format.ps1xml'
         'Formats\WindowsAdminScripts.ServerCertificate.Format.ps1xml'
+        'Formats\WindowsAdminScripts.WcfEndpointFinding.Format.ps1xml'
     )
     CmdletsToExport      = @()
     VariablesToExport    = @()

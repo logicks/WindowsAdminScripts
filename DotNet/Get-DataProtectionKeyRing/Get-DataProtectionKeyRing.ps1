@@ -101,6 +101,21 @@ param(
 begin {
 
 #region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Add-OutputType {
+    # Gives each object a type name, so PowerShell shows it with the table view for that type.
+    param(
+        [Parameter(Mandatory = $true, ValueFromPipeline = $true)]
+        [object]$InputObject,
+
+        [Parameter(Mandatory = $true)]
+        [string]$TypeName
+    )
+    process {
+        $InputObject.PSObject.TypeNames.Insert(0, $TypeName)
+        $InputObject
+    }
+}
+
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
     # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
@@ -155,7 +170,13 @@ function Invoke-TargetScript {
         [string]$KeyFilePath
     )
     $remoteProperties = 'PSComputerName', 'RunspaceId', 'PSShowComputerName'
-    $ComputerName = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    # This machine runs the script block itself, without remoting, also when it was named, for example by objects
+    # that a local Get-IisApplication run returned.
+    $thisMachine = [Environment]::MachineName
+    $isLocal = { param($Name) $Name -in '.', 'localhost', $thisMachine -or $Name -like "$thisMachine.*" }
+    $named = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    $ComputerName = @($named | Where-Object { -not (& $isLocal $_) })
+    $runHere = $named.Count -gt $ComputerName.Count
     $HostName = @($HostName | Where-Object { $_ } | Select-Object -Unique)
     if ($ComputerName.Count -gt 0) {
         $p = @{ ComputerName = $ComputerName; ScriptBlock = $ScriptBlock; ArgumentList = @($Options); ErrorAction = 'Continue' }
@@ -171,13 +192,80 @@ function Invoke-TargetScript {
         if ($KeyFilePath) { $p.KeyFilePath = $KeyFilePath }
         Invoke-Command @p | Select-Object -Property * -ExcludeProperty $remoteProperties
     }
-    if ($ComputerName.Count -eq 0 -and $HostName.Count -eq 0) { & $ScriptBlock $Options }
+    if ($runHere -or ($ComputerName.Count -eq 0 -and $HostName.Count -eq 0)) { & $ScriptBlock $Options }
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
+    }
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.DotNetDataProtectionKey' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.DotNetDataProtectionKey</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.DotNetDataProtectionKey</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Severity</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>KeyId</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Status</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Expiration</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Protection</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>SeenOn</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Location</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Severity</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>KeyId</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Status</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Expiration</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Protection</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>SeenOn</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Location</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
 }
 #endregion
     Set-StrictMode -Version 2.0
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.DotNetDataProtectionKey'
 
     $paths = New-Object -TypeName 'System.Collections.Generic.List[string]'
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
@@ -413,6 +501,6 @@ end {
     }
     foreach ($k in $all) {
         if ($k.KeyId) { $k.SeenOn = $byKey[$k.KeyId.ToLowerInvariant()].Count }
-        $k
+        $k | Add-OutputType -TypeName 'WindowsAdminScripts.DotNetDataProtectionKey'
     }
 }

@@ -83,6 +83,7 @@ begin {
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.DotNetPatchLevel'
 
     function Read-JsonSource([string]$Source) {
         if ($Source -match '^https?://') {
@@ -180,6 +181,7 @@ process {
     }
 
     $out = [ordered]@{
+        PSTypeName       = 'WindowsAdminScripts.DotNetPatchLevel'
         ComputerName     = $ComputerName
         Product          = $Product
         Version          = $Version

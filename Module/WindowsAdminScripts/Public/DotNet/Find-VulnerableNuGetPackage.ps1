@@ -71,6 +71,10 @@
     Get-ChildItem -Path D:\Repos -Directory | .\Find-VulnerableNuGetPackage.ps1 | Export-Csv -Path vulnerable.csv -NoTypeInformation
     Checks every repository under D:\Repos and saves the results.
 
+.EXAMPLE
+    .\Get-IisApplication.ps1 -ComputerName WEB01, WEB02 | .\Find-VulnerableNuGetPackage.ps1 -MinimumSeverity High
+    Checks the packages of every IIS app on two servers and shows High and Critical advisories.
+
 .NOTES
     Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
     and test it thoroughly in a non-production environment first.
@@ -78,7 +82,7 @@
 [CmdletBinding()]
 param(
     [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
-    [Alias('FullName')]
+    [Alias('FullName', 'PhysicalPath', 'Folder')]
     [string[]]$Path,
 
     [string[]]$Exclude = @('.git', 'node_modules', 'obj'),
@@ -90,6 +94,7 @@ param(
 
     [string]$ServiceIndex = 'https://api.nuget.org/v3/index.json',
 
+    [Parameter(ValueFromPipelineByPropertyName = $true)]
     [string[]]$ComputerName,
 
     [string[]]$HostName,
@@ -112,15 +117,22 @@ begin {
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.DotNetVulnerablePackage'
 
-    $paths = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $groups = [ordered]@{}
 
+    # Runs the worker once for each set of servers, with the paths that were piped in for those servers.
+    # Apps from Get-IisApplication and services from Get-DotNetServiceIdentity are scanned on the server they came from.
     function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
-        $remoting = @{
-            ComputerName = $ComputerName; Credential = $Credential; UseSSL = $UseSSL; ConfigurationName = $ConfigurationName
-            HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
+        foreach ($key in $groups.Keys) {
+            $groupOptions = $Options.Clone()
+            $groupOptions.Path = @($groups[$key] | Select-Object -Unique)
+            $remoting = @{
+                ComputerName = @($key -split ',' | Where-Object { $_ }); Credential = $Credential; UseSSL = $UseSSL
+                ConfigurationName = $ConfigurationName; HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
+            }
+            Invoke-TargetScript -ScriptBlock $Block -Options $groupOptions @remoting
         }
-        Invoke-TargetScript -ScriptBlock $Block -Options $Options @remoting
     }
 
     function Read-Json([string]$Uri) {
@@ -320,7 +332,10 @@ begin {
 
 process {
     if ($cancelled) { return }
-    foreach ($p in @($Path)) { if ($p) { $paths.Add($p) } }
+    # Paths are kept per server, so piped apps and services are scanned where they are.
+    $key = @($ComputerName | Where-Object { $_ }) -join ','
+    if (-not $groups.Contains($key)) { $groups[$key] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
+    foreach ($p in @($Path)) { if ($p) { $groups[$key].Add($p) } }
 }
 
 end {
@@ -347,7 +362,7 @@ end {
     $severityNames = @('Low', 'Moderate', 'High', 'Critical')
     $minRank = [array]::IndexOf($severityNames, $MinimumSeverity)
 
-    $options = @{ Path = @($paths); Exclude = $Exclude; DllNames = @($advisories.Keys) }
+    $options = @{ Exclude = $Exclude; DllNames = @($advisories.Keys) }
     foreach ($pkg in @(Invoke-Worker -Block $Worker -Options $options)) {
         $id = $pkg.Package.ToLowerInvariant()
         $ver = ConvertTo-NuGetVersion -Text $pkg.Version
@@ -358,6 +373,7 @@ end {
         if ($hits.Count -eq 0) {
             if ($IncludeClean) {
                 [pscustomobject]@{
+                    PSTypeName = 'WindowsAdminScripts.DotNetVulnerablePackage'
                     ComputerName = $pkg.ComputerName
                     Package = $pkg.Package
                     Version = $pkg.Version
@@ -375,6 +391,7 @@ end {
         foreach ($h in $hits) {
             $rank = [int]$h.severity
             [pscustomobject]@{
+                PSTypeName = 'WindowsAdminScripts.DotNetVulnerablePackage'
                 ComputerName     = $pkg.ComputerName
                 Package          = $pkg.Package
                 Version          = $pkg.Version

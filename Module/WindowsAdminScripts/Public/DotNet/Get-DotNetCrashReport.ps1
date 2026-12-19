@@ -98,6 +98,7 @@ begin {
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.DotNetCrash'
 
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
@@ -223,6 +224,7 @@ end {
         $sorted = @($g.Group | Sort-Object -Property Time)
         $last = $sorted[-1]
         [pscustomobject]@{
+            PSTypeName = 'WindowsAdminScripts.DotNetCrash'
             ComputerName   = $last.ComputerName
             Source         = $last.Source
             Application    = $last.Application

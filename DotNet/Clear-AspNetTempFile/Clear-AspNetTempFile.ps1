@@ -88,6 +88,21 @@ param(
 begin {
 
 #region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Add-OutputType {
+    # Gives each object a type name, so PowerShell shows it with the table view for that type.
+    param(
+        [Parameter(Mandatory = $true, ValueFromPipeline = $true)]
+        [object]$InputObject,
+
+        [Parameter(Mandatory = $true)]
+        [string]$TypeName
+    )
+    process {
+        $InputObject.PSObject.TypeNames.Insert(0, $TypeName)
+        $InputObject
+    }
+}
+
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
     # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
@@ -116,11 +131,76 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
     $script:DisclaimerAccepted = $true
     return $true
 }
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
+    }
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.AspNetTempFolder' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.AspNetTempFolder</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.AspNetTempFolder</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Status</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>OldFiles</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>OldSizeMB</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Deleted</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>FreedMB</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Folder</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Status</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>OldFiles</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>OldSizeMB</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Deleted</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>FreedMB</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Folder</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
 #endregion
     Set-StrictMode -Version 2.0
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.AspNetTempFolder'
 
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
@@ -222,7 +302,7 @@ end {
     $servers = if ($names.Count -gt 0) { $names } else { @('') }
     foreach ($name in $servers) {
         $one = if ($name) { @($name) } else { @() }
-        $list = @(Invoke-Target -Names $one -Options ($base + @{ Mode = 'List' }))
+        $list = @(Invoke-Target -Names $one -Options ($base + @{ Mode = 'List' }) | Add-OutputType -TypeName 'WindowsAdminScripts.AspNetTempFolder')
         if ($list.Count -eq 0) { continue }
         $label = if ($name) { $name } else { $list[0].ComputerName }
         $todo = @($list | Where-Object { $_.OldFiles -gt 0 })
@@ -238,7 +318,7 @@ end {
             foreach ($r in $list) { $r.Status = if ($WhatIfPreference) { 'WhatIf' } else { 'Skipped' }; $r }
             continue
         }
-        foreach ($r in @(Invoke-Target -Names $one -Options ($base + @{ Mode = 'Delete'; Only = @($todo | ForEach-Object { $_.Folder }) }))) {
+        foreach ($r in @(Invoke-Target -Names $one -Options ($base + @{ Mode = 'Delete'; Only = @($todo | ForEach-Object { $_.Folder }) }) | Add-OutputType -TypeName 'WindowsAdminScripts.AspNetTempFolder')) {
             $r.Status = if ($r.Failed -gt 0) { 'Partial' } else { 'Cleaned' }
             $rows.Add($r)
             $r

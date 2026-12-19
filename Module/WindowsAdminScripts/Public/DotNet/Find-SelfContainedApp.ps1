@@ -64,6 +64,10 @@
     .\Find-SelfContainedApp.ps1 -HostName app01 -UserName admin | .\Test-DotNetPatchLevel.ps1 | Where-Object { $_.Status -ne 'Current' }
     Finds self-contained apps on a Linux server that carry an unpatched runtime.
 
+.EXAMPLE
+    .\Get-IisApplication.ps1 -ComputerName WEB01, WEB02 | .\Find-SelfContainedApp.ps1 | .\Test-DotNetPatchLevel.ps1 | Where-Object { $_.Status -eq 'SecurityMissing' }
+    Finds the self-contained apps of every IIS site on two servers and shows the ones whose bundled runtime is missing security patches.
+
 .NOTES
     Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
     and test it thoroughly in a non-production environment first.
@@ -71,13 +75,14 @@
 [CmdletBinding()]
 param(
     [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
-    [Alias('FullName')]
+    [Alias('FullName', 'PhysicalPath', 'Folder')]
     [string[]]$Path,
 
     [string[]]$Exclude = @('.git', 'node_modules', 'obj'),
 
     [switch]$IncludeFrameworkDependent,
 
+    [Parameter(ValueFromPipelineByPropertyName = $true)]
     [string[]]$ComputerName,
 
     [string[]]$HostName,
@@ -100,15 +105,22 @@ begin {
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.DotNetSelfContainedApp'
 
-    $paths = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $groups = [ordered]@{}
 
+    # Runs the worker once for each set of servers, with the paths that were piped in for those servers.
+    # Apps from Get-IisApplication and services from Get-DotNetServiceIdentity are scanned on the server they came from.
     function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
-        $remoting = @{
-            ComputerName = $ComputerName; Credential = $Credential; UseSSL = $UseSSL; ConfigurationName = $ConfigurationName
-            HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
+        foreach ($key in $groups.Keys) {
+            $groupOptions = $Options.Clone()
+            $groupOptions.Path = @($groups[$key] | Select-Object -Unique)
+            $remoting = @{
+                ComputerName = @($key -split ',' | Where-Object { $_ }); Credential = $Credential; UseSSL = $UseSSL
+                ConfigurationName = $ConfigurationName; HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
+            }
+            Invoke-TargetScript -ScriptBlock $Block -Options $groupOptions @remoting
         }
-        Invoke-TargetScript -ScriptBlock $Block -Options $Options @remoting
     }
 
     #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
@@ -279,10 +291,13 @@ begin {
 
 process {
     if ($cancelled) { return }
-    foreach ($p in @($Path)) { if ($p) { $paths.Add($p) } }
+    # Paths are kept per server, so piped apps and services are scanned where they are.
+    $key = @($ComputerName | Where-Object { $_ }) -join ','
+    if (-not $groups.Contains($key)) { $groups[$key] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
+    foreach ($p in @($Path)) { if ($p) { $groups[$key].Add($p) } }
 }
 
 end {
     if ($cancelled) { return }
-    Invoke-Worker -Block $Worker -Options @{ Path = @($paths); Exclude = $Exclude; IncludeFrameworkDependent = [bool]$IncludeFrameworkDependent }
+    Invoke-Worker -Block $Worker -Options @{ Exclude = $Exclude; IncludeFrameworkDependent = [bool]$IncludeFrameworkDependent } | Add-OutputType -TypeName 'WindowsAdminScripts.DotNetSelfContainedApp'
 }

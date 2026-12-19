@@ -87,6 +87,7 @@ begin {
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.DotNetServiceIdentity'
 
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
@@ -245,6 +246,7 @@ begin {
                     Account = $account
                     Executable = $program
                     App = $info.App
+                    Folder = if ($info.App) { [IO.Path]::GetDirectoryName($info.App) } else { '' }
                     Runtime = $info.Runtime
                     Severity = $severity
                     Findings = $findings.ToArray()
@@ -332,6 +334,7 @@ begin {
                     Account = $account
                     Executable = $parts[0]
                     App = $info.App
+                    Folder = if ($info.App) { [IO.Path]::GetDirectoryName($info.App) } else { '' }
                     Runtime = $info.Runtime
                     Severity = $severity
                     Findings = $findings.ToArray()
@@ -349,5 +352,5 @@ process {
 
 end {
     if ($cancelled) { return }
-    Invoke-Worker -Block $Worker -Options @{}
+    Invoke-Worker -Block $Worker -Options @{} | Add-OutputType -TypeName 'WindowsAdminScripts.DotNetServiceIdentity'
 }

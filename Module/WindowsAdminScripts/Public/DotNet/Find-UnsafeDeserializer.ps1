@@ -68,6 +68,10 @@
     .\Find-UnsafeDeserializer.ps1 -ComputerName WEB01, WEB02 | Where-Object { $_.Severity -eq 'Critical' }
     Shows only the assemblies that call Deserialize on a dangerous serializer, on two IIS servers.
 
+.EXAMPLE
+    .\Get-DotNetServiceIdentity.ps1 -ComputerName APP01 | Where-Object { $_.Folder } | .\Find-UnsafeDeserializer.ps1
+    Checks the folder of every .NET service on APP01.
+
 .NOTES
     Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
     and test it thoroughly in a non-production environment first.
@@ -75,13 +79,14 @@
 [CmdletBinding()]
 param(
     [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
-    [Alias('FullName')]
+    [Alias('FullName', 'PhysicalPath', 'Folder')]
     [string[]]$Path,
 
     [string[]]$Exclude = @('.git', 'node_modules', 'obj', 'ref'),
 
     [switch]$IncludeFrameworkAssemblies,
 
+    [Parameter(ValueFromPipelineByPropertyName = $true)]
     [string[]]$ComputerName,
 
     [string[]]$HostName,
@@ -104,15 +109,22 @@ begin {
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.DotNetUnsafeDeserializer'
 
-    $paths = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $groups = [ordered]@{}
 
+    # Runs the worker once for each set of servers, with the paths that were piped in for those servers.
+    # Apps from Get-IisApplication and services from Get-DotNetServiceIdentity are scanned on the server they came from.
     function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
-        $remoting = @{
-            ComputerName = $ComputerName; Credential = $Credential; UseSSL = $UseSSL; ConfigurationName = $ConfigurationName
-            HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
+        foreach ($key in $groups.Keys) {
+            $groupOptions = $Options.Clone()
+            $groupOptions.Path = @($groups[$key] | Select-Object -Unique)
+            $remoting = @{
+                ComputerName = @($key -split ',' | Where-Object { $_ }); Credential = $Credential; UseSSL = $UseSSL
+                ConfigurationName = $ConfigurationName; HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
+            }
+            Invoke-TargetScript -ScriptBlock $Block -Options $groupOptions @remoting
         }
-        Invoke-TargetScript -ScriptBlock $Block -Options $Options @remoting
     }
 
     #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
@@ -264,7 +276,10 @@ begin {
 
 process {
     if ($cancelled) { return }
-    foreach ($p in @($Path)) { if ($p) { $paths.Add($p) } }
+    # Paths are kept per server, so piped apps and services are scanned where they are.
+    $key = @($ComputerName | Where-Object { $_ }) -join ','
+    if (-not $groups.Contains($key)) { $groups[$key] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
+    foreach ($p in @($Path)) { if ($p) { $groups[$key].Add($p) } }
 }
 
 end {
@@ -272,5 +287,5 @@ end {
     if (-not $ComputerName -and -not $HostName -and $PSVersionTable.PSVersion.Major -lt 6) {
         Write-Warning -Message 'Windows PowerShell has no metadata reader, so the scan searches for type names only. Run it in PowerShell 7 for exact results.'
     }
-    Invoke-Worker -Block $Worker -Options @{ Path = @($paths); Exclude = $Exclude; IncludeFrameworkAssemblies = [bool]$IncludeFrameworkAssemblies }
+    Invoke-Worker -Block $Worker -Options @{ Exclude = $Exclude; IncludeFrameworkAssemblies = [bool]$IncludeFrameworkAssemblies } | Add-OutputType -TypeName 'WindowsAdminScripts.DotNetUnsafeDeserializer'
 }

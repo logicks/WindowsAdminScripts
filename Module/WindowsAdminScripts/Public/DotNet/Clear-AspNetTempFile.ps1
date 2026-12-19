@@ -87,6 +87,7 @@ begin {
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.AspNetTempFolder'
 
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
@@ -188,7 +189,7 @@ end {
     $servers = if ($names.Count -gt 0) { $names } else { @('') }
     foreach ($name in $servers) {
         $one = if ($name) { @($name) } else { @() }
-        $list = @(Invoke-Target -Names $one -Options ($base + @{ Mode = 'List' }))
+        $list = @(Invoke-Target -Names $one -Options ($base + @{ Mode = 'List' }) | Add-OutputType -TypeName 'WindowsAdminScripts.AspNetTempFolder')
         if ($list.Count -eq 0) { continue }
         $label = if ($name) { $name } else { $list[0].ComputerName }
         $todo = @($list | Where-Object { $_.OldFiles -gt 0 })
@@ -204,7 +205,7 @@ end {
             foreach ($r in $list) { $r.Status = if ($WhatIfPreference) { 'WhatIf' } else { 'Skipped' }; $r }
             continue
         }
-        foreach ($r in @(Invoke-Target -Names $one -Options ($base + @{ Mode = 'Delete'; Only = @($todo | ForEach-Object { $_.Folder }) }))) {
+        foreach ($r in @(Invoke-Target -Names $one -Options ($base + @{ Mode = 'Delete'; Only = @($todo | ForEach-Object { $_.Folder }) }) | Add-OutputType -TypeName 'WindowsAdminScripts.AspNetTempFolder')) {
             $r.Status = if ($r.Failed -gt 0) { 'Partial' } else { 'Cleaned' }
             $rows.Add($r)
             $r
