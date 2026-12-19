@@ -45,6 +45,7 @@ Many of them change server configuration, sometimes on several servers at once. 
 | IIS | [Test-IisTlsConfig.ps1](IIS/Test-IisTlsConfig) | Checks the TLS protocols, cipher suites and .NET Framework TLS settings that IIS and ASP.NET apps use. |
 | IIS | [Test-MachineKeyExposure.ps1](IIS/Test-MachineKeyExposure) | Checks ASP.NET machine keys against the list of publicly disclosed keys that Microsoft published. |
 | IIS | [Update-IisBindingCertificate.ps1](IIS/Update-IisBindingCertificate) | Replaces a certificate on every IIS HTTPS binding that uses it, on one or more servers. |
+| PKI | [Get-CAPermissionReport.ps1](PKI/Get-CAPermissionReport) | Reports who can manage your ADCS CAs, approve certificate requests or edit certificate templates. |
 | PKI | [Get-CATemplateDetails.ps1](PKI/Get-CATemplateDetails) | Counts valid issued certificates per template on your ADCS CAs and shows each template's settings and permissions. |
 | PKI | [Test-CATemplateVulnerability.ps1](PKI/Test-CATemplateVulnerability) | Checks AD CS templates and CAs for known misconfigurations such as ESC1 to ESC8 that let a normal user get a certificate they can abuse. |
 
@@ -94,6 +95,9 @@ IIS/
         Update-IisBindingCertificate.ps1
         README.md
 PKI/
+    Get-CAPermissionReport/
+        Get-CAPermissionReport.ps1
+        README.md
     Get-CATemplateDetails/
         Get-CATemplateDetails.ps1
         README.md
