@@ -268,7 +268,10 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             ByName, ByDisplayName and ByOid lookups, or $null when AD can't be read.
         #>
         try {
-            $naming = ([adsi]'LDAP://RootDSE').Properties['configurationNamingContext']
+            # Off a domain, RootDSE binds but its Properties are null, so check before indexing
+            $rootDse = [adsi]'LDAP://RootDSE'
+            $naming = $null
+            if ($null -ne $rootDse.Properties) { $naming = $rootDse.Properties['configurationNamingContext'] }
             if ($null -eq $naming -or $naming.Count -eq 0) {
                 throw 'This computer is not in a domain, or no domain controller could be reached.'
             }
