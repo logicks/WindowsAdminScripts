@@ -25,8 +25,15 @@ jobs:
           Import-Module -Name .\Module\ServerGuard\ServerGuard.psd1 -DisableNameChecking
           $expected = (Import-PowerShellDataFile -Path .\Module\ServerGuard\ServerGuard.psd1).FunctionsToExport
           $found = @(Get-Command -Module ServerGuard | ForEach-Object { $_.Name })
-          if (Compare-Object $expected $found) { throw "Exported commands ($($found -join ', ')) don't match the manifest ($($expected -join ', '))." }
+          if (Compare-Object -ReferenceObject $expected -DifferenceObject $found) { throw "Exported commands ($($found -join ', ')) don't match the manifest ($($expected -join ', '))." }
           if (Get-Command -Name Confirm-Disclaimer -ErrorAction SilentlyContinue) { throw 'A private helper is visible outside the module.' }
+
+      - name: Code style (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module -Name PSScriptAnalyzer -MinimumVersion 1.21 -Scope CurrentUser -Force
+          ./Module/Style/Test-Style.ps1
 
       - name: Module imports (PowerShell 7)
         shell: pwsh
