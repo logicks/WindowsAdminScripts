@@ -406,30 +406,58 @@ $OutputFormats = @{
             }
         }
 
+    function Read-Folder([string]$Path, [string[]]$Exclude = @()) {
+        # Lists one folder: its files, and the subfolders to walk next. Subfolders named in $Exclude and reparse
+        # points (junctions, symbolic links) are left out. [IO.DirectoryInfo] is many times faster than
+        # Get-ChildItem on big trees. Returns $null when the folder can't be read.
+        # .NET resolves a relative path from the process folder, not the PowerShell location, so resolve it here.
+        if (-not [IO.Path]::IsPathRooted($Path)) { $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) }
+        try { $entries = (New-Object -TypeName System.IO.DirectoryInfo -ArgumentList $Path).GetFileSystemInfos() }
+        catch { Write-Verbose -Message "Skipped $Path ($($_.Exception.Message))"; return $null }
+        $files = New-Object -TypeName 'System.Collections.Generic.List[System.IO.FileInfo]'
+        $folders = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        foreach ($e in $entries) {
+            if ($e -is [System.IO.FileInfo]) { $files.Add($e); continue }
+            if ($Exclude -contains $e.Name) { continue }
+            if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            $folders.Add($e.FullName)
+        }
+        return [pscustomobject]@{ Path = $Path; Files = $files.ToArray(); Folders = $folders.ToArray() }
+    }
+
+    function Get-FolderTree([string[]]$Root, [string[]]$Exclude = @()) {
+        # Every folder under the roots, one Read-Folder result at a time, for scans that look at a folder's files
+        # together. A folder is read once, also when the roots overlap.
         $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
-        foreach ($r in $roots) { $stack.Push($r) }
+        # Folder names ignore case on Windows only.
+        $comparer = if ([IO.Path]::DirectorySeparatorChar -eq '\') { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
+        $seen = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, $comparer)
+        foreach ($r in $Root) { $stack.Push($r) }
         while ($stack.Count -gt 0) {
-            $item = $stack.Pop()
-            $entries = @()
-            if (Test-Path -LiteralPath $item -PathType Leaf) { $entries = @(Get-Item -LiteralPath $item -Force) }
-            else {
-                try { $entries = @(Get-ChildItem -LiteralPath $item -Force -ErrorAction Stop) }
-                catch { Write-Verbose -Message "Skipped $item ($($_.Exception.Message))"; continue }
+            $path = $stack.Pop()
+            if (-not $seen.Add($path.TrimEnd('\', '/'))) { continue }
+            $folder = Read-Folder -Path $path -Exclude $Exclude
+            if (-not $folder) { continue }
+            foreach ($d in $folder.Folders) { $stack.Push($d) }
+            $folder
+        }
+    }
+
+    function Get-FolderFile([string[]]$Root, [string[]]$Exclude = @()) {
+        # Every file under the roots.
+        Get-FolderTree -Root $Root -Exclude $Exclude | ForEach-Object { $_.Files }
+    }
+
+        # A root can also be a single file.
+        $rootFiles = @($roots | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ -Force })
+        $rootFolders = @($roots | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+        foreach ($e in @($rootFiles) + @(Get-FolderFile -Root $rootFolders -Exclude $exclude)) {
+            if ($e.Extension -notin @('.dll', '.exe')) { continue }
+            if (-not $Options.IncludeFrameworkAssemblies -and $e.Name -match '^(System|Microsoft|mscorlib|netstandard)\.') { continue }
+            try {
+                if ($useSrm) { Test-Metadata -File $e } else { Test-Text -File $e }
             }
-            foreach ($e in $entries) {
-                if ($e.PSIsContainer) {
-                    if ($e.Name -in $exclude) { continue }
-                    if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                    $stack.Push($e.FullName)
-                    continue
-                }
-                if ($e.Extension -notin @('.dll', '.exe')) { continue }
-                if (-not $Options.IncludeFrameworkAssemblies -and $e.Name -match '^(System|Microsoft|mscorlib|netstandard)\.') { continue }
-                try {
-                    if ($useSrm) { Test-Metadata -File $e } else { Test-Text -File $e }
-                }
-                catch { Write-Verbose -Message "Could not read $($e.FullName) ($($_.Exception.GetBaseException().Message))" }
-            }
+            catch { Write-Verbose -Message "Could not read $($e.FullName) ($($_.Exception.GetBaseException().Message))" }
         }
     }
     #endregion

@@ -265,23 +265,10 @@ begin {
             }
         }
 
-        foreach ($root in $roots) {
-            $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
-            $stack.Push($root)
-            while ($stack.Count -gt 0) {
-                $dir = $stack.Pop()
-                $items = @()
-                try { $items = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) }
-                catch { Write-Verbose -Message "Skipped $dir ($($_.Exception.Message))"; continue }
-                foreach ($i in $items) {
-                    if ($i.PSIsContainer) {
-                        if ($i.Name -in $exclude) { continue }
-                        if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                        $stack.Push($i.FullName)
-                    }
-                    elseif ($i.Name -eq 'web.config' -or $i.Name -like '*.exe.config') { Test-Config -File $i }
-                }
-            }
+#@include folders
+
+        foreach ($file in @(Get-FolderFile -Root $roots -Exclude $exclude)) {
+            if ($file.Name -eq 'web.config' -or $file.Name -like '*.exe.config') { Test-Config -File $file }
         }
     }
     #endregion

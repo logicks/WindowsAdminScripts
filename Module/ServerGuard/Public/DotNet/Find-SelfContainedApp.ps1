@@ -148,24 +148,7 @@ begin {
         $latin1 = [Text.Encoding]::GetEncoding(28591)
         $sigText = $latin1.GetString($signature)
 
-        function Get-Files([string]$Root) {
-            $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
-            $stack.Push($Root)
-            while ($stack.Count -gt 0) {
-                $dir = $stack.Pop()
-                $items = @()
-                try { $items = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) }
-                catch { Write-Verbose -Message "Skipped $dir ($($_.Exception.Message))"; continue }
-                foreach ($i in $items) {
-                    if ($i.PSIsContainer) {
-                        if ($i.Name -in $exclude) { continue }
-                        if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                        $stack.Push($i.FullName)
-                    }
-                    else { $i }
-                }
-            }
-        }
+#@include folders
 
         function Read-RuntimeConfig([string]$Json) {
             $Json = [regex]::Replace($Json, '(?m)^\s*//.*$', '')
@@ -252,7 +235,7 @@ begin {
 
         $seen = @{}
         foreach ($root in $roots) {
-            foreach ($file in @(Get-Files -Root $root)) {
+            foreach ($file in @(Get-FolderFile -Root $root -Exclude $exclude)) {
                 if ($seen.ContainsKey($file.FullName)) { continue }
                 $seen[$file.FullName] = $true
 

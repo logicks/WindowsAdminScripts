@@ -362,19 +362,11 @@ begin {
             }
         }
 
-        $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
-        foreach ($r in $roots) { $stack.Push($r) }
-        while ($stack.Count -gt 0) {
-            $dir = $stack.Pop()
-            $items = @()
-            try { $items = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) }
-            catch { Write-Verbose -Message "Skipped $dir ($($_.Exception.Message))"; continue }
-            $files = [IO.FileInfo[]]@($items | Where-Object { -not $_.PSIsContainer })
-            foreach ($d in @($items | Where-Object { $_.PSIsContainer })) {
-                if ($d.Name -in $exclude) { continue }
-                if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                $stack.Push($d.FullName)
-            }
+#@include folders
+
+        foreach ($folder in @(Get-FolderTree -Root $roots -Exclude $exclude)) {
+            $dir = $folder.Path
+            $files = $folder.Files
 
             $isApp = $false
             if ($files | Where-Object { $_.Name -eq 'appsettings.json' }) { $isApp = $true }

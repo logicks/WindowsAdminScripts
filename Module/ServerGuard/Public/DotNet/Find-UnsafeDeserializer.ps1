@@ -245,30 +245,18 @@ begin {
             }
         }
 
-        $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
-        foreach ($r in $roots) { $stack.Push($r) }
-        while ($stack.Count -gt 0) {
-            $item = $stack.Pop()
-            $entries = @()
-            if (Test-Path -LiteralPath $item -PathType Leaf) { $entries = @(Get-Item -LiteralPath $item -Force) }
-            else {
-                try { $entries = @(Get-ChildItem -LiteralPath $item -Force -ErrorAction Stop) }
-                catch { Write-Verbose -Message "Skipped $item ($($_.Exception.Message))"; continue }
+#@include folders
+
+        # A root can also be a single file.
+        $rootFiles = @($roots | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ -Force })
+        $rootFolders = @($roots | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+        foreach ($e in @($rootFiles) + @(Get-FolderFile -Root $rootFolders -Exclude $exclude)) {
+            if ($e.Extension -notin @('.dll', '.exe')) { continue }
+            if (-not $Options.IncludeFrameworkAssemblies -and $e.Name -match '^(System|Microsoft|mscorlib|netstandard)\.') { continue }
+            try {
+                if ($useSrm) { Test-Metadata -File $e } else { Test-Text -File $e }
             }
-            foreach ($e in $entries) {
-                if ($e.PSIsContainer) {
-                    if ($e.Name -in $exclude) { continue }
-                    if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                    $stack.Push($e.FullName)
-                    continue
-                }
-                if ($e.Extension -notin @('.dll', '.exe')) { continue }
-                if (-not $Options.IncludeFrameworkAssemblies -and $e.Name -match '^(System|Microsoft|mscorlib|netstandard)\.') { continue }
-                try {
-                    if ($useSrm) { Test-Metadata -File $e } else { Test-Text -File $e }
-                }
-                catch { Write-Verbose -Message "Could not read $($e.FullName) ($($_.Exception.GetBaseException().Message))" }
-            }
+            catch { Write-Verbose -Message "Could not read $($e.FullName) ($($_.Exception.GetBaseException().Message))" }
         }
     }
     #endregion

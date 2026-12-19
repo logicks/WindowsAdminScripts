@@ -165,22 +165,19 @@ begin {
             @('Note', 'ConfigurationManager (needs the System.Configuration.ConfigurationManager package)', 'ConfigurationManager\.', @())
         )
 
+#@include folders
+
         function Get-Tree([string]$Root, [int]$Max) {
+            # The files under a project or app folder, without its bin folders, up to about $Max files.
             $list = New-Object -TypeName 'System.Collections.Generic.List[object]'
+            $treeExclude = @($exclude) + 'bin'
             $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
             $stack.Push($Root)
             while ($stack.Count -gt 0 -and $list.Count -lt $Max) {
-                $d = $stack.Pop()
-                $items = @()
-                try { $items = @(Get-ChildItem -LiteralPath $d -Force -ErrorAction Stop) } catch { continue }
-                foreach ($i in $items) {
-                    if ($i.PSIsContainer) {
-                        if ($i.Name -in $exclude -or $i.Name -eq 'bin') { continue }
-                        if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                        $stack.Push($i.FullName)
-                    }
-                    else { $list.Add($i) }
-                }
+                $folder = Read-Folder -Path $stack.Pop() -Exclude $treeExclude
+                if (-not $folder) { continue }
+                foreach ($d in $folder.Folders) { $stack.Push($d) }
+                foreach ($file in $folder.Files) { $list.Add($file) }
             }
             return $list.ToArray()
         }
@@ -241,10 +238,9 @@ begin {
         foreach ($r in $roots) { $stack.Push($r) }
         while ($stack.Count -gt 0) {
             $dir = $stack.Pop()
-            $items = @()
-            try { $items = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) }
-            catch { Write-Verbose -Message "Skipped $dir ($($_.Exception.Message))"; continue }
-            $files = @($items | Where-Object { -not $_.PSIsContainer })
+            $folder = Read-Folder -Path $dir -Exclude $exclude
+            if (-not $folder) { continue }
+            $files = $folder.Files
 
             # ---- Projects ----
             $projects = @($files | Where-Object { $_.Extension -in @('.csproj', '.vbproj') })
@@ -304,7 +300,7 @@ begin {
                     elseif ($comp -and $comp.GetAttribute('targetFramework')) { $tfm = $comp.GetAttribute('targetFramework') }
                     if ($tfm -match '^(\d)\.(\d)(\.(\d))?$') { $tfm = "net$($Matches[1])$($Matches[2])$($Matches[4])" }
                     if ($x.SelectSingleNode("/configuration/system.webServer/handlers/add[starts-with(@modules,'AspNetCoreModule')] | /configuration/location/system.webServer/handlers/add[starts-with(@modules,'AspNetCoreModule')]")) {
-                        $rc = @(Get-ChildItem -LiteralPath $dir -Filter '*.runtimeconfig.json' -File -ErrorAction SilentlyContinue) | Select-Object -First 1
+                        $rc = @($files | Where-Object { $_.Name -like '*.runtimeconfig.json' }) | Select-Object -First 1
                         $tfm = 'netcoreapp'
                         if ($rc) {
                             try { $j = Get-Content -LiteralPath $rc.FullName -Raw | ConvertFrom-Json; if ($j.runtimeOptions.PSObject.Properties.Name -contains 'tfm') { $tfm = [string]$j.runtimeOptions.tfm } } catch { }
@@ -359,11 +355,7 @@ begin {
                 catch { Write-Warning -Message "${computer}: could not read $($cfg.FullName) ($($_.Exception.GetBaseException().Message))" }
             }
             # A project or web app was handled above with its whole tree. Anything else: keep looking further down.
-            foreach ($d in @($items | Where-Object { $_.PSIsContainer })) {
-                if ($d.Name -in $exclude) { continue }
-                if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                $stack.Push($d.FullName)
-            }
+            foreach ($d in $folder.Folders) { $stack.Push($d) }
         }
     }
     #endregion
