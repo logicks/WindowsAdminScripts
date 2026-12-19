@@ -381,14 +381,6 @@ begin {
             $obj
         }
     }
-
-    $localNames = @('.', 'localhost', '127.0.0.1', '::1', $env:COMPUTERNAME)
-    try { $localNames += [System.Net.Dns]::GetHostEntry('localhost').HostName } catch { }
-    try {
-        $domain = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().DomainName
-        if ($domain) { $localNames += "$env:COMPUTERNAME.$domain" }
-    }
-    catch { }
 }
 
 process {
@@ -402,45 +394,18 @@ end {
     if ($cancelled) { return }
     $options = @{ StoreName = $StoreName; WarningDays = $WarningDays; WarnMissingStore = $PSBoundParameters.ContainsKey('StoreName') }
 
-    $local = @($targets | Where-Object { $localNames -contains $_ })
-    $remote = @($targets | Where-Object { $localNames -notcontains $_ })
-
-    if ($targets.Count -eq 0 -or $local.Count -gt 0) {
-        Write-Verbose -Message "Reading the certificate stores on $env:COMPUTERNAME."
-        Write-Result -Result (& $Worker -Options $options) -Target $env:COMPUTERNAME
+    $where = if ($targets.Count -gt 0) { $targets -join ', ' } else { $env:COMPUTERNAME }
+    Write-Verbose -Message "Reading the certificate stores on $where."
+    # Remoting errors are reported here, one per server and message, so a caller's -ErrorVariable gets one error
+    # per server that failed.
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
+    $run = Invoke-RemoteWorker -Worker $Worker -Options $options -ComputerName $targets.ToArray() -ReturnErrors @remoting
+    foreach ($r in $run.Results) { Write-Result -Result $r -Target $r.ComputerName }
+    foreach ($e in @($run.Errors | Sort-Object -Property ComputerName, Message -Unique)) {
+        Write-Error -Message "Remoting error: $($e.Message)" -TargetObject $e.ComputerName -Category ConnectionError -ErrorAction $callerErrorAction
     }
-
-    if ($remote.Count -gt 0) {
-        Write-Verbose -Message "Reading the certificate stores on $($remote -join ', ') through PowerShell remoting."
-        # Run as a job and read each server's errors from its child job. Errors are not left in the error stream,
-        # so a caller's -ErrorVariable gets one error per server that failed, not two.
-        $icm = @{
-            ComputerName  = $remote
-            ScriptBlock   = $Worker
-            ArgumentList  = @(, $options)
-            ThrottleLimit = $ThrottleLimit
-            AsJob         = $true
-        }
-        if ($Credential) { $icm.Credential = $Credential }
-        if ($UseSSL) { $icm.UseSSL = $true }
-        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-        $job = Invoke-Command @icm
-        try {
-            $null = Wait-Job -Job $job
-            foreach ($child in @($job.ChildJobs)) {
-                $target = [string]$child.Location
-                $results = @(Receive-Job -Job $child -Keep -ErrorAction Ignore)
-                foreach ($r in $results) { Write-Result -Result $r -Target $target }
-                $problems = @(@($child.Error) | ForEach-Object { $_.Exception.Message })
-                if ($child.State -eq 'Failed' -and $child.JobStateInfo.Reason) { $problems += $child.JobStateInfo.Reason.Message }
-                foreach ($m in @($problems | Select-Object -Unique)) {
-                    Write-Error -Message "Remoting error: $m" -TargetObject $target -Category ConnectionError -ErrorAction $callerErrorAction
-                }
-                if ($results.Count -eq 0 -and $problems.Count -eq 0) {
-                    Write-Error -Message "$target did not answer." -TargetObject $target -Category ConnectionError -ErrorAction $callerErrorAction
-                }
-            }
-        }
-        finally { Remove-Job -Job $job -Force }
+    $failed = @($run.Errors | ForEach-Object { $_.ComputerName })
+    foreach ($m in @($run.Missing | Where-Object { $failed -notcontains $_ })) {
+        Write-Error -Message "$m did not answer." -TargetObject $m -Category ConnectionError -ErrorAction $callerErrorAction
     }
 }

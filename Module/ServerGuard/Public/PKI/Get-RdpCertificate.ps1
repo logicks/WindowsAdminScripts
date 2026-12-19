@@ -518,25 +518,19 @@ end {
         $results = @(& $Worker -Options @{ Mode = 'Configuration'; WarningDays = $WarningDays })
     }
     else {
-        $icm = @{
-            ComputerName  = $list
-            ScriptBlock   = $Worker
-            ArgumentList  = @(, @{ Mode = 'Configuration'; WarningDays = $WarningDays })
-            ErrorAction   = 'SilentlyContinue'
-            ErrorVariable = 'icmErrors'
+        $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
+        $run = Invoke-RemoteWorker -Worker $Worker -Options @{ Mode = 'Configuration'; WarningDays = $WarningDays } -ComputerName $list -ReturnErrors @remoting
+        $results = $run.Results
+        foreach ($e in $run.Errors) {
+            $target = if ($e.ComputerName) { $e.ComputerName } else { 'remoting' }
+            Write-Error -Message "${target}: $($e.Message)" -ErrorAction $serverErrorAction
         }
-        if ($Credential) { $icm.Credential = $Credential }
-        if ($UseSSL) { $icm.UseSSL = $true }
-        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-        $results = @(Invoke-Command @icm)
-        foreach ($e in $icmErrors) {
-            $target = if ($e.TargetObject) { $e.TargetObject } else { 'remoting' }
-            Write-Error -Message "${target}: $($e.Exception.Message)" -ErrorAction $serverErrorAction
-        }
+        $failed = @($run.Errors | ForEach-Object { $_.ComputerName })
+        foreach ($m in @($run.Missing | Where-Object { $failed -notcontains $_ })) { Write-Error -Message "${m}: the server did not answer." -ErrorAction $serverErrorAction }
     }
 
     foreach ($r in $results) {
-        $source = if ($r.PSObject.Properties['PSComputerName'] -and $r.PSComputerName) { $r.PSComputerName } else { $r.ComputerName }
+        $source = $r.ComputerName
         foreach ($w in @($r.Warnings)) { Write-Warning -Message "${source}: $w" }
         foreach ($e in @($r.Errors)) {
             $text = if ($Network) { $e } else { "${source}: $e" }

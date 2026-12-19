@@ -99,16 +99,9 @@ begin {
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
     Register-OutputFormat -TypeName 'ServerGuard.DotNetCrash'
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
-
-    function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
-        $remoting = @{
-            ComputerName = $targets; Credential = $Credential; UseSSL = $UseSSL; ConfigurationName = $ConfigurationName
-            HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
-        }
-        Invoke-TargetScript -ScriptBlock $Block -Options $Options @remoting
-    }
 
     #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
     $Worker = {
@@ -218,7 +211,7 @@ process {
 
 end {
     if ($cancelled) { return }
-    $events = @(Invoke-Worker -Block $Worker -Options @{ Days = $Days })
+    $events = @(Invoke-RemoteWorker -Worker $Worker -ComputerName $targets -Stream @remoting -Options @{ Days = $Days })
     if ($Raw) { return $events }
     foreach ($g in @($events | Group-Object -Property ComputerName, Source, Application, Exception, TopFrame)) {
         $sorted = @($g.Group | Sort-Object -Property Time)

@@ -418,8 +418,7 @@ if (-not $accepted) { return }
 if ($MyInvocation.ExpectingInput -and $only.Count -eq 0 -and $computers.Count -eq 0) { Write-Host -Object 'Nothing was piped in. Nothing was changed.'; return }
 $ComputerName = @($computers | Select-Object -Unique)
 if ($useKeyFile -and $ComputerName.Count -gt 0) {
-    $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    if (@($ComputerName | Where-Object { $localNames -notcontains $_ }).Count -gt 0) { throw '-KeyFile runs on this server only. Pipe in only elements from this server.' }
+    if (@($ComputerName | Where-Object { -not (Test-LocalComputer -Name $_) }).Count -gt 0) { throw '-KeyFile runs on this server only. Pipe in only elements from this server.' }
     $ComputerName = @()
 }
 if ($WebFarm -and -not $useKeyFile -and $ComputerName.Count -eq 0) { throw '-WebFarm needs the farm members, in -ComputerName or piped in.' }

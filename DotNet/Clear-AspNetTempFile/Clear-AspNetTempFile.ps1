@@ -132,6 +132,115 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
     return $true
 }
 
+function Get-RemotingParameter {
+    # The remoting parameters a command was called with, as a splat for Invoke-RemoteWorker.
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Collections.IDictionary]$BoundParameters
+    )
+    $splat = @{}
+    foreach ($name in @('Credential', 'UseSSL', 'ConfigurationName', 'HostName', 'UserName', 'KeyFilePath', 'ThrottleLimit')) {
+        if ($BoundParameters.Keys -contains $name) { $splat[$name] = $BoundParameters[$name] }
+    }
+    return $splat
+}
+
+function Invoke-RemoteWorker {
+    # Runs a worker script block on each computer: here, without remoting, for this computer (also when no
+    # computer is named), and through Invoke-Command for the rest, over WinRM (-ComputerName) or SSH (-HostName,
+    # PowerShell 7). The worker gets $Options.
+    # By default it returns Results, Missing (the computers that did not answer) and Errors (remoting errors),
+    # and every result gets a ComputerName property with the name the caller used. Remoting errors are written
+    # as warnings unless -ReturnErrors is set, for commands that report them their own way.
+    # -Stream writes the results as they come instead, without the properties remoting adds, for workers that
+    # return finished output objects. Remoting errors then go to the error stream.
+    param(
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$Worker,
+
+        [hashtable]$Options = @{},
+
+        [AllowEmptyCollection()]
+        [string[]]$ComputerName,
+
+        [System.Management.Automation.PSCredential]$Credential,
+
+        [switch]$UseSSL,
+
+        [string]$ConfigurationName,
+
+        [string[]]$HostName,
+
+        [string]$UserName,
+
+        [string]$KeyFilePath,
+
+        [int]$ThrottleLimit = 32,
+
+        [switch]$Stream,
+
+        [switch]$ReturnErrors
+    )
+    $named = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    $localNamed = @($named | Where-Object { Test-LocalComputer -Name $_ })
+    $HostName = @($HostName | Where-Object { $_ } | Select-Object -Unique)
+    $calls = New-Object -TypeName 'System.Collections.Generic.List[hashtable]'
+    $remote = @($named | Where-Object { -not (Test-LocalComputer -Name $_) })
+    if ($remote.Count -gt 0) {
+        $call = @{ ComputerName = $remote }
+        if ($Credential) { $call.Credential = $Credential }
+        if ($UseSSL) { $call.UseSSL = $true }
+        if ($ConfigurationName) { $call.ConfigurationName = $ConfigurationName }
+        $calls.Add($call)
+    }
+    if ($HostName.Count -gt 0) {
+        if ($PSVersionTable.PSVersion.Major -lt 7) { throw '-HostName needs PowerShell 7 or later.' }
+        $call = @{ HostName = $HostName }
+        if ($UserName) { $call.UserName = $UserName }
+        if ($KeyFilePath) { $call.KeyFilePath = $KeyFilePath }
+        $calls.Add($call)
+    }
+
+    $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $errors = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    if ($localNamed.Count -gt 0 -or $calls.Count -eq 0) {
+        # The name the caller used for this computer, so piped objects keep it. '.', localhost and loopback
+        # addresses become the computer name.
+        $given = @($localNamed | Where-Object { $_ -notin @('.', 'localhost', '127.0.0.1', '::1') })
+        $name = if ($given.Count -gt 0) { $given[0] } else { [Environment]::MachineName }
+        foreach ($r in @(& $Worker -Options $Options)) {
+            if ($Stream) { $r; continue }
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
+            $results.Add($r)
+        }
+    }
+    foreach ($call in $calls) {
+        $call.ScriptBlock = $Worker
+        $call.ArgumentList = @(, $Options)
+        $call.ThrottleLimit = $ThrottleLimit
+        if ($Stream) {
+            Invoke-Command @call -ErrorAction Continue | Select-Object -Property * -ExcludeProperty PSComputerName, RunspaceId, PSShowComputerName
+            continue
+        }
+        $icmErrors = @()
+        $answers = @(Invoke-Command @call -ErrorAction SilentlyContinue -ErrorVariable icmErrors)
+        foreach ($e in @($icmErrors)) {
+            $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
+            $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
+            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+        }
+        foreach ($r in $answers) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
+            $results.Add($r)
+        }
+        $answered = @($answers | ForEach-Object { $_.PSComputerName })
+        $asked = if ($call.ContainsKey('ComputerName')) { $call.ComputerName } else { $call.HostName }
+        foreach ($t in $asked) { if ($answered -notcontains $t) { $missing.Add($t) } }
+    }
+    if (-not $Stream) { return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray(); Errors = $errors.ToArray() } }
+}
+
 function Register-OutputFormat {
     # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
     # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
@@ -155,6 +264,17 @@ function Register-OutputFormat {
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
         Update-FormatData -PrependPath $file
     }
+}
+
+function Test-LocalComputer {
+    # True when a computer name means this computer: no name, '.', localhost, a loopback address, the computer
+    # name or a full DNS name that starts with it. Commands run the worker here, without remoting, for these.
+    param(
+        [AllowEmptyString()]
+        [string]$Name
+    )
+    $me = [Environment]::MachineName
+    return (-not $Name) -or ($Name -in @('.', 'localhost', '127.0.0.1', '::1')) -or ($Name -ieq $me) -or ($Name -like "$me.*")
 }
 
 $OutputFormats = @{
@@ -201,6 +321,7 @@ $OutputFormats = @{
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
     Register-OutputFormat -TypeName 'ServerGuard.AspNetTempFolder'
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
@@ -275,16 +396,6 @@ $OutputFormats = @{
     }
     #endregion
 
-    function Invoke-Target([string[]]$Names, [hashtable]$Options) {
-        if ($Names) {
-            $p = @{ ComputerName = $Names; ScriptBlock = $Worker; ArgumentList = @($Options); ErrorAction = 'Continue' }
-            if ($Credential) { $p.Credential = $Credential }
-            if ($UseSSL) { $p.UseSSL = $true }
-            if ($ConfigurationName) { $p.ConfigurationName = $ConfigurationName }
-            Invoke-Command @p | Select-Object -Property * -ExcludeProperty PSComputerName, RunspaceId, PSShowComputerName
-        }
-        else { & $Worker $Options }
-    }
 }
 
 process {
@@ -302,7 +413,7 @@ end {
     $servers = if ($names.Count -gt 0) { $names } else { @('') }
     foreach ($name in $servers) {
         $one = if ($name) { @($name) } else { @() }
-        $list = @(Invoke-Target -Names $one -Options ($base + @{ Mode = 'List' }) | Add-OutputType -TypeName 'ServerGuard.AspNetTempFolder')
+        $list = @(Invoke-RemoteWorker -Worker $Worker -ComputerName $one -Stream @remoting -Options ($base + @{ Mode = 'List' }) | Add-OutputType -TypeName 'ServerGuard.AspNetTempFolder')
         if ($list.Count -eq 0) { continue }
         $label = if ($name) { $name } else { $list[0].ComputerName }
         $todo = @($list | Where-Object { $_.OldFiles -gt 0 })
@@ -318,7 +429,7 @@ end {
             foreach ($r in $list) { $r.Status = if ($WhatIfPreference) { 'WhatIf' } else { 'Skipped' }; $r }
             continue
         }
-        foreach ($r in @(Invoke-Target -Names $one -Options ($base + @{ Mode = 'Delete'; Only = @($todo | ForEach-Object { $_.Folder }) }) | Add-OutputType -TypeName 'ServerGuard.AspNetTempFolder')) {
+        foreach ($r in @(Invoke-RemoteWorker -Worker $Worker -ComputerName $one -Stream @remoting -Options ($base + @{ Mode = 'Delete'; Only = @($todo | ForEach-Object { $_.Folder }) }) | Add-OutputType -TypeName 'ServerGuard.AspNetTempFolder')) {
             $r.Status = if ($r.Failed -gt 0) { 'Partial' } else { 'Cleaned' }
             $rows.Add($r)
             $r

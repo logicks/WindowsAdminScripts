@@ -695,24 +695,15 @@ begin {
             return $out
         }
 
-        $isLocal = $false
-        $shortName = $CA.Server.Split('.')[0]
-        if ($shortName -eq $env:COMPUTERNAME -or $CA.Server -eq 'localhost' -or $CA.Server -eq '.') { $isLocal = $true }
-
-        try {
-            if ($isLocal) { $info = & $worker }
-            else {
-                $icm = @{ ComputerName = $CA.Server; ScriptBlock = $worker }
-                if ($Credential) { $icm.Credential = $Credential }
-                if ($UseSSL) { $icm.UseSSL = $true }
-                $info = Invoke-Command @icm
-            }
-        }
-        catch {
+        $run = Invoke-RemoteWorker -Worker $worker -ComputerName $CA.Server -Credential $Credential -UseSSL:$UseSSL -ReturnErrors
+        if ($run.Results.Count -eq 0) {
+            $reason = (@($run.Errors | ForEach-Object { $_.Message }) -join ' ').Trim()
+            if (-not $reason) { $reason = 'The server did not answer.' }
             New-Result -CA $CA -Check 'Service' -Target $CA.Server -Status 'Warning' `
-                -Message "Can't connect over PowerShell remoting, so the service and database weren't checked: $($_.Exception.Message) Use -SkipServerCheck to leave these checks out."
+                -Message "Can't connect over PowerShell remoting, so the service and database weren't checked: $reason Use -SkipServerCheck to leave these checks out."
             return
         }
+        $info = $run.Results[0]
 
         if ($info.Error) {
             New-Result -CA $CA -Check 'Service' -Target $CA.Server -Status 'Warning' -Message "The server checks failed: $($info.Error)"

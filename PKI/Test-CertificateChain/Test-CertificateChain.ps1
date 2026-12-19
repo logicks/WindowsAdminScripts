@@ -234,6 +234,115 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
     return $true
 }
 
+function Get-RemotingParameter {
+    # The remoting parameters a command was called with, as a splat for Invoke-RemoteWorker.
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Collections.IDictionary]$BoundParameters
+    )
+    $splat = @{}
+    foreach ($name in @('Credential', 'UseSSL', 'ConfigurationName', 'HostName', 'UserName', 'KeyFilePath', 'ThrottleLimit')) {
+        if ($BoundParameters.Keys -contains $name) { $splat[$name] = $BoundParameters[$name] }
+    }
+    return $splat
+}
+
+function Invoke-RemoteWorker {
+    # Runs a worker script block on each computer: here, without remoting, for this computer (also when no
+    # computer is named), and through Invoke-Command for the rest, over WinRM (-ComputerName) or SSH (-HostName,
+    # PowerShell 7). The worker gets $Options.
+    # By default it returns Results, Missing (the computers that did not answer) and Errors (remoting errors),
+    # and every result gets a ComputerName property with the name the caller used. Remoting errors are written
+    # as warnings unless -ReturnErrors is set, for commands that report them their own way.
+    # -Stream writes the results as they come instead, without the properties remoting adds, for workers that
+    # return finished output objects. Remoting errors then go to the error stream.
+    param(
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$Worker,
+
+        [hashtable]$Options = @{},
+
+        [AllowEmptyCollection()]
+        [string[]]$ComputerName,
+
+        [System.Management.Automation.PSCredential]$Credential,
+
+        [switch]$UseSSL,
+
+        [string]$ConfigurationName,
+
+        [string[]]$HostName,
+
+        [string]$UserName,
+
+        [string]$KeyFilePath,
+
+        [int]$ThrottleLimit = 32,
+
+        [switch]$Stream,
+
+        [switch]$ReturnErrors
+    )
+    $named = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    $localNamed = @($named | Where-Object { Test-LocalComputer -Name $_ })
+    $HostName = @($HostName | Where-Object { $_ } | Select-Object -Unique)
+    $calls = New-Object -TypeName 'System.Collections.Generic.List[hashtable]'
+    $remote = @($named | Where-Object { -not (Test-LocalComputer -Name $_) })
+    if ($remote.Count -gt 0) {
+        $call = @{ ComputerName = $remote }
+        if ($Credential) { $call.Credential = $Credential }
+        if ($UseSSL) { $call.UseSSL = $true }
+        if ($ConfigurationName) { $call.ConfigurationName = $ConfigurationName }
+        $calls.Add($call)
+    }
+    if ($HostName.Count -gt 0) {
+        if ($PSVersionTable.PSVersion.Major -lt 7) { throw '-HostName needs PowerShell 7 or later.' }
+        $call = @{ HostName = $HostName }
+        if ($UserName) { $call.UserName = $UserName }
+        if ($KeyFilePath) { $call.KeyFilePath = $KeyFilePath }
+        $calls.Add($call)
+    }
+
+    $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $errors = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    if ($localNamed.Count -gt 0 -or $calls.Count -eq 0) {
+        # The name the caller used for this computer, so piped objects keep it. '.', localhost and loopback
+        # addresses become the computer name.
+        $given = @($localNamed | Where-Object { $_ -notin @('.', 'localhost', '127.0.0.1', '::1') })
+        $name = if ($given.Count -gt 0) { $given[0] } else { [Environment]::MachineName }
+        foreach ($r in @(& $Worker -Options $Options)) {
+            if ($Stream) { $r; continue }
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
+            $results.Add($r)
+        }
+    }
+    foreach ($call in $calls) {
+        $call.ScriptBlock = $Worker
+        $call.ArgumentList = @(, $Options)
+        $call.ThrottleLimit = $ThrottleLimit
+        if ($Stream) {
+            Invoke-Command @call -ErrorAction Continue | Select-Object -Property * -ExcludeProperty PSComputerName, RunspaceId, PSShowComputerName
+            continue
+        }
+        $icmErrors = @()
+        $answers = @(Invoke-Command @call -ErrorAction SilentlyContinue -ErrorVariable icmErrors)
+        foreach ($e in @($icmErrors)) {
+            $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
+            $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
+            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+        }
+        foreach ($r in $answers) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
+            $results.Add($r)
+        }
+        $answered = @($answers | ForEach-Object { $_.PSComputerName })
+        $asked = if ($call.ContainsKey('ComputerName')) { $call.ComputerName } else { $call.HostName }
+        foreach ($t in $asked) { if ($answered -notcontains $t) { $missing.Add($t) } }
+    }
+    if (-not $Stream) { return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray(); Errors = $errors.ToArray() } }
+}
+
 function Register-OutputFormat {
     # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
     # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
@@ -257,6 +366,17 @@ function Register-OutputFormat {
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
         Update-FormatData -PrependPath $file
     }
+}
+
+function Test-LocalComputer {
+    # True when a computer name means this computer: no name, '.', localhost, a loopback address, the computer
+    # name or a full DNS name that starts with it. Commands run the worker here, without remoting, for these.
+    param(
+        [AllowEmptyString()]
+        [string]$Name
+    )
+    $me = [Environment]::MachineName
+    return (-not $Name) -or ($Name -in @('.', 'localhost', '127.0.0.1', '::1')) -or ($Name -ieq $me) -or ($Name -like "$me.*")
 }
 
 $OutputFormats = @{
@@ -310,21 +430,17 @@ $OutputFormats = @{
         SmartcardLogon = '1.3.6.1.4.1.311.20.2.2'
     }
     $schemePorts = @{ https = 443; ldaps = 636; smtps = 465; imaps = 993; pop3s = 995; ftps = 990 }
-    $localNames = @('.', 'localhost', '127.0.0.1', '::1')
+
 
     # Work items, grouped by the servers that run them. The key '' means this computer.
     $groups = [ordered]@{}
     $script:itemId = 0
 
-    function Test-LocalName([string]$Name) {
-        $me = [Environment]::MachineName
-        return ($localNames -contains $Name) -or ($Name -ieq $me) -or ($Name -like "$me.*")
-    }
 
     function Add-Item([hashtable]$Item, [string[]]$Computers) {
         $names = @($Computers | Where-Object { $_ })
-        $hasLocal = ($names.Count -eq 0) -or (@($names | Where-Object { Test-LocalName -Name $_ }).Count -gt 0)
-        $remoteNames = @($names | Where-Object { -not (Test-LocalName -Name $_) } | Select-Object -Unique)
+        $hasLocal = ($names.Count -eq 0) -or (@($names | Where-Object { Test-LocalComputer -Name $_ }).Count -gt 0)
+        $remoteNames = @($names | Where-Object { -not (Test-LocalComputer -Name $_) } | Select-Object -Unique)
         $script:itemId++
         $Item['Id'] = $script:itemId
         $Item['Purpose'] = if ($Purpose) { $Purpose } elseif ($Item['Kind'] -eq 'Endpoint') { 'ServerAuth' } else { 'Any' }
@@ -870,33 +986,19 @@ end {
         'Severity', 'Findings', 'ChainValid', 'ChainStatus', 'Chain', 'Purpose', 'RevocationMode', 'DnsNames', 'HostName',
         'HostNameMatch', 'TlsProtocol', 'SentCertificates', 'CrlUrls', 'OcspUrls', 'CAIssuerUrls', 'Error'
 
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
     foreach ($key in @($groups.Keys)) {
         $items = $groups[$key].ToArray()
         $options['Items'] = $items
-        if ($key -eq '') {
-            Write-Verbose -Message "Checking $($items.Count) item(s) on $([Environment]::MachineName)."
-            $results = @(& $Worker -Options $options)
+        $computers = @($key -split ',' | Where-Object { $_ })
+        $where = if ($computers.Count -gt 0) { $computers -join ', ' } else { [Environment]::MachineName }
+        Write-Verbose -Message "Checking $($items.Count) item(s) on $where."
+        $run = Invoke-RemoteWorker -Worker $Worker -Options $options -ComputerName $computers -ReturnErrors @remoting
+        foreach ($err in $run.Errors) {
+            $who = if ($err.ComputerName) { " on $($err.ComputerName)" } else { '' }
+            Write-Error -Message "Could not run the check$($who): $($err.Message)" -ErrorAction Continue
         }
-        else {
-            $computers = $key -split ','
-            Write-Verbose -Message "Checking $($items.Count) item(s) on $($computers -join ', ')."
-            $icm = @{
-                ComputerName  = $computers
-                ScriptBlock   = $Worker
-                ArgumentList  = @(, $options)
-                ErrorAction   = 'SilentlyContinue'
-                ErrorVariable = 'icmErrors'
-            }
-            if ($Credential) { $icm.Credential = $Credential }
-            if ($UseSSL) { $icm.UseSSL = $true }
-            if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-            $results = @(Invoke-Command @icm)
-            foreach ($err in $icmErrors) {
-                $who = if ($err.TargetObject -is [string]) { " on $($err.TargetObject)" } else { '' }
-                Write-Error -Message "Could not run the check$($who): $($err.Exception.Message)" -ErrorAction Continue
-            }
-        }
-        foreach ($r in $results) {
+        foreach ($r in $run.Results) {
             $o = [ordered]@{ PSTypeName = $OutputTypeName }
             foreach ($p in $props) { $o[$p] = $r.$p }
             # Keep the arrays as arrays after remoting.

@@ -444,34 +444,16 @@ end {
         foreach ($f in $found) { $targets.Add($f) }
     }
 
-    $results = @()
-    $missing = @()
-    if ($targets.Count -eq 0) {
-        Write-Verbose -Message "Checking $env:COMPUTERNAME (local)"
-        $results = @(& $Worker -Options @{})
-    }
-    else {
-        Write-Verbose -Message "Checking $($targets -join ', ')"
-        $icm = @{
-            ComputerName  = $targets.ToArray()
-            ScriptBlock   = $Worker
-            ArgumentList  = @(, @{})
-            ErrorAction   = 'SilentlyContinue'
-            ErrorVariable = 'icmErrors'
-        }
-        if ($Credential) { $icm.Credential = $Credential }
-        if ($UseSSL) { $icm.UseSSL = $true }
-        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-        $icmErrors = @()
-        $results = @(Invoke-Command @icm)
-        foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-        $answered = @($results | ForEach-Object { $_.PSComputerName })
-        $missing = @($targets | Where-Object { $answered -notcontains $_ })
-    }
+    $checking = if ($targets.Count -gt 0) { $targets -join ', ' } else { "$env:COMPUTERNAME (local)" }
+    Write-Verbose -Message "Checking $checking"
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
+    $run = Invoke-RemoteWorker -Worker $Worker -Options @{} -ComputerName $targets.ToArray() @remoting
+    $results = $run.Results
+    $missing = $run.Missing
 
     $all = New-Object -TypeName 'System.Collections.Generic.List[object]'
     foreach ($r in $results) {
-        $server = if ($r.PSObject.Properties['PSComputerName'] -and $r.PSComputerName) { $r.PSComputerName } else { $r.Server }
+        $server = $r.ComputerName
         if ($r.Error) { Write-Warning -Message "$($server): $($r.Error)" }
         foreach ($w in $r.Warnings) { Write-Warning -Message "$($server): $w" }
         foreach ($x in $r.Rows) {
@@ -491,7 +473,7 @@ end {
     }
     foreach ($m in $missing) { Write-Warning -Message "$m did not answer." }
 
-    $failedServers = @($missing) + @($results | Where-Object { $_.Error } | ForEach-Object { if ($_.PSObject.Properties['PSComputerName'] -and $_.PSComputerName) { $_.PSComputerName } else { $_.Server } })
+    $failedServers = @($missing) + @($results | Where-Object { $_.Error } | ForEach-Object { $_.ComputerName })
     if ($failedServers.Count -gt 0) { throw "The check did not finish on: $($failedServers -join ', ')." }
     if ($FailOnSeverity) {
         $bad = @($all | Where-Object { $severityRank[$_.Severity] -ge $severityRank[$FailOnSeverity] })

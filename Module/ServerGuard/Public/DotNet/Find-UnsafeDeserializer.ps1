@@ -110,22 +110,9 @@ begin {
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
     Register-OutputFormat -TypeName 'ServerGuard.DotNetUnsafeDeserializer'
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
     $groups = [ordered]@{}
-
-    # Runs the worker once for each set of servers, with the paths that were piped in for those servers.
-    # Apps from Get-IisApplication and services from Get-DotNetServiceIdentity are scanned on the server they came from.
-    function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
-        foreach ($key in $groups.Keys) {
-            $groupOptions = $Options.Clone()
-            $groupOptions.Path = @($groups[$key] | Select-Object -Unique)
-            $remoting = @{
-                ComputerName = @($key -split ',' | Where-Object { $_ }); Credential = $Credential; UseSSL = $UseSSL
-                ConfigurationName = $ConfigurationName; HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
-            }
-            Invoke-TargetScript -ScriptBlock $Block -Options $groupOptions @remoting
-        }
-    }
 
     #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
     $Worker = {
@@ -265,9 +252,7 @@ begin {
 process {
     if ($cancelled) { return }
     # Paths are kept per server, so piped apps and services are scanned where they are.
-    $key = @($ComputerName | Where-Object { $_ }) -join ','
-    if (-not $groups.Contains($key)) { $groups[$key] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
-    foreach ($p in @($Path)) { if ($p) { $groups[$key].Add($p) } }
+    Add-PathGroup -Groups $groups -ComputerName $ComputerName -Path $Path
 }
 
 end {
@@ -275,5 +260,5 @@ end {
     if (-not $ComputerName -and -not $HostName -and $PSVersionTable.PSVersion.Major -lt 6) {
         Write-Warning -Message 'Windows PowerShell has no metadata reader, so the scan searches for type names only. Run it in PowerShell 7 for exact results.'
     }
-    Invoke-Worker -Block $Worker -Options @{ Exclude = $Exclude; IncludeFrameworkAssemblies = [bool]$IncludeFrameworkAssemblies } | Add-OutputType -TypeName 'ServerGuard.DotNetUnsafeDeserializer'
+    Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude; IncludeFrameworkAssemblies = [bool]$IncludeFrameworkAssemblies } | Add-OutputType -TypeName 'ServerGuard.DotNetUnsafeDeserializer'
 }

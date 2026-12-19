@@ -214,21 +214,17 @@ begin {
         SmartcardLogon = '1.3.6.1.4.1.311.20.2.2'
     }
     $schemePorts = @{ https = 443; ldaps = 636; smtps = 465; imaps = 993; pop3s = 995; ftps = 990 }
-    $localNames = @('.', 'localhost', '127.0.0.1', '::1')
+
 
     # Work items, grouped by the servers that run them. The key '' means this computer.
     $groups = [ordered]@{}
     $script:itemId = 0
 
-    function Test-LocalName([string]$Name) {
-        $me = [Environment]::MachineName
-        return ($localNames -contains $Name) -or ($Name -ieq $me) -or ($Name -like "$me.*")
-    }
 
     function Add-Item([hashtable]$Item, [string[]]$Computers) {
         $names = @($Computers | Where-Object { $_ })
-        $hasLocal = ($names.Count -eq 0) -or (@($names | Where-Object { Test-LocalName -Name $_ }).Count -gt 0)
-        $remoteNames = @($names | Where-Object { -not (Test-LocalName -Name $_) } | Select-Object -Unique)
+        $hasLocal = ($names.Count -eq 0) -or (@($names | Where-Object { Test-LocalComputer -Name $_ }).Count -gt 0)
+        $remoteNames = @($names | Where-Object { -not (Test-LocalComputer -Name $_) } | Select-Object -Unique)
         $script:itemId++
         $Item['Id'] = $script:itemId
         $Item['Purpose'] = if ($Purpose) { $Purpose } elseif ($Item['Kind'] -eq 'Endpoint') { 'ServerAuth' } else { 'Any' }
@@ -774,33 +770,19 @@ end {
         'Severity', 'Findings', 'ChainValid', 'ChainStatus', 'Chain', 'Purpose', 'RevocationMode', 'DnsNames', 'HostName',
         'HostNameMatch', 'TlsProtocol', 'SentCertificates', 'CrlUrls', 'OcspUrls', 'CAIssuerUrls', 'Error'
 
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
     foreach ($key in @($groups.Keys)) {
         $items = $groups[$key].ToArray()
         $options['Items'] = $items
-        if ($key -eq '') {
-            Write-Verbose -Message "Checking $($items.Count) item(s) on $([Environment]::MachineName)."
-            $results = @(& $Worker -Options $options)
+        $computers = @($key -split ',' | Where-Object { $_ })
+        $where = if ($computers.Count -gt 0) { $computers -join ', ' } else { [Environment]::MachineName }
+        Write-Verbose -Message "Checking $($items.Count) item(s) on $where."
+        $run = Invoke-RemoteWorker -Worker $Worker -Options $options -ComputerName $computers -ReturnErrors @remoting
+        foreach ($err in $run.Errors) {
+            $who = if ($err.ComputerName) { " on $($err.ComputerName)" } else { '' }
+            Write-Error -Message "Could not run the check$($who): $($err.Message)" -ErrorAction Continue
         }
-        else {
-            $computers = $key -split ','
-            Write-Verbose -Message "Checking $($items.Count) item(s) on $($computers -join ', ')."
-            $icm = @{
-                ComputerName  = $computers
-                ScriptBlock   = $Worker
-                ArgumentList  = @(, $options)
-                ErrorAction   = 'SilentlyContinue'
-                ErrorVariable = 'icmErrors'
-            }
-            if ($Credential) { $icm.Credential = $Credential }
-            if ($UseSSL) { $icm.UseSSL = $true }
-            if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-            $results = @(Invoke-Command @icm)
-            foreach ($err in $icmErrors) {
-                $who = if ($err.TargetObject -is [string]) { " on $($err.TargetObject)" } else { '' }
-                Write-Error -Message "Could not run the check$($who): $($err.Exception.Message)" -ErrorAction Continue
-            }
-        }
-        foreach ($r in $results) {
+        foreach ($r in $run.Results) {
             $o = [ordered]@{ PSTypeName = $OutputTypeName }
             foreach ($p in $props) { $o[$p] = $r.$p }
             # Keep the arrays as arrays after remoting.

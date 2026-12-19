@@ -101,17 +101,10 @@ begin {
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
     Register-OutputFormat -TypeName 'ServerGuard.DotNetDataProtectionKey'
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
     $paths = New-Object -TypeName 'System.Collections.Generic.List[string]'
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
-
-    function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
-        $remoting = @{
-            ComputerName = $targets; Credential = $Credential; UseSSL = $UseSSL; ConfigurationName = $ConfigurationName
-            HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
-        }
-        Invoke-TargetScript -ScriptBlock $Block -Options $Options @remoting
-    }
 
     #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
     $Worker = {
@@ -326,7 +319,7 @@ process {
 
 end {
     if ($cancelled) { return }
-    $all = @(Invoke-Worker -Block $Worker -Options @{ Path = @($paths) })
+    $all = @(Invoke-RemoteWorker -Worker $Worker -ComputerName $targets -Stream @remoting -Options @{ Path = @($paths) })
     $byKey = @{}
     foreach ($k in $all) {
         if (-not $k.KeyId) { continue }

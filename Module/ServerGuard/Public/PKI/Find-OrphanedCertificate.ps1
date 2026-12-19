@@ -518,31 +518,10 @@ process {
 
 end {
     if ($cancelled) { return }
-    $options = @{ StoreName = [string[]]$StoreName }
-    $remote = $targets.Count -gt 0
-    $missing = @()
-    if ($remote) {
-        $icm = @{
-            ComputerName  = $targets.ToArray()
-            ScriptBlock   = $Worker
-            ArgumentList  = @(, $options)
-            ErrorAction   = 'SilentlyContinue'
-            ErrorVariable = 'icmErrors'
-        }
-        if ($Credential) { $icm.Credential = $Credential }
-        if ($UseSSL) { $icm.UseSSL = $true }
-        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-        $icmErrors = @()
-        $results = @(Invoke-Command @icm)
-        foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-        $answered = @($results | ForEach-Object { $_.PSComputerName })
-        $missing = @($targets | Where-Object { $answered -notcontains $_ })
-    }
-    else {
-        $results = @(& $Worker -Options $options)
-    }
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
+    $run = Invoke-RemoteWorker -Worker $Worker -Options @{ StoreName = [string[]]$StoreName } -ComputerName $targets.ToArray() @remoting
 
-    foreach ($r in $results) {
+    foreach ($r in $run.Results) {
         foreach ($w in @($r.Warnings)) { Write-Warning -Message "$($r.Server): $w" }
         if ($r.Error) {
             Write-Error -Message "$($r.Server): $($r.Error)" -ErrorAction $callerErrorAction
@@ -554,5 +533,5 @@ end {
                 HasPrivateKey, EnhancedKeyUsage, DnsNames, InUse, Status, UsedBy, Notes | Add-OutputType -TypeName $OutputTypeName
         }
     }
-    foreach ($m in $missing) { Write-Error -Message "$($m): the server did not answer, so it was not checked." -ErrorAction $callerErrorAction }
+    foreach ($m in $run.Missing) { Write-Error -Message "$($m): the server did not answer, so it was not checked." -ErrorAction $callerErrorAction }
 }
