@@ -19,28 +19,9 @@
         }
     }
 
-    function ConvertFrom-NetshSslCert([string[]]$Lines) {
-        # Reads the output of "netsh http show sslcert". The labels are translated, so values are read by
-        # position and pattern: the binding (IP and port, host name and port, or CCS port), the certificate hash,
-        # the application ID, then the certificate store name. Entries are separated by blank lines.
-        $blocks = New-Object -TypeName 'System.Collections.Generic.List[object]'
-        $current = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($line in @($Lines) + @('')) {
-            if ([string]::IsNullOrWhiteSpace($line)) {
-                if ($current.Count -gt 0) { $blocks.Add($current.ToArray()); $current.Clear() }
-                continue
-            }
-            if ($line -match '^\s{2,}\S.*?:\s') { $current.Add(($line -split ':\s', 2)[1].Trim()) }
-        }
-        foreach ($values in $blocks) {
-            $hashIndex = -1
-            for ($k = 0; $k -lt $values.Count; $k++) { if ($values[$k] -match '^[0-9A-Fa-f]{40,}$') { $hashIndex = $k; break } }
-            if ($hashIndex -lt 1) { continue }
-            $appId = if ($values.Count -gt $hashIndex + 1 -and $values[$hashIndex + 1] -match '^\{[0-9A-Fa-f-]{36}\}$') { $values[$hashIndex + 1] } else { '' }
-            $store = if ($values.Count -gt $hashIndex + 2 -and $values[$hashIndex + 2] -match '^[A-Za-z]+$') { $values[$hashIndex + 2] } else { '' }
-            [pscustomobject]@{ Binding = $values[0]; Hash = $values[$hashIndex].ToUpperInvariant(); AppId = $appId; Store = $store }
-        }
-    }
+    #@include httpsys
+
+    #@include x509
 
     # The HTTP.sys SSL settings, read once with "netsh http show sslcert" and kept by binding. Newer Windows
     # versions don't always keep these in the registry, so netsh is the reliable source.
@@ -86,41 +67,6 @@
         finally { $s.Close() }
     }
 
-    function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
-        # Reads the DNS names from the Subject Alternative Name extension (DER: SEQUENCE of GeneralName, dNSName is [2]).
-        $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
-        if ($ext) {
-            $d = $ext.RawData
-            function Read-Length([byte[]]$Data, [ref]$Pos) {
-                $l = [int]$Data[$Pos.Value]; $Pos.Value++
-                if ($l -band 0x80) { $n = $l -band 0x7F; $l = 0; for ($k = 0; $k -lt $n; $k++) { $l = ($l -shl 8) -bor $Data[$Pos.Value]; $Pos.Value++ } }
-                return $l
-            }
-            $pos = 1
-            $end = (Read-Length -Data $d -Pos ([ref]$pos)) + $pos
-            while ($pos -lt $end -and $pos -lt $d.Length) {
-                $tag = $d[$pos]; $pos++
-                $len = Read-Length -Data $d -Pos ([ref]$pos)
-                if ($tag -eq 0x82) { $names.Add([Text.Encoding]::ASCII.GetString($d, $pos, $len)) }
-                $pos += $len
-            }
-        }
-        if ($names.Count -eq 0) { $cn = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::DnsName, $false); if ($cn) { $names.Add($cn) } }
-        return , $names.ToArray()
-    }
-
-    function Test-HostNameMatch([string]$HostName, [string[]]$Names) {
-        foreach ($n in $Names) {
-            if ($n -ieq $HostName) { return $true }
-            if ($n -like '`*.*') {
-                $suffix = $n.Substring(1)
-                if ($HostName.EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) -and $HostName.Substring(0, $HostName.Length - $suffix.Length) -notmatch '\.' -and $HostName.Length -gt $suffix.Length) { return $true }
-            }
-        }
-        return $false
-    }
-
     # Checks of a certificate that don't depend on the binding, kept by store and thumbprint, so a certificate
     # shared by many bindings is opened and its chain built once.
     $certCheckCache = @{}
@@ -158,13 +104,9 @@
         $r.DaysLeft = [int][Math]::Floor(($cert.NotAfter - (Get-Date)).TotalDays)
         $r.Signature = $cert.SignatureAlgorithm.FriendlyName
         $r.DnsNames = [string[]](Get-DnsNames -Cert $cert)
-        $alg = $cert.PublicKey.Oid.Value
-        try {
-            if ($alg -eq '1.2.840.113549.1.1.1') { $r.KeyAlgorithm = 'RSA'; $r.KeySize = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert).KeySize }
-            elseif ($alg -eq '1.2.840.10045.2.1') { $r.KeyAlgorithm = 'ECDSA'; $r.KeySize = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($cert).KeySize }
-            else { $r.KeyAlgorithm = $cert.PublicKey.Oid.FriendlyName }
-        }
-        catch { $r.KeyAlgorithm = $cert.PublicKey.Oid.FriendlyName }
+        $key = Get-PublicKeyInfo -Cert $cert
+        $r.KeyAlgorithm = $key.Algorithm
+        $r.KeySize = $key.Size
 
         if ($cert.NotAfter -lt (Get-Date)) { $f.Add(@('High', "The certificate expired on $($cert.NotAfter.ToString('yyyy-MM-dd')).")) }
         elseif ($r.DaysLeft -le $WarningDays) { $f.Add(@('Medium', "The certificate expires in $($r.DaysLeft) days, on $($cert.NotAfter.ToString('yyyy-MM-dd')).")) }

@@ -227,7 +227,8 @@ function Register-OutputFormat {
         [Parameter(Mandatory = $true)]
         [string[]]$TypeName
     )
-    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    # GetValue returns $null when the variable is missing, without adding an error to the caller's -ErrorVariable.
+    $formats = $ExecutionContext.SessionState.PSVariable.GetValue('OutputFormats')
     foreach ($t in $TypeName) {
         if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
         if (-not $formats -or -not $formats.Contains($t)) { continue }
@@ -322,6 +323,7 @@ $Worker = {
     }
 
     # ---- IIS: site folders, apps and app pool identities ----
+    # ---- IIS: applicationHost.config, or the shared configuration when that is turned on ----
     function Get-IisConfig {
         $config = $null
         foreach ($dir in @('System32', 'Sysnative')) {
@@ -338,7 +340,7 @@ $Worker = {
                 if ($node -and $node.GetAttribute('enabled') -eq 'true') {
                     $shared = Join-Path -Path ([Environment]::ExpandEnvironmentVariables($node.GetAttribute('path'))) -ChildPath 'applicationHost.config'
                     if (Test-Path -LiteralPath $shared -PathType Leaf) { $config = $shared }
-                    else { $warnings.Add("IIS shared configuration is turned on, but $shared can't be read from this session. The site and app pool list came from the local applicationHost.config and may be incomplete.") }
+                    else { $warnings.Add("IIS shared configuration is turned on, but $shared can't be read from this session. The local applicationHost.config was read instead and may be incomplete.") }
                 }
             }
             catch { $warnings.Add("redirection.config could not be read ($($_.Exception.GetBaseException().Message)).") }
@@ -423,11 +425,11 @@ $Worker = {
     function Add-Row([string]$Area, [string]$Item, [string]$Setting, [string]$Severity, [string]$Note) {
         $rows.Add([pscustomobject]@{ Server = $env:COMPUTERNAME; Area = $Area; Item = $Item; Setting = $Setting; Severity = $Severity; Note = $Note })
     }
-    function Get-RegValue([string]$Key, [string]$Name) {
-        if (-not (Test-Path -LiteralPath $Key)) { return $null }
-        $v = (Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue)
-        if ($v -and $v.PSObject.Properties[$Name]) { return $v.$Name }
-        return $null
+    # ---- Registry ----
+    function Get-RegValue([string]$Path, [string]$Name) {
+        # The value, or $null when the key or the value is missing. An array value comes back unrolled.
+        try { return (Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop).$Name }
+        catch { return $null }
     }
 
     # Registry key write times, to spot changes made since Windows started.
@@ -475,8 +477,8 @@ public static class RegTime {
             if ($p.Name -eq 'TLS 1.3' -and $build -lt 20348) { Add-Row -Area 'Protocol' -Item $p.Name -Setting 'Not supported' -Severity 'Info' -Note 'TLS 1.3 needs Windows Server 2022 or later.'; continue }
             $key = "$schannel\Protocols\$($p.Name)\Server"
             Test-ChangedSinceBoot -Key $key
-            $enabled = Get-RegValue -Key $key -Name 'Enabled'
-            $dbd = Get-RegValue -Key $key -Name 'DisabledByDefault'
+            $enabled = Get-RegValue -Path $key -Name 'Enabled'
+            $dbd = Get-RegValue -Path $key -Name 'DisabledByDefault'
             if ($null -eq $enabled -and $null -eq $dbd) {
                 $sev = if ($p.Name -in @('TLS 1.0', 'TLS 1.1')) { 'Low' } else { 'OK' }
                 $note = if ($p.Want) { 'Uses the Windows default, which turns it on.' } elseif ($p.Name -like 'SSL*') { 'Uses the Windows default, which turns it off on supported Windows versions.' } else { 'Uses the Windows default, which depends on the Windows version. Set Enabled=0 to be sure it is off.' }
@@ -499,8 +501,8 @@ public static class RegTime {
         )
         foreach ($n in $netKeys) {
             if (-not (Test-Path -LiteralPath $n.Key)) { continue }
-            $strong = Get-RegValue -Key $n.Key -Name 'SchUseStrongCrypto'
-            $system = Get-RegValue -Key $n.Key -Name 'SystemDefaultTlsVersions'
+            $strong = Get-RegValue -Path $n.Key -Name 'SchUseStrongCrypto'
+            $system = Get-RegValue -Path $n.Key -Name 'SystemDefaultTlsVersions'
             $setting = "SchUseStrongCrypto=$(if ($null -eq $strong) { 'not set' } else { $strong }), SystemDefaultTlsVersions=$(if ($null -eq $system) { 'not set' } else { $system })"
             $ok = ($null -ne $strong -and [int64]$strong -eq 1) -and ($null -ne $system -and [int64]$system -eq 1)
             if ($ok) { Add-Row -Area '.NET Framework' -Item $n.Item -Setting $setting -Severity 'OK' -Note 'Apps use the TLS versions Windows allows.' }
@@ -514,7 +516,7 @@ public static class RegTime {
         $weakPattern = '(RC4|3DES|_DES_|DES40|EXPORT|_MD5)'
         $suites = @()
         $suiteSource = ''
-        $policy = Get-RegValue -Key 'HKLM:\SOFTWARE\Policies\Microsoft\Cryptography\Configuration\SSL\00010002' -Name 'Functions'
+        $policy = Get-RegValue -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Cryptography\Configuration\SSL\00010002' -Name 'Functions'
         if ($policy) {
             $suites = @($policy -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
             $suiteSource = 'Group Policy'
@@ -524,7 +526,7 @@ public static class RegTime {
             $suiteSource = 'Get-TlsCipherSuite'
         }
         else {
-            $local = Get-RegValue -Key 'HKLM:\SYSTEM\CurrentControlSet\Control\Cryptography\Configuration\Local\SSL\00010002' -Name 'Functions'
+            $local = Get-RegValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Cryptography\Configuration\Local\SSL\00010002' -Name 'Functions'
             $suites = @($local | Where-Object { $_ })
             $suiteSource = 'registry'
         }
@@ -545,21 +547,21 @@ public static class RegTime {
             foreach ($k in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
                 $name = $k.PSChildName
                 if ($name -notmatch '^(RC4|RC2|DES|Triple DES|NULL|MD5)') { continue }
-                $en = Get-RegValue -Key $k.PSPath -Name 'Enabled'
+                $en = Get-RegValue -Path $k.PSPath -Name 'Enabled'
                 if ($null -ne $en -and [int64]$en -ne 0) { Add-Row -Area "SCHANNEL $group" -Item $name -Setting "Enabled=$en" -Severity 'High' -Note "$name is turned on in the registry. Set Enabled=0." }
             }
         }
 
         # ---- Diffie-Hellman ----
         $dhKey = "$schannel\KeyExchangeAlgorithms\Diffie-Hellman"
-        $dh = Get-RegValue -Key $dhKey -Name 'ServerMinKeyBitLength'
+        $dh = Get-RegValue -Path $dhKey -Name 'ServerMinKeyBitLength'
         if ($null -eq $dh) { Add-Row -Area 'Key exchange' -Item 'Diffie-Hellman minimum key' -Setting 'Not set (Windows default)' -Severity 'Info' -Note 'Older Windows versions accept 1024-bit keys by default. Set ServerMinKeyBitLength to 2048 (0x800) to be sure.' }
         elseif ([int64]$dh -lt 2048) { Add-Row -Area 'Key exchange' -Item 'Diffie-Hellman minimum key' -Setting "$dh bits" -Severity 'Medium' -Note 'Set ServerMinKeyBitLength to 2048 (0x800) or more.' }
         else { Add-Row -Area 'Key exchange' -Item 'Diffie-Hellman minimum key' -Setting "$dh bits" -Severity 'OK' -Note '' }
 
         # ---- HSTS on HTTPS sites ----
         if ($iis) {
-            $iisVersion = Get-RegValue -Key 'HKLM:\SOFTWARE\Microsoft\InetStp' -Name 'VersionString'
+            $iisVersion = Get-RegValue -Path 'HKLM:\SOFTWARE\Microsoft\InetStp' -Name 'VersionString'
             $hstsSupported = $build -ge 16299
             foreach ($site in @($iis.SelectNodes('/configuration/system.applicationHost/sites/site'))) {
                 $https = @($site.SelectNodes("bindings/binding[@protocol='https']"))

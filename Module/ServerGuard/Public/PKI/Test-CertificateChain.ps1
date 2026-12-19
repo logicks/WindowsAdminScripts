@@ -288,24 +288,7 @@ begin {
         $isCore = $PSVersionTable.PSEdition -eq 'Core'
         $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
 
-        function Read-DerLength([byte[]]$Data, [ref]$Pos) {
-            $l = [int]$Data[$Pos.Value]; $Pos.Value++
-            if ($l -band 0x80) { $n = $l -band 0x7F; $l = 0; for ($k = 0; $k -lt $n; $k++) { $l = ($l -shl 8) -bor $Data[$Pos.Value]; $Pos.Value++ } }
-            return $l
-        }
-
-        function Get-DerChildren([byte[]]$Data, [int]$Start, [int]$End) {
-            # Splits the content of a DER structure into its child elements.
-            $list = New-Object -TypeName 'System.Collections.Generic.List[object]'
-            $pos = $Start
-            while ($pos -lt $End -and $pos -lt $Data.Length) {
-                $tag = [int]$Data[$pos]; $pos++
-                $len = Read-DerLength -Data $Data -Pos ([ref]$pos)
-                $list.Add([pscustomobject]@{ Tag = $tag; Start = $pos; End = $pos + $len })
-                $pos += $len
-            }
-            $list.ToArray()
-        }
+        #@include x509
 
         function Get-UrisIn([byte[]]$Data, [int]$Start, [int]$End) {
             # Finds every uniformResourceIdentifier ([6]) inside a DER structure.
@@ -341,62 +324,6 @@ begin {
                 catch { $null = $_ }
             }
             return $r
-        }
-
-        function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
-            # Reads the DNS names and IP addresses from the Subject Alternative Name extension.
-            $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
-            if ($ext) {
-                $d = $ext.RawData
-                $outer = @(Get-DerChildren -Data $d -Start 0 -End $d.Length)
-                if ($outer.Count -gt 0) {
-                    foreach ($c in (Get-DerChildren -Data $d -Start $outer[0].Start -End $outer[0].End)) {
-                        $len = $c.End - $c.Start
-                        if ($c.Tag -eq 0x82) { $names.Add([Text.Encoding]::ASCII.GetString($d, $c.Start, $len)) }
-                        elseif ($c.Tag -eq 0x87 -and ($len -eq 4 -or $len -eq 16)) {
-                            $ip = New-Object -TypeName byte[] -ArgumentList $len
-                            [Array]::Copy($d, $c.Start, $ip, 0, $len)
-                            $names.Add(([Net.IPAddress]$ip).ToString())
-                        }
-                    }
-                }
-            }
-            if ($names.Count -eq 0) {
-                $cn = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::DnsName, $false)
-                if ($cn) { $names.Add($cn) }
-            }
-            $names.ToArray()
-        }
-
-        function Test-HostNameMatch([string]$HostName, [string[]]$Names) {
-            foreach ($n in $Names) {
-                if ($n -ieq $HostName) { return $true }
-                if ($n -like '`*.*') {
-                    $suffix = $n.Substring(1)
-                    if ($HostName.Length -gt $suffix.Length -and $HostName.EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) -and $HostName.Substring(0, $HostName.Length - $suffix.Length) -notmatch '\.') { return $true }
-                }
-            }
-            return $false
-        }
-
-        function Get-AlgorithmKeySize([object]$Key) {
-            # Some key classes hide the KeySize getter from PowerShell, so read it through the base class.
-            return [int]([System.Security.Cryptography.AsymmetricAlgorithm].GetProperty('KeySize').GetValue($Key))
-        }
-
-        function Get-KeySize([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
-            try {
-                $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Cert)
-                if ($rsa) { return [pscustomobject]@{ Algorithm = 'RSA'; Size = (Get-AlgorithmKeySize -Key $rsa) } }
-            }
-            catch { $null = $_ }
-            try {
-                $ec = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($Cert)
-                if ($ec) { return [pscustomobject]@{ Algorithm = 'ECDSA'; Size = (Get-AlgorithmKeySize -Key $ec) } }
-            }
-            catch { $null = $_ }
-            return [pscustomobject]@{ Algorithm = $Cert.PublicKey.Oid.FriendlyName; Size = 0 }
         }
 
         function Test-SelfSigned([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
@@ -490,7 +417,7 @@ begin {
             for ($i = 0; $i -lt $count; $i++) {
                 $e = $chain.ChainElements[$i]
                 $c = $e.Certificate
-                $key = Get-KeySize -Cert $c
+                $key = Get-PublicKeyInfo -Cert $c
                 $flags = @($e.ChainElementStatus | ForEach-Object { [string]$_.Status } | Where-Object { $_ -and $_ -ne 'NoError' })
                 foreach ($s in $flags) { if (-not $allStatus.Contains($s)) { $allStatus.Add($s) } }
                 $role = if ($i -eq 0) { 'Certificate' } elseif ((Test-SelfSigned -Cert $c) -and $i -eq $count - 1) { 'Root' } else { 'Intermediate' }
@@ -565,7 +492,7 @@ begin {
             if ($revMode -eq [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck) { $f.Add('Info: Revocation was not checked.') }
 
             # Endpoint checks.
-            $dns = @(Get-DnsNames -Cert $Cert)
+            $dns = [string[]](Get-DnsNames -Cert $Cert -IncludeIp)
             $hostName = ''
             $match = $null
             $sentCount = $null

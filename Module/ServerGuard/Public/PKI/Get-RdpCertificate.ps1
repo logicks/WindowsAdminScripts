@@ -164,43 +164,7 @@ begin {
             }
         }
 
-        function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
-            # Reads the DNS names from the Subject Alternative Name extension (DER: SEQUENCE of GeneralName, dNSName is [2]).
-            $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
-            if ($ext) {
-                $d = $ext.RawData
-                function Read-Length([byte[]]$Data, [ref]$Pos) {
-                    $l = [int]$Data[$Pos.Value]; $Pos.Value++
-                    if ($l -band 0x80) { $n = $l -band 0x7F; $l = 0; for ($k = 0; $k -lt $n; $k++) { $l = ($l -shl 8) -bor $Data[$Pos.Value]; $Pos.Value++ } }
-                    return $l
-                }
-                $pos = 1
-                $end = (Read-Length -Data $d -Pos ([ref]$pos)) + $pos
-                while ($pos -lt $end -and $pos -lt $d.Length) {
-                    $tag = $d[$pos]; $pos++
-                    $len = Read-Length -Data $d -Pos ([ref]$pos)
-                    if ($tag -eq 0x82) { $names.Add([Text.Encoding]::ASCII.GetString($d, $pos, $len)) }
-                    $pos += $len
-                }
-            }
-            $cn = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
-            if ($cn -and -not ($names -contains $cn)) { $names.Add($cn) }
-            return , $names.ToArray()
-        }
-
-        function Test-NameMatch([string[]]$HostNames, [string[]]$Names) {
-            foreach ($h in $HostNames) {
-                foreach ($n in $Names) {
-                    if ($n -ieq $h) { return $true }
-                    if ($n -like '`*.*') {
-                        $suffix = $n.Substring(1)
-                        if ($h.Length -gt $suffix.Length -and $h.EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) -and $h.Substring(0, $h.Length - $suffix.Length) -notmatch '\.') { return $true }
-                    }
-                }
-            }
-            return $false
-        }
+        #@include x509
 
         function Add-CertificateFindings([object]$Row, [System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert, [string[]]$HostNames, [bool]$CheckPrivateKey, [System.Collections.Generic.List[object]]$Findings) {
             $now = Get-Date
@@ -212,16 +176,15 @@ begin {
             $Row.DaysLeft = [int][Math]::Floor(($Cert.NotAfter - $now).TotalDays)
             $Row.SignatureAlgorithm = $Cert.SignatureAlgorithm.FriendlyName
             if (-not $Row.SignatureAlgorithm) { $Row.SignatureAlgorithm = $Cert.SignatureAlgorithm.Value }
-            $Row.DnsNames = [string[]](Get-DnsNames -Cert $Cert)
+            # The Subject Alternative Names and the subject's common name.
+            $dnsNames = [System.Collections.Generic.List[string]](Get-SanName -Cert $Cert)
+            $cn = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+            if ($cn -and -not $dnsNames.Contains($cn)) { $dnsNames.Add($cn) }
+            $Row.DnsNames = $dnsNames.ToArray()
             $Row.SelfSigned = ($Cert.Subject -eq $Cert.Issuer)
-            $alg = $Cert.PublicKey.Oid.Value
-            try {
-                $keySize = [System.Security.Cryptography.AsymmetricAlgorithm].GetProperty('KeySize')
-                if ($alg -eq '1.2.840.113549.1.1.1') { $Row.KeyAlgorithm = 'RSA'; $Row.KeySize = $keySize.GetValue([System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Cert)) }
-                elseif ($alg -eq '1.2.840.10045.2.1') { $Row.KeyAlgorithm = 'ECDSA'; $Row.KeySize = $keySize.GetValue([System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($Cert)) }
-                else { $Row.KeyAlgorithm = $Cert.PublicKey.Oid.FriendlyName }
-            }
-            catch { $Row.KeyAlgorithm = $Cert.PublicKey.Oid.FriendlyName }
+            $key = Get-PublicKeyInfo -Cert $Cert
+            $Row.KeyAlgorithm = $key.Algorithm
+            $Row.KeySize = $key.Size
 
             $eku = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
             if ($eku) {
@@ -240,7 +203,7 @@ begin {
             if ($Row.SignatureAlgorithm -match '(?i)sha1|md5') { $Findings.Add(@('Medium', "The certificate is signed with $($Row.SignatureAlgorithm).")) }
             if ($Row.KeyAlgorithm -eq 'RSA' -and $Row.KeySize -lt 2048) { $Findings.Add(@('Medium', "The RSA key is only $($Row.KeySize) bits.")) }
             $names = @($HostNames | Where-Object { $_ })
-            if ($names.Count -gt 0 -and -not (Test-NameMatch -HostNames $names -Names $Row.DnsNames)) {
+            if ($names.Count -gt 0 -and -not @($names | Where-Object { Test-HostNameMatch -HostName $_ -Names $Row.DnsNames })) {
                 $Findings.Add(@('Medium', "The server name $($names -join ' or ') is not in the certificate ($($Row.DnsNames -join ', ')). Clients show a warning."))
             }
             if ($Row.SelfSigned) { $Findings.Add(@('Medium', 'The certificate is self-signed, so clients can not check who they connect to. Users learn to click through the warning.')) }
