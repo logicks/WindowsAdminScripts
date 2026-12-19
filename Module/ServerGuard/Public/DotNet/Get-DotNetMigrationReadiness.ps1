@@ -108,22 +108,9 @@ begin {
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
     Register-OutputFormat -TypeName 'ServerGuard.DotNetMigrationReadiness'
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
     $groups = [ordered]@{}
-
-    # Runs the worker once for each set of servers, with the paths that were piped in for those servers.
-    # Apps from Get-IisApplication and services from Get-DotNetServiceIdentity are scanned on the server they came from.
-    function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
-        foreach ($key in $groups.Keys) {
-            $groupOptions = $Options.Clone()
-            $groupOptions.Path = @($groups[$key] | Select-Object -Unique)
-            $remoting = @{
-                ComputerName = @($key -split ',' | Where-Object { $_ }); Credential = $Credential; UseSSL = $UseSSL
-                ConfigurationName = $ConfigurationName; HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
-            }
-            Invoke-TargetScript -ScriptBlock $Block -Options $groupOptions @remoting
-        }
-    }
 
     #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
     $Worker = {
@@ -165,22 +152,19 @@ begin {
             @('Note', 'ConfigurationManager (needs the System.Configuration.ConfigurationManager package)', 'ConfigurationManager\.', @())
         )
 
+#@include folders
+
         function Get-Tree([string]$Root, [int]$Max) {
+            # The files under a project or app folder, without its bin folders, up to about $Max files.
             $list = New-Object -TypeName 'System.Collections.Generic.List[object]'
+            $treeExclude = @($exclude) + 'bin'
             $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
             $stack.Push($Root)
             while ($stack.Count -gt 0 -and $list.Count -lt $Max) {
-                $d = $stack.Pop()
-                $items = @()
-                try { $items = @(Get-ChildItem -LiteralPath $d -Force -ErrorAction Stop) } catch { continue }
-                foreach ($i in $items) {
-                    if ($i.PSIsContainer) {
-                        if ($i.Name -in $exclude -or $i.Name -eq 'bin') { continue }
-                        if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                        $stack.Push($i.FullName)
-                    }
-                    else { $list.Add($i) }
-                }
+                $folder = Read-Folder -Path $stack.Pop() -Exclude $treeExclude
+                if (-not $folder) { continue }
+                foreach ($d in $folder.Folders) { $stack.Push($d) }
+                foreach ($file in $folder.Files) { $list.Add($file) }
             }
             return $list.ToArray()
         }
@@ -241,10 +225,9 @@ begin {
         foreach ($r in $roots) { $stack.Push($r) }
         while ($stack.Count -gt 0) {
             $dir = $stack.Pop()
-            $items = @()
-            try { $items = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) }
-            catch { Write-Verbose -Message "Skipped $dir ($($_.Exception.Message))"; continue }
-            $files = @($items | Where-Object { -not $_.PSIsContainer })
+            $folder = Read-Folder -Path $dir -Exclude $exclude
+            if (-not $folder) { continue }
+            $files = $folder.Files
 
             # ---- Projects ----
             $projects = @($files | Where-Object { $_.Extension -in @('.csproj', '.vbproj') })
@@ -304,7 +287,7 @@ begin {
                     elseif ($comp -and $comp.GetAttribute('targetFramework')) { $tfm = $comp.GetAttribute('targetFramework') }
                     if ($tfm -match '^(\d)\.(\d)(\.(\d))?$') { $tfm = "net$($Matches[1])$($Matches[2])$($Matches[4])" }
                     if ($x.SelectSingleNode("/configuration/system.webServer/handlers/add[starts-with(@modules,'AspNetCoreModule')] | /configuration/location/system.webServer/handlers/add[starts-with(@modules,'AspNetCoreModule')]")) {
-                        $rc = @(Get-ChildItem -LiteralPath $dir -Filter '*.runtimeconfig.json' -File -ErrorAction SilentlyContinue) | Select-Object -First 1
+                        $rc = @($files | Where-Object { $_.Name -like '*.runtimeconfig.json' }) | Select-Object -First 1
                         $tfm = 'netcoreapp'
                         if ($rc) {
                             try { $j = Get-Content -LiteralPath $rc.FullName -Raw | ConvertFrom-Json; if ($j.runtimeOptions.PSObject.Properties.Name -contains 'tfm') { $tfm = [string]$j.runtimeOptions.tfm } } catch { }
@@ -359,11 +342,7 @@ begin {
                 catch { Write-Warning -Message "${computer}: could not read $($cfg.FullName) ($($_.Exception.GetBaseException().Message))" }
             }
             # A project or web app was handled above with its whole tree. Anything else: keep looking further down.
-            foreach ($d in @($items | Where-Object { $_.PSIsContainer })) {
-                if ($d.Name -in $exclude) { continue }
-                if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                $stack.Push($d.FullName)
-            }
+            foreach ($d in $folder.Folders) { $stack.Push($d) }
         }
     }
     #endregion
@@ -372,12 +351,10 @@ begin {
 process {
     if ($cancelled) { return }
     # Paths are kept per server, so piped apps and services are scanned where they are.
-    $key = @($ComputerName | Where-Object { $_ }) -join ','
-    if (-not $groups.Contains($key)) { $groups[$key] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
-    foreach ($p in @($Path)) { if ($p) { $groups[$key].Add($p) } }
+    Add-PathGroup -Groups $groups -ComputerName $ComputerName -Path $Path
 }
 
 end {
     if ($cancelled) { return }
-    Invoke-Worker -Block $Worker -Options @{ Exclude = $Exclude } | Add-OutputType -TypeName 'ServerGuard.DotNetMigrationReadiness'
+    Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude } | Add-OutputType -TypeName 'ServerGuard.DotNetMigrationReadiness'
 }

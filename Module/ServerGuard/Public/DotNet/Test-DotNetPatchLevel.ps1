@@ -85,16 +85,6 @@ begin {
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
     Register-OutputFormat -TypeName 'ServerGuard.DotNetPatchLevel'
 
-    function Read-JsonSource([string]$Source) {
-        if ($Source -match '^https?://') {
-            if ($PSVersionTable.PSVersion.Major -lt 6) {
-                [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            }
-            return Invoke-RestMethod -Uri $Source -UseBasicParsing
-        }
-        return (Get-Content -LiteralPath $Source -Raw | ConvertFrom-Json)
-    }
-
     # Compares two .NET versions such as 8.0.10 and 9.0.0-rc.1.24431.7. Returns -1, 0 or 1.
     function Compare-DotNetVersion([string]$Left, [string]$Right) {
         $pa = @($Left -split '-', 2)

@@ -297,6 +297,7 @@ $Worker = {
 
             # HTTP.sys: update any SSL setting that still has the old certificate.
             Start-Sleep -Seconds 2
+            Reset-HttpSysTable
             foreach ($t in @($targets | Where-Object { $_.Action -eq 'Updated' })) {
                 $now = Get-HttpSysCertificate -Binding $t.Info
                 if ($now.Hash -eq $New) { continue }
@@ -305,6 +306,7 @@ $Worker = {
                 $result = & netsh.exe http $verb sslcert $now.Key "certhash=$New" "certstorename=$Store" "appid=$appId" 2>&1
                 if ($LASTEXITCODE -ne 0) { $t.Action = "Failed: netsh http $verb sslcert $($now.Key) returned: $(($result | Out-String).Trim())" }
             }
+            Reset-HttpSysTable
             foreach ($t in $targets) {
                 if ($t.Ccs) { continue }
                 $t.Now = (Get-HttpSysCertificate -Binding $t.Info).Hash

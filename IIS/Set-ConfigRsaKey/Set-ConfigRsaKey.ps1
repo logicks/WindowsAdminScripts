@@ -200,6 +200,21 @@ param(
 begin {
 
 #region Shared helpers (from Module/ServerGuard/Private)
+function Assert-DesktopEdition {
+    # Some protected configuration providers work only in Windows PowerShell 5.1. Throws when this computer is
+    # one of the targets (no name means this computer) and this session is PowerShell 7.
+    param(
+        [AllowEmptyCollection()]
+        [string[]]$ComputerName,
+
+        [string]$Message = 'Run this from Windows PowerShell 5.1 (powershell.exe). The RSA protected configuration provider does not work in PowerShell 7.'
+    )
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { return }
+    $names = @($ComputerName)
+    if ($names.Count -eq 0) { $names = @('') }
+    if (@($names | Where-Object { Test-LocalComputer -Name $_ }).Count -gt 0) { throw $Message }
+}
+
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
     # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
@@ -219,10 +234,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host $disclaimer -ForegroundColor Yellow
-    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host "Script execution cancelled." -ForegroundColor Red
+        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -230,51 +245,99 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 }
 
 function Invoke-RemoteWorker {
-    # Runs a worker script block on each computer: locally for this computer, through Invoke-Command for the rest.
-    # Every result gets a ComputerName property with the name the caller used, so it can be piped to the next
-    # command. Returns the results and the computers that did not answer.
+    # Runs a worker script block on each computer: here, without remoting, for this computer (also when no
+    # computer is named), and through Invoke-Command for the rest, over WinRM (-ComputerName) or SSH (-HostName,
+    # PowerShell 7). The worker gets $Options.
+    # By default it returns Results, Missing (the computers that did not answer) and Errors (remoting errors),
+    # and every result gets a ComputerName property with the name the caller used. Remoting errors are written
+    # as warnings unless -ReturnErrors is set, for commands that report them their own way.
+    # -Stream writes the results as they come instead, without the properties remoting adds, for workers that
+    # return finished output objects. Remoting errors then go to the error stream.
     param(
-        [string[]]$ComputerName,
-
         [Parameter(Mandatory = $true)]
         [scriptblock]$Worker,
 
         [hashtable]$Options = @{},
 
+        [AllowEmptyCollection()]
+        [string[]]$ComputerName,
+
         [System.Management.Automation.PSCredential]$Credential,
 
         [switch]$UseSSL,
 
-        [string]$ConfigurationName
+        [string]$ConfigurationName,
+
+        [string[]]$HostName,
+
+        [string]$UserName,
+
+        [string]$KeyFilePath,
+
+        [int]$ThrottleLimit = 32,
+
+        [switch]$Stream,
+
+        [switch]$ReturnErrors
     )
-    $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    $targets = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    $named = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    $localNamed = @($named | Where-Object { Test-LocalComputer -Name $_ })
+    $HostName = @($HostName | Where-Object { $_ } | Select-Object -Unique)
+    $calls = New-Object -TypeName 'System.Collections.Generic.List[hashtable]'
+    $remote = @($named | Where-Object { -not (Test-LocalComputer -Name $_) })
+    if ($remote.Count -gt 0) {
+        $call = @{ ComputerName = $remote }
+        if ($Credential) { $call.Credential = $Credential }
+        if ($UseSSL) { $call.UseSSL = $true }
+        if ($ConfigurationName) { $call.ConfigurationName = $ConfigurationName }
+        $calls.Add($call)
+    }
+    if ($HostName.Count -gt 0) {
+        if ($PSVersionTable.PSVersion.Major -lt 7) { throw '-HostName needs PowerShell 7 or later.' }
+        $call = @{ HostName = $HostName }
+        if ($UserName) { $call.UserName = $UserName }
+        if ($KeyFilePath) { $call.KeyFilePath = $KeyFilePath }
+        $calls.Add($call)
+    }
+
     $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    $remoteTargets = @($targets | Where-Object { $localNames -notcontains $_ })
-    if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
-        $name = @($targets | Where-Object { $localNames -contains $_ } | Select-Object -First 1)
-        $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
+    $errors = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    if ($localNamed.Count -gt 0 -or $calls.Count -eq 0) {
+        # The name the caller used for this computer, so piped objects keep it. '.', localhost and loopback
+        # addresses become the computer name.
+        $given = @($localNamed | Where-Object { $_ -notin @('.', 'localhost', '127.0.0.1', '::1') })
+        $name = if ($given.Count -gt 0) { $given[0] } else { [Environment]::MachineName }
         foreach ($r in @(& $Worker -Options $Options)) {
+            if ($Stream) { $r; continue }
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
             $results.Add($r)
         }
     }
-    if ($remoteTargets.Count -gt 0) {
-        $icm = @{ ComputerName = $remoteTargets; ScriptBlock = $Worker; ArgumentList = @(, $Options); ErrorAction = 'SilentlyContinue'; ErrorVariable = 'icmErrors' }
-        if ($Credential) { $icm.Credential = $Credential }
-        if ($UseSSL) { $icm.UseSSL = $true }
-        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-        $remoteResults = @(Invoke-Command @icm)
-        foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-        foreach ($r in $remoteResults) {
+    foreach ($call in $calls) {
+        $call.ScriptBlock = $Worker
+        $call.ArgumentList = @(, $Options)
+        $call.ThrottleLimit = $ThrottleLimit
+        if ($Stream) {
+            Invoke-Command @call -ErrorAction Continue | Select-Object -Property * -ExcludeProperty PSComputerName, RunspaceId, PSShowComputerName
+            continue
+        }
+        $icmErrors = @()
+        $answers = @(Invoke-Command @call -ErrorAction SilentlyContinue -ErrorVariable icmErrors)
+        foreach ($e in @($icmErrors)) {
+            $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
+            $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
+            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+        }
+        foreach ($r in $answers) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
             $results.Add($r)
         }
-        $answered = @($remoteResults | ForEach-Object { $_.PSComputerName })
-        foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
+        $answered = @($answers | ForEach-Object { $_.PSComputerName })
+        $asked = if ($call.ContainsKey('ComputerName')) { $call.ComputerName } else { $call.HostName }
+        foreach ($t in $asked) { if ($answered -notcontains $t) { $missing.Add($t) } }
     }
-    return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
+    if (-not $Stream) { return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray(); Errors = $errors.ToArray() } }
 }
 
 function Register-OutputFormat {
@@ -285,7 +348,8 @@ function Register-OutputFormat {
         [Parameter(Mandatory = $true)]
         [string[]]$TypeName
     )
-    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    # GetValue returns $null when the variable is missing, without adding an error to the caller's -ErrorVariable.
+    $formats = $ExecutionContext.SessionState.PSVariable.GetValue('OutputFormats')
     foreach ($t in $TypeName) {
         if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
         if (-not $formats -or -not $formats.Contains($t)) { continue }
@@ -295,11 +359,22 @@ function Register-OutputFormat {
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
-        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
         Update-FormatData -PrependPath $file
     }
+}
+
+function Test-LocalComputer {
+    # True when a computer name means this computer: no name, '.', localhost, a loopback address, the computer
+    # name or a full DNS name that starts with it. Commands run the worker here, without remoting, for these.
+    param(
+        [AllowEmptyString()]
+        [string]$Name
+    )
+    $me = [Environment]::MachineName
+    return (-not $Name) -or ($Name -in @('.', 'localhost', '127.0.0.1', '::1')) -or ($Name -ieq $me) -or ($Name -like "$me.*")
 }
 
 function Write-ResultLog {
@@ -320,9 +395,12 @@ function Write-ResultLog {
         [Parameter(Mandatory = $true)]
         [string[]]$Property
     )
-    if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Path $Path -Force -WhatIf:$false -Confirm:$false | Out-Null }
+    New-Item -ItemType Directory -Path $Path -Force -WhatIf:$false -Confirm:$false | Out-Null
     $file = Join-Path -Path $Path -ChildPath "$BaseName-$Stamp.csv"
-    $columns = foreach ($p in $Property) { @{ Name = $p; Expression = [scriptblock]::Create("`$v = `$_.'$p'; if (`$v -is [array] -or `$v -is [System.Collections.IList]) { `$v -join ' | ' } else { `$v }") } }
+    # Each column keeps its own property name. A list (arrays are lists too) becomes one cell.
+    $columns = foreach ($p in $Property) {
+        @{ Name = $p; Expression = { $v = $_.$p; if ($v -is [System.Collections.IList]) { $v -join ' | ' } else { $v } }.GetNewClosure() }
+    }
     $csv = @{ LiteralPath = $file; WhatIf = $false; Confirm = $false }
     if ($PSVersionTable.PSVersion.Major -lt 6) { $csv.NoTypeInformation = $true }    # the default from PowerShell 6
     $Rows | Select-Object -Property $columns | Export-Csv @csv
@@ -624,6 +702,7 @@ $Worker = {
     }
 
     # ---- IIS: site folders, apps and app pool identities ----
+    # ---- IIS: applicationHost.config, or the shared configuration when that is turned on ----
     function Get-IisConfig {
         $config = $null
         foreach ($dir in @('System32', 'Sysnative')) {
@@ -640,7 +719,7 @@ $Worker = {
                 if ($node -and $node.GetAttribute('enabled') -eq 'true') {
                     $shared = Join-Path -Path ([Environment]::ExpandEnvironmentVariables($node.GetAttribute('path'))) -ChildPath 'applicationHost.config'
                     if (Test-Path -LiteralPath $shared -PathType Leaf) { $config = $shared }
-                    else { $warnings.Add("IIS shared configuration is turned on, but $shared can't be read from this session. The site and app pool list came from the local applicationHost.config and may be incomplete.") }
+                    else { $warnings.Add("IIS shared configuration is turned on, but $shared can't be read from this session. The local applicationHost.config was read instead and may be incomplete.") }
                 }
             }
             catch { $warnings.Add("redirection.config could not be read ($($_.Exception.GetBaseException().Message)).") }
@@ -721,7 +800,51 @@ $Worker = {
         return @($poolAccounts[$best.Pool] | Where-Object { $_ })
     }
 
+    function Read-Folder([string]$Path, [string[]]$Exclude = @()) {
+        # Lists one folder: its files, and the subfolders to walk next. Subfolders named in $Exclude and reparse
+        # points (junctions, symbolic links) are left out. [IO.DirectoryInfo] is many times faster than
+        # Get-ChildItem on big trees. Returns $null when the folder can't be read.
+        # .NET resolves a relative path from the process folder, not the PowerShell location, so resolve it here.
+        if (-not [IO.Path]::IsPathRooted($Path)) { $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) }
+        try { $entries = (New-Object -TypeName System.IO.DirectoryInfo -ArgumentList $Path).GetFileSystemInfos() }
+        catch { Write-Verbose -Message "Skipped $Path ($($_.Exception.Message))"; return $null }
+        $files = New-Object -TypeName 'System.Collections.Generic.List[System.IO.FileInfo]'
+        $folders = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        foreach ($e in $entries) {
+            if ($e -is [System.IO.FileInfo]) { $files.Add($e); continue }
+            if ($Exclude -contains $e.Name) { continue }
+            if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            $folders.Add($e.FullName)
+        }
+        return [pscustomobject]@{ Path = $Path; Files = $files.ToArray(); Folders = $folders.ToArray() }
+    }
+
+    function Get-FolderTree([string[]]$Root, [string[]]$Exclude = @()) {
+        # Every folder under the roots, one Read-Folder result at a time, for scans that look at a folder's files
+        # together. A folder is read once, also when the roots overlap.
+        $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
+        # Folder names ignore case on Windows only.
+        $comparer = if ([IO.Path]::DirectorySeparatorChar -eq '\') { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
+        $seen = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, $comparer)
+        foreach ($r in $Root) { $stack.Push($r) }
+        while ($stack.Count -gt 0) {
+            $path = $stack.Pop()
+            if (-not $seen.Add($path.TrimEnd('\', '/'))) { continue }
+            $folder = Read-Folder -Path $path -Exclude $Exclude
+            if (-not $folder) { continue }
+            foreach ($d in $folder.Folders) { $stack.Push($d) }
+            $folder
+        }
+    }
+
+    function Get-FolderFile([string[]]$Root, [string[]]$Exclude = @()) {
+        # Every file under the roots.
+        Get-FolderTree -Root $Root -Exclude $Exclude | ForEach-Object { $_.Files }
+    }
+
     function Get-TopLevelFolders([string[]]$Folders) {
+        # Drops folders that sit inside another folder in the list, so each tree is searched once. Applications usually
+        # live under their site's folder, and a search of the site already covers them.
         $kept = New-Object -TypeName 'System.Collections.Generic.List[string]'
         foreach ($f in ($Folders | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
             $covered = $false
@@ -783,6 +906,8 @@ $Worker = {
     }
 
     function Get-FileEncoding([string]$File, [System.Xml.XmlDocument]$Doc) {
+        # The byte order mark decides. Without one, the encoding named in the XML declaration is used, so a file
+        # declared as (for example) windows-1252 is written back in that encoding and not as UTF-8.
         $b = New-Object -TypeName 'byte[]' -ArgumentList 3
         $fs = [IO.File]::OpenRead($File)
         try { $n = $fs.Read($b, 0, 3) } finally { $fs.Dispose() }
@@ -791,19 +916,30 @@ $Worker = {
         if ($n -ge 2 -and $b[0] -eq 0xFE -and $b[1] -eq 0xFF) { return New-Object -TypeName System.Text.UnicodeEncoding -ArgumentList @($true, $true) }
         $declared = ''
         if ($Doc -and ($Doc.FirstChild -is [System.Xml.XmlDeclaration])) { $declared = [string]$Doc.FirstChild.Encoding }
-        if ($declared -and $declared -notmatch '^(?i)utf-?8$') { return [Text.Encoding]::GetEncoding($declared) }
+        if ($declared -and $declared -notmatch '^(?i)utf-?8$') {
+            try {
+                # PowerShell 7 needs the code pages provider for encodings such as windows-1252.
+                if ('System.Text.CodePagesEncodingProvider' -as [type]) { [Text.Encoding]::RegisterProvider([Text.CodePagesEncodingProvider]::Instance) }
+                return [Text.Encoding]::GetEncoding($declared)
+            }
+            catch { throw "the file declares the encoding '$declared', which is not available in this PowerShell version" }
+        }
         return New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false
     }
 
-    function Save-XmlPreservingFormat([System.Xml.XmlDocument]$Doc, [string]$File) {
+    function Save-XmlPreservingFormat([System.Xml.XmlDocument]$Doc, [string]$File, [Text.Encoding]$Encoding) {
         # Writes to a temporary file in the same folder, reads it back to check it, then swaps it in. If anything
-        # fails the original file is still complete. The swap keeps the permissions of the original file.
+        # fails, or the run is interrupted, the original file is still complete. The swap keeps the permissions of
+        # the original file. Without -Encoding the file's own encoding is kept.
         $settings = New-Object -TypeName System.Xml.XmlWriterSettings
-        $settings.Encoding = Get-FileEncoding -File $File -Doc $Doc
+        $settings.Encoding = if ($Encoding) { $Encoding } else { Get-FileEncoding -File $File -Doc $Doc }
         $settings.Indent = $false
+        # Keep the file's own line endings (the writer would otherwise turn LF into CRLF on Windows).
         $settings.NewLineChars = if ($Doc.OuterXml.Contains("`r`n")) { "`r`n" } else { "`n" }
+        # The writer would replace the XML declaration with its own, so it writes none and the file's own
+        # declaration is written as it is.
         $settings.OmitXmlDeclaration = $true
-        $temp = "$File.rsakey.tmp"
+        $temp = "$File.serverguard.tmp"
         try {
             $writer = [System.Xml.XmlWriter]::Create($temp, $settings)
             try {
@@ -1082,10 +1218,7 @@ end {
         $names = if ($ComputerName) { @($ComputerName) } else { @('') }
         foreach ($c in $names) { $t = Get-Target -Name $c; foreach ($p in @($Path)) { if ($p) { $t.Paths.Add($p) } } }
     }
-    $localNames = @('', '.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    if (@($targets.Keys | Where-Object { $localNames -contains $_ }).Count -gt 0 -and $PSVersionTable.PSEdition -ne 'Desktop') {
-        throw 'Run this from Windows PowerShell 5.1 (powershell.exe). The RSA protected configuration provider does not work in PowerShell 7.'
-    }
+    Assert-DesktopEdition -ComputerName @($targets.Keys)
     $allComputers = @($targets.Keys | Where-Object { $_ })
     $targetsText = if ($allComputers.Count -gt 0) { $allComputers -join ', ' } else { "$env:COMPUTERNAME (local)" }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'

@@ -107,22 +107,9 @@ begin {
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
     Register-OutputFormat -TypeName 'ServerGuard.AspNetCoreConfigFinding'
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
     $groups = [ordered]@{}
-
-    # Runs the worker once for each set of servers, with the paths that were piped in for those servers.
-    # Apps from Get-IisApplication and services from Get-DotNetServiceIdentity are scanned on the server they came from.
-    function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
-        foreach ($key in $groups.Keys) {
-            $groupOptions = $Options.Clone()
-            $groupOptions.Path = @($groups[$key] | Select-Object -Unique)
-            $remoting = @{
-                ComputerName = @($key -split ',' | Where-Object { $_ }); Credential = $Credential; UseSSL = $UseSSL
-                ConfigurationName = $ConfigurationName; HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
-            }
-            Invoke-TargetScript -ScriptBlock $Block -Options $groupOptions @remoting
-        }
-    }
 
     #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
     $Worker = {
@@ -362,19 +349,11 @@ begin {
             }
         }
 
-        $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
-        foreach ($r in $roots) { $stack.Push($r) }
-        while ($stack.Count -gt 0) {
-            $dir = $stack.Pop()
-            $items = @()
-            try { $items = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) }
-            catch { Write-Verbose -Message "Skipped $dir ($($_.Exception.Message))"; continue }
-            $files = [IO.FileInfo[]]@($items | Where-Object { -not $_.PSIsContainer })
-            foreach ($d in @($items | Where-Object { $_.PSIsContainer })) {
-                if ($d.Name -in $exclude) { continue }
-                if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                $stack.Push($d.FullName)
-            }
+#@include folders
+
+        foreach ($folder in @(Get-FolderTree -Root $roots -Exclude $exclude)) {
+            $dir = $folder.Path
+            $files = $folder.Files
 
             $isApp = $false
             if ($files | Where-Object { $_.Name -eq 'appsettings.json' }) { $isApp = $true }
@@ -394,12 +373,10 @@ begin {
 process {
     if ($cancelled) { return }
     # Paths are kept per server, so piped apps and services are scanned where they are.
-    $key = @($ComputerName | Where-Object { $_ }) -join ','
-    if (-not $groups.Contains($key)) { $groups[$key] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
-    foreach ($p in @($Path)) { if ($p) { $groups[$key].Add($p) } }
+    Add-PathGroup -Groups $groups -ComputerName $ComputerName -Path $Path
 }
 
 end {
     if ($cancelled) { return }
-    Invoke-Worker -Block $Worker -Options @{ Exclude = $Exclude } | Add-OutputType -TypeName 'ServerGuard.AspNetCoreConfigFinding'
+    Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude } | Add-OutputType -TypeName 'ServerGuard.AspNetCoreConfigFinding'
 }

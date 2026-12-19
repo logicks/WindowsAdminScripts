@@ -491,25 +491,6 @@ begin {
 
     #region --- CA access ---
 
-    function Get-EnterpriseCAConfigStrings {
-        $certConfig = New-Object -ComObject CertificateAuthority.Config
-        $configs = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        try {
-            $null = $certConfig.Reset(0)
-            while ($certConfig.Next() -ne -1) { $configs.Add($certConfig.GetField('Config')) }
-        }
-        finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
-        if ($configs.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
-        return , $configs.ToArray()
-    }
-
-    function Get-SingleCAConfigString {
-        param([int]$Constant)
-        $certConfig = New-Object -ComObject CertificateAuthority.Config
-        try { return $certConfig.GetConfig($Constant) }
-        finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
-    }
-
     function New-CARequest {
         return (New-Object -ComObject CertificateAuthority.Request)
     }
@@ -695,24 +676,15 @@ begin {
             return $out
         }
 
-        $isLocal = $false
-        $shortName = $CA.Server.Split('.')[0]
-        if ($shortName -eq $env:COMPUTERNAME -or $CA.Server -eq 'localhost' -or $CA.Server -eq '.') { $isLocal = $true }
-
-        try {
-            if ($isLocal) { $info = & $worker }
-            else {
-                $icm = @{ ComputerName = $CA.Server; ScriptBlock = $worker }
-                if ($Credential) { $icm.Credential = $Credential }
-                if ($UseSSL) { $icm.UseSSL = $true }
-                $info = Invoke-Command @icm
-            }
-        }
-        catch {
+        $run = Invoke-RemoteWorker -Worker $worker -ComputerName $CA.Server -Credential $Credential -UseSSL:$UseSSL -ReturnErrors
+        if ($run.Results.Count -eq 0) {
+            $reason = (@($run.Errors | ForEach-Object { $_.Message }) -join ' ').Trim()
+            if (-not $reason) { $reason = 'The server did not answer.' }
             New-Result -CA $CA -Check 'Service' -Target $CA.Server -Status 'Warning' `
-                -Message "Can't connect over PowerShell remoting, so the service and database weren't checked: $($_.Exception.Message) Use -SkipServerCheck to leave these checks out."
+                -Message "Can't connect over PowerShell remoting, so the service and database weren't checked: $reason Use -SkipServerCheck to leave these checks out."
             return
         }
+        $info = $run.Results[0]
 
         if ($info.Error) {
             New-Result -CA $CA -Check 'Service' -Target $CA.Server -Status 'Warning' -Message "The server checks failed: $($info.Error)"
@@ -985,7 +957,11 @@ end {
     $resolved = New-Object -TypeName 'System.Collections.Generic.List[string]'
     foreach ($item in $configs) {
         $list = switch ($item) {
-            'All'     { Get-EnterpriseCAConfigStrings }
+            'All' {
+                $found = Get-EnterpriseCAConfigStrings
+                if ($found.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
+                $found
+            }
             'Default' { Get-SingleCAConfigString -Constant $CAConfigMap.Default }
             'Local'   { Get-SingleCAConfigString -Constant $CAConfigMap.Local }
             default   { $item }

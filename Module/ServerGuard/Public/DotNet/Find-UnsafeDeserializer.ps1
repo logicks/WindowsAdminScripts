@@ -110,22 +110,9 @@ begin {
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
     Register-OutputFormat -TypeName 'ServerGuard.DotNetUnsafeDeserializer'
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
     $groups = [ordered]@{}
-
-    # Runs the worker once for each set of servers, with the paths that were piped in for those servers.
-    # Apps from Get-IisApplication and services from Get-DotNetServiceIdentity are scanned on the server they came from.
-    function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
-        foreach ($key in $groups.Keys) {
-            $groupOptions = $Options.Clone()
-            $groupOptions.Path = @($groups[$key] | Select-Object -Unique)
-            $remoting = @{
-                ComputerName = @($key -split ',' | Where-Object { $_ }); Credential = $Credential; UseSSL = $UseSSL
-                ConfigurationName = $ConfigurationName; HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
-            }
-            Invoke-TargetScript -ScriptBlock $Block -Options $groupOptions @remoting
-        }
-    }
 
     #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
     $Worker = {
@@ -245,30 +232,18 @@ begin {
             }
         }
 
-        $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
-        foreach ($r in $roots) { $stack.Push($r) }
-        while ($stack.Count -gt 0) {
-            $item = $stack.Pop()
-            $entries = @()
-            if (Test-Path -LiteralPath $item -PathType Leaf) { $entries = @(Get-Item -LiteralPath $item -Force) }
-            else {
-                try { $entries = @(Get-ChildItem -LiteralPath $item -Force -ErrorAction Stop) }
-                catch { Write-Verbose -Message "Skipped $item ($($_.Exception.Message))"; continue }
+#@include folders
+
+        # A root can also be a single file.
+        $rootFiles = @($roots | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ -Force })
+        $rootFolders = @($roots | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+        foreach ($e in @($rootFiles) + @(Get-FolderFile -Root $rootFolders -Exclude $exclude)) {
+            if ($e.Extension -notin @('.dll', '.exe')) { continue }
+            if (-not $Options.IncludeFrameworkAssemblies -and $e.Name -match '^(System|Microsoft|mscorlib|netstandard)\.') { continue }
+            try {
+                if ($useSrm) { Test-Metadata -File $e } else { Test-Text -File $e }
             }
-            foreach ($e in $entries) {
-                if ($e.PSIsContainer) {
-                    if ($e.Name -in $exclude) { continue }
-                    if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                    $stack.Push($e.FullName)
-                    continue
-                }
-                if ($e.Extension -notin @('.dll', '.exe')) { continue }
-                if (-not $Options.IncludeFrameworkAssemblies -and $e.Name -match '^(System|Microsoft|mscorlib|netstandard)\.') { continue }
-                try {
-                    if ($useSrm) { Test-Metadata -File $e } else { Test-Text -File $e }
-                }
-                catch { Write-Verbose -Message "Could not read $($e.FullName) ($($_.Exception.GetBaseException().Message))" }
-            }
+            catch { Write-Verbose -Message "Could not read $($e.FullName) ($($_.Exception.GetBaseException().Message))" }
         }
     }
     #endregion
@@ -277,9 +252,7 @@ begin {
 process {
     if ($cancelled) { return }
     # Paths are kept per server, so piped apps and services are scanned where they are.
-    $key = @($ComputerName | Where-Object { $_ }) -join ','
-    if (-not $groups.Contains($key)) { $groups[$key] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
-    foreach ($p in @($Path)) { if ($p) { $groups[$key].Add($p) } }
+    Add-PathGroup -Groups $groups -ComputerName $ComputerName -Path $Path
 }
 
 end {
@@ -287,5 +260,5 @@ end {
     if (-not $ComputerName -and -not $HostName -and $PSVersionTable.PSVersion.Major -lt 6) {
         Write-Warning -Message 'Windows PowerShell has no metadata reader, so the scan searches for type names only. Run it in PowerShell 7 for exact results.'
     }
-    Invoke-Worker -Block $Worker -Options @{ Exclude = $Exclude; IncludeFrameworkAssemblies = [bool]$IncludeFrameworkAssemblies } | Add-OutputType -TypeName 'ServerGuard.DotNetUnsafeDeserializer'
+    Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude; IncludeFrameworkAssemblies = [bool]$IncludeFrameworkAssemblies } | Add-OutputType -TypeName 'ServerGuard.DotNetUnsafeDeserializer'
 }

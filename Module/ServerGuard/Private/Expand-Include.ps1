@@ -9,19 +9,21 @@ function Expand-Include {
         [Parameter(Mandatory = $true)]
         [string]$IncludeFolder,
 
-        [string]$Source = 'script'
+        [string]$Source = 'script',
+
+        [int]$Depth = 0
     )
-    $lines = ($Text -replace "`r`n", "`n") -split "`n"
+    # Most scripts include nothing, and this runs for every script when the module loads.
+    if (-not $Text.Contains('#@include')) { return ($Text -replace '\r?\n', "`r`n") }
     $out = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    foreach ($line in $lines) {
+    foreach ($line in ($Text -split '\r?\n')) {
         if ($line -match '^\s*#@include\s+([A-Za-z0-9_-]+)\s*$') {
             $file = Join-Path -Path $IncludeFolder -ChildPath "$($Matches[1]).ps1"
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "$Source includes $($Matches[1]), but $file does not exist." }
             # An include can include others, such as a shared worker that needs the helper files.
-            $depth = @($Source -split ' > ').Count
-            if ($depth -gt 5) { throw "$Source includes too deeply. Check for an include that includes itself." }
-            $inner = Expand-Include -Text ([IO.File]::ReadAllText($file)) -IncludeFolder $IncludeFolder -Source "$Source > $($Matches[1])"
-            foreach ($l in (($inner -replace "`r`n", "`n").TrimEnd("`n") -split "`n")) { $out.Add($l) }
+            if ($Depth -ge 5) { throw "$Source includes too deeply. Check for an include that includes itself." }
+            $inner = Expand-Include -Text ([IO.File]::ReadAllText($file)) -IncludeFolder $IncludeFolder -Source "$Source > $($Matches[1])" -Depth ($Depth + 1)
+            $out.AddRange([string[]]($inner.TrimEnd("`r", "`n") -split "`r`n"))
         }
         else { $out.Add($line) }
     }

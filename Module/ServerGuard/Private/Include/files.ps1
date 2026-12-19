@@ -1,14 +1,4 @@
-    function Get-TopLevelFolders([string[]]$Folders) {
-        $kept = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($f in ($Folders | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
-            $covered = $false
-            foreach ($k in $kept) {
-                if ($f.Equals($k, [StringComparison]::OrdinalIgnoreCase) -or $f.StartsWith($k + '\', [StringComparison]::OrdinalIgnoreCase)) { $covered = $true; break }
-            }
-            if (-not $covered) { $kept.Add($f) }
-        }
-        return $kept.ToArray()
-    }
+    #@include folders
 
     function Get-ConfigFiles {
         $files = New-Object -TypeName 'System.Collections.Generic.List[string]'

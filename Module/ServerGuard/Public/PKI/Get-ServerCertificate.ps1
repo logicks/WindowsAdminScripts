@@ -130,80 +130,7 @@ begin {
         $now = Get-Date
         $serverStores = @('My', 'WebHosting', 'Remote Desktop')
 
-        function Read-DerLength([byte[]]$Data, [ref]$Pos) {
-            $l = [int]$Data[$Pos.Value]; $Pos.Value++
-            if ($l -band 0x80) {
-                $n = $l -band 0x7F; $l = 0
-                for ($k = 0; $k -lt $n; $k++) { $l = ($l -shl 8) -bor $Data[$Pos.Value]; $Pos.Value++ }
-            }
-            return $l
-        }
-
-        function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
-            # DNS names from the Subject Alternative Name extension (DER: SEQUENCE of GeneralName, dNSName is [2]).
-            $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
-            if ($ext) {
-                try {
-                    $d = $ext.RawData
-                    $pos = 1
-                    $end = (Read-DerLength -Data $d -Pos ([ref]$pos)) + $pos
-                    while ($pos -lt $end -and $pos -lt $d.Length) {
-                        $tag = $d[$pos]; $pos++
-                        $len = Read-DerLength -Data $d -Pos ([ref]$pos)
-                        if ($tag -eq 0x82) { $names.Add([Text.Encoding]::ASCII.GetString($d, $pos, $len)) }
-                        $pos += $len
-                    }
-                }
-                catch { }
-            }
-            return , $names.ToArray()
-        }
-
-        function Get-TemplateName([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
-            # Version 2 and later templates (1.3.6.1.4.1.311.21.7). Windows shows the name when it can resolve the OID.
-            $v2 = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '1.3.6.1.4.1.311.21.7' } | Select-Object -First 1
-            if ($v2) {
-                $text = $v2.Format($false)
-                if ($text -match '^[^=]+=(.*?)\(([\d.]+)\)') {
-                    $name = $Matches[1].Trim()
-                    if ($name) { return $name } else { return $Matches[2] }
-                }
-                # No readable text, so decode the template OID itself (DER: SEQUENCE { OID, INTEGER, INTEGER }).
-                try {
-                    $d = $v2.RawData
-                    $pos = 1
-                    $null = Read-DerLength -Data $d -Pos ([ref]$pos)
-                    if ($d[$pos] -eq 0x06) {
-                        $pos++
-                        $len = Read-DerLength -Data $d -Pos ([ref]$pos)
-                        $parts = New-Object -TypeName 'System.Collections.Generic.List[string]'
-                        $parts.Add([string][Math]::Floor($d[$pos] / 40)); $parts.Add([string]($d[$pos] % 40))
-                        [long]$v = 0
-                        for ($i = $pos + 1; $i -lt $pos + $len; $i++) {
-                            $v = ($v -shl 7) -bor ($d[$i] -band 0x7F)
-                            if (-not ($d[$i] -band 0x80)) { $parts.Add([string]$v); $v = 0 }
-                        }
-                        return ($parts -join '.')
-                    }
-                }
-                catch { }
-                return ''
-            }
-            # Version 1 templates (1.3.6.1.4.1.311.20.2) hold the name as a BMPString or UTF8String.
-            $v1 = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '1.3.6.1.4.1.311.20.2' } | Select-Object -First 1
-            if ($v1) {
-                try {
-                    $d = $v1.RawData
-                    $pos = 1
-                    $len = Read-DerLength -Data $d -Pos ([ref]$pos)
-                    if ($d[0] -eq 0x1E) { return [Text.Encoding]::BigEndianUnicode.GetString($d, $pos, $len) }
-                    return [Text.Encoding]::UTF8.GetString($d, $pos, $len)
-                }
-                catch { return $v1.Format($false) }
-            }
-            return ''
-        }
+        #@include x509
 
         function Get-PrivateKeyInfo([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert, [string]$KeyOid) {
             $r = @{ Exportable = $null; Provider = ''; Note = '' }
@@ -234,30 +161,9 @@ begin {
 
         function Get-CertificateInfo([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert, [string]$Store) {
             $f = New-Object -TypeName 'System.Collections.Generic.List[object]'
-            $keyOid = $Cert.PublicKey.Oid.Value
-            $keyAlg = ''
-            $keySize = 0
-            $k = $null
-            try {
-                switch ($keyOid) {
-                    '1.2.840.113549.1.1.1' { $keyAlg = 'RSA'; $k = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Cert) }
-                    '1.2.840.10045.2.1'    { $keyAlg = 'ECDSA'; $k = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($Cert) }
-                    '1.2.840.10040.4.1'    { $keyAlg = 'DSA'; $k = [System.Security.Cryptography.X509Certificates.DSACertificateExtensions]::GetDSAPublicKey($Cert) }
-                    default                { $keyAlg = [string]$Cert.PublicKey.Oid.FriendlyName; if (-not $keyAlg) { $keyAlg = $keyOid } }
-                }
-                if ($k) {
-                    try { $keySize = [int]$k.KeySize } catch { $keySize = 0 }
-                    if ($keySize -le 0) {
-                        # Some key classes hide KeySize from PowerShell. Work it out from the public key instead.
-                        if ($keyAlg -eq 'RSA') { $keySize = $k.ExportParameters($false).Modulus.Length * 8 }
-                        elseif ($keyAlg -eq 'DSA') { $keySize = $k.ExportParameters($false).P.Length * 8 }
-                        elseif ($keyAlg -eq 'ECDSA') { $keySize = @{ 32 = 256; 48 = 384; 66 = 521 }[$k.ExportParameters($false).Q.X.Length] }
-                    }
-                }
-            }
-            catch { if (-not $keyAlg) { $keyAlg = [string]$Cert.PublicKey.Oid.FriendlyName } }
-            finally { if ($k) { $k.Dispose() } }
-            if (-not $keySize) { $keySize = 0 }
+            $key = Get-PublicKeyInfo -Cert $Cert
+            $keyAlg = $key.Algorithm
+            $keySize = $key.Size
 
             $sig = [string]$Cert.SignatureAlgorithm.FriendlyName
             if (-not $sig) { $sig = [string]$Cert.SignatureAlgorithm.Value }
@@ -272,7 +178,7 @@ begin {
                     if ($_.FriendlyName) { $_.FriendlyName } else { $_.Value }
                 })
             }
-            $pk = Get-PrivateKeyInfo -Cert $Cert -KeyOid $keyOid
+            $pk = Get-PrivateKeyInfo -Cert $Cert -KeyOid $Cert.PublicKey.Oid.Value
 
             $daysLeft = [int][Math]::Floor(($Cert.NotAfter - $now).TotalDays)
             $status = 'Valid'
@@ -317,7 +223,7 @@ begin {
                 KeyProvider        = $pk.Provider
                 SelfSigned         = $selfSigned
                 IsCA               = $isCA
-                DnsNames           = [string[]](Get-DnsNames -Cert $Cert)
+                DnsNames           = [string[]](Get-SanName -Cert $Cert)
                 EnhancedKeyUsage   = [string[]]$eku
                 Template           = (Get-TemplateName -Cert $Cert)
                 Severity           = $(if ($top.Count -gt 0) { $top[0] } else { '' })
@@ -381,14 +287,6 @@ begin {
             $obj
         }
     }
-
-    $localNames = @('.', 'localhost', '127.0.0.1', '::1', $env:COMPUTERNAME)
-    try { $localNames += [System.Net.Dns]::GetHostEntry('localhost').HostName } catch { }
-    try {
-        $domain = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().DomainName
-        if ($domain) { $localNames += "$env:COMPUTERNAME.$domain" }
-    }
-    catch { }
 }
 
 process {
@@ -402,45 +300,18 @@ end {
     if ($cancelled) { return }
     $options = @{ StoreName = $StoreName; WarningDays = $WarningDays; WarnMissingStore = $PSBoundParameters.ContainsKey('StoreName') }
 
-    $local = @($targets | Where-Object { $localNames -contains $_ })
-    $remote = @($targets | Where-Object { $localNames -notcontains $_ })
-
-    if ($targets.Count -eq 0 -or $local.Count -gt 0) {
-        Write-Verbose -Message "Reading the certificate stores on $env:COMPUTERNAME."
-        Write-Result -Result (& $Worker -Options $options) -Target $env:COMPUTERNAME
+    $where = if ($targets.Count -gt 0) { $targets -join ', ' } else { $env:COMPUTERNAME }
+    Write-Verbose -Message "Reading the certificate stores on $where."
+    # Remoting errors are reported here, one per server and message, so a caller's -ErrorVariable gets one error
+    # per server that failed.
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
+    $run = Invoke-RemoteWorker -Worker $Worker -Options $options -ComputerName $targets.ToArray() -ReturnErrors @remoting
+    foreach ($r in $run.Results) { Write-Result -Result $r -Target $r.ComputerName }
+    foreach ($e in @($run.Errors | Sort-Object -Property ComputerName, Message -Unique)) {
+        Write-Error -Message "Remoting error: $($e.Message)" -TargetObject $e.ComputerName -Category ConnectionError -ErrorAction $callerErrorAction
     }
-
-    if ($remote.Count -gt 0) {
-        Write-Verbose -Message "Reading the certificate stores on $($remote -join ', ') through PowerShell remoting."
-        # Run as a job and read each server's errors from its child job. Errors are not left in the error stream,
-        # so a caller's -ErrorVariable gets one error per server that failed, not two.
-        $icm = @{
-            ComputerName  = $remote
-            ScriptBlock   = $Worker
-            ArgumentList  = @(, $options)
-            ThrottleLimit = $ThrottleLimit
-            AsJob         = $true
-        }
-        if ($Credential) { $icm.Credential = $Credential }
-        if ($UseSSL) { $icm.UseSSL = $true }
-        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-        $job = Invoke-Command @icm
-        try {
-            $null = Wait-Job -Job $job
-            foreach ($child in @($job.ChildJobs)) {
-                $target = [string]$child.Location
-                $results = @(Receive-Job -Job $child -Keep -ErrorAction Ignore)
-                foreach ($r in $results) { Write-Result -Result $r -Target $target }
-                $problems = @(@($child.Error) | ForEach-Object { $_.Exception.Message })
-                if ($child.State -eq 'Failed' -and $child.JobStateInfo.Reason) { $problems += $child.JobStateInfo.Reason.Message }
-                foreach ($m in @($problems | Select-Object -Unique)) {
-                    Write-Error -Message "Remoting error: $m" -TargetObject $target -Category ConnectionError -ErrorAction $callerErrorAction
-                }
-                if ($results.Count -eq 0 -and $problems.Count -eq 0) {
-                    Write-Error -Message "$target did not answer." -TargetObject $target -Category ConnectionError -ErrorAction $callerErrorAction
-                }
-            }
-        }
-        finally { Remove-Job -Job $job -Force }
+    $failed = @($run.Errors | ForEach-Object { $_.ComputerName })
+    foreach ($m in @($run.Missing | Where-Object { $failed -notcontains $_ })) {
+        Write-Error -Message "$m did not answer." -TargetObject $m -Category ConnectionError -ErrorAction $callerErrorAction
     }
 }

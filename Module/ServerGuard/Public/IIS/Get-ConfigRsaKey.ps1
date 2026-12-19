@@ -90,10 +90,7 @@ process {
 
 end {
     if (-not $accepted) { return }
-    $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    if (@($computers | Where-Object { $localNames -notcontains $_ }).Count -lt $computers.Count -or $computers.Count -eq 0) {
-        if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Run this from Windows PowerShell 5.1 (powershell.exe) to read this server. The RSA protected configuration provider does not work in PowerShell 7.' }
-    }
+    Assert-DesktopEdition -ComputerName $computers.ToArray() -Message 'Run this from Windows PowerShell 5.1 (powershell.exe) to read this server. The RSA protected configuration provider does not work in PowerShell 7.'
     $run = Invoke-RemoteWorker -ComputerName $computers.ToArray() -Worker $Worker -Options @{ Mode = 'Discover'; ProvidersOnly = $true } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
     foreach ($m in $run.Missing) { Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
     foreach ($r in $run.Results) {

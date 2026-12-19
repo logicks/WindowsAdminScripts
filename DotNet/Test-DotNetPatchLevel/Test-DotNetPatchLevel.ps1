@@ -103,14 +103,29 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host $disclaimer -ForegroundColor Yellow
-    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host "Script execution cancelled." -ForegroundColor Red
+        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
     return $true
+}
+
+function Read-JsonSource {
+    # Reads JSON from a URL or a file path, such as the .NET release index or a saved copy of it.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Source
+    )
+    if ($Source -match '^https?://') {
+        if ($PSVersionTable.PSVersion.Major -lt 6) {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        }
+        return Invoke-RestMethod -Uri $Source -UseBasicParsing
+    }
+    return (Get-Content -LiteralPath $Source -Raw | ConvertFrom-Json)
 }
 
 function Register-OutputFormat {
@@ -121,7 +136,8 @@ function Register-OutputFormat {
         [Parameter(Mandatory = $true)]
         [string[]]$TypeName
     )
-    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    # GetValue returns $null when the variable is missing, without adding an error to the caller's -ErrorVariable.
+    $formats = $ExecutionContext.SessionState.PSVariable.GetValue('OutputFormats')
     foreach ($t in $TypeName) {
         if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
         if (-not $formats -or -not $formats.Contains($t)) { continue }
@@ -131,7 +147,7 @@ function Register-OutputFormat {
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
-        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
         Update-FormatData -PrependPath $file
@@ -182,16 +198,6 @@ $OutputFormats = @{
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
     Register-OutputFormat -TypeName 'ServerGuard.DotNetPatchLevel'
-
-    function Read-JsonSource([string]$Source) {
-        if ($Source -match '^https?://') {
-            if ($PSVersionTable.PSVersion.Major -lt 6) {
-                [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            }
-            return Invoke-RestMethod -Uri $Source -UseBasicParsing
-        }
-        return (Get-Content -LiteralPath $Source -Raw | ConvertFrom-Json)
-    }
 
     # Compares two .NET versions such as 8.0.10 and 9.0.0-rc.1.24431.7. Returns -1, 0 or 1.
     function Compare-DotNetVersion([string]$Left, [string]$Right) {

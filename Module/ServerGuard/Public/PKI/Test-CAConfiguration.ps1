@@ -127,12 +127,9 @@ begin {
         $warnings = New-Object -TypeName 'System.Collections.Generic.List[string]'
         $out = [pscustomobject]@{ Server = $env:COMPUTERNAME; Rows = @(); Warnings = @(); Error = '' }
 
-        function Get-RegValue([string]$Key, [string]$Name) {
-            if (-not (Test-Path -LiteralPath $Key)) { return $null }
-            $v = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
-            if ($v -and $v.PSObject.Properties[$Name]) { return $v.$Name }
-            return $null
-        }
+        #@include registry
+
+        #@include x509
 
         # Reads the effective "Audit Certification Services" setting: 0 none, 1 success, 2 failure, 3 both.
         # auditpol /backup writes a numeric value that doesn't depend on the Windows display language.
@@ -200,7 +197,7 @@ begin {
 
         # Reads the CA certificate that is in use now (the last entry in CACertHash).
         function Get-CACertificateInfo([string]$CAKey) {
-            $hashes = @(Get-RegValue -Key $CAKey -Name 'CACertHash')
+            $hashes = @(Get-RegValue -Path $CAKey -Name 'CACertHash')
             if ($hashes.Count -eq 0 -or -not $hashes[-1]) { return $null }
             $thumb = ($hashes[-1] -replace '[^0-9A-Fa-f]', '').ToUpperInvariant()
             $cert = $null
@@ -209,20 +206,9 @@ begin {
                 if (Test-Path -LiteralPath $p) { $cert = Get-Item -LiteralPath $p; break }
             }
             if (-not $cert) { return [pscustomobject]@{ Thumbprint = $thumb; Found = $false } }
-            $keyAlg = 'Other'
-            $keySize = 0
-            switch ($cert.PublicKey.Oid.Value) {
-                '1.2.840.113549.1.1.1' {
-                    $keyAlg = 'RSA'
-                    $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
-                    if ($rsa) { $keySize = $rsa.KeySize }
-                }
-                '1.2.840.10045.2.1' {
-                    $keyAlg = 'ECC'
-                    $ec = [Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($cert)
-                    if ($ec) { $keySize = $ec.KeySize }
-                }
-            }
+            $key = Get-PublicKeyInfo -Cert $cert
+            $keyAlg = switch ($key.Algorithm) { 'RSA' { 'RSA' } 'ECDSA' { 'ECC' } default { 'Other' } }
+            $keySize = $key.Size
             return [pscustomobject]@{
                 Found              = $true
                 Thumbprint         = $cert.Thumbprint
@@ -237,25 +223,25 @@ begin {
 
         function Get-CAData([string]$Name, [string]$Root, [bool]$IsActive, $AuditPolicy, [object[]]$WebApps, [string]$ServiceStatus) {
             $key = "$Root\$Name"
-            $policyName = Get-RegValue -Key "$key\PolicyModules" -Name 'Active'
+            $policyName = Get-RegValue -Path "$key\PolicyModules" -Name 'Active'
             if (-not $policyName) { $policyName = 'CertificateAuthority_MicrosoftDefault.Policy' }
             $policyKey = "$key\PolicyModules\$policyName"
             return [pscustomobject]@{
                 Name                 = $Name
                 Active               = $IsActive
                 ServiceStatus        = $ServiceStatus
-                CAType               = Get-RegValue -Key $key -Name 'CAType'
-                CNGHashAlgorithm     = Get-RegValue -Key "$key\CSP" -Name 'CNGHashAlgorithm'
-                HashAlgorithm        = Get-RegValue -Key "$key\CSP" -Name 'HashAlgorithm'
-                Provider             = Get-RegValue -Key "$key\CSP" -Name 'Provider'
+                CAType               = Get-RegValue -Path $key -Name 'CAType'
+                CNGHashAlgorithm     = Get-RegValue -Path "$key\CSP" -Name 'CNGHashAlgorithm'
+                HashAlgorithm        = Get-RegValue -Path "$key\CSP" -Name 'HashAlgorithm'
+                Provider             = Get-RegValue -Path "$key\CSP" -Name 'Provider'
                 PolicyModule         = $policyName
-                EditFlags            = Get-RegValue -Key $policyKey -Name 'EditFlags'
-                DisableExtensionList = @(Get-RegValue -Key $policyKey -Name 'DisableExtensionList' | Where-Object { $_ })
-                InterfaceFlags       = Get-RegValue -Key $key -Name 'InterfaceFlags'
-                AuditFilter          = Get-RegValue -Key $key -Name 'AuditFilter'
-                RoleSeparation       = Get-RegValue -Key $key -Name 'RoleSeparationEnabled'
-                ValidityPeriod       = Get-RegValue -Key $key -Name 'ValidityPeriod'
-                ValidityPeriodUnits  = Get-RegValue -Key $key -Name 'ValidityPeriodUnits'
+                EditFlags            = Get-RegValue -Path $policyKey -Name 'EditFlags'
+                DisableExtensionList = @(Get-RegValue -Path $policyKey -Name 'DisableExtensionList' | Where-Object { $_ })
+                InterfaceFlags       = Get-RegValue -Path $key -Name 'InterfaceFlags'
+                AuditFilter          = Get-RegValue -Path $key -Name 'AuditFilter'
+                RoleSeparation       = Get-RegValue -Path $key -Name 'RoleSeparationEnabled'
+                ValidityPeriod       = Get-RegValue -Path $key -Name 'ValidityPeriod'
+                ValidityPeriodUnits  = Get-RegValue -Path $key -Name 'ValidityPeriodUnits'
                 AuditPolicy          = $AuditPolicy
                 Certificate          = Get-CACertificateInfo -CAKey $key
                 WebApps              = $WebApps
@@ -396,7 +382,7 @@ begin {
 
             $root = 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration'
             if (-not (Test-Path -LiteralPath $root)) { throw 'Active Directory Certificate Services is not installed on this server.' }
-            $active = Get-RegValue -Key $root -Name 'Active'
+            $active = Get-RegValue -Path $root -Name 'Active'
             $names = @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
             if ($names.Count -eq 0) { throw 'No CA is configured on this server.' }
 
@@ -444,34 +430,16 @@ end {
         foreach ($f in $found) { $targets.Add($f) }
     }
 
-    $results = @()
-    $missing = @()
-    if ($targets.Count -eq 0) {
-        Write-Verbose -Message "Checking $env:COMPUTERNAME (local)"
-        $results = @(& $Worker -Options @{})
-    }
-    else {
-        Write-Verbose -Message "Checking $($targets -join ', ')"
-        $icm = @{
-            ComputerName  = $targets.ToArray()
-            ScriptBlock   = $Worker
-            ArgumentList  = @(, @{})
-            ErrorAction   = 'SilentlyContinue'
-            ErrorVariable = 'icmErrors'
-        }
-        if ($Credential) { $icm.Credential = $Credential }
-        if ($UseSSL) { $icm.UseSSL = $true }
-        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-        $icmErrors = @()
-        $results = @(Invoke-Command @icm)
-        foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-        $answered = @($results | ForEach-Object { $_.PSComputerName })
-        $missing = @($targets | Where-Object { $answered -notcontains $_ })
-    }
+    $checking = if ($targets.Count -gt 0) { $targets -join ', ' } else { "$env:COMPUTERNAME (local)" }
+    Write-Verbose -Message "Checking $checking"
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
+    $run = Invoke-RemoteWorker -Worker $Worker -Options @{} -ComputerName $targets.ToArray() @remoting
+    $results = $run.Results
+    $missing = $run.Missing
 
     $all = New-Object -TypeName 'System.Collections.Generic.List[object]'
     foreach ($r in $results) {
-        $server = if ($r.PSObject.Properties['PSComputerName'] -and $r.PSComputerName) { $r.PSComputerName } else { $r.Server }
+        $server = $r.ComputerName
         if ($r.Error) { Write-Warning -Message "$($server): $($r.Error)" }
         foreach ($w in $r.Warnings) { Write-Warning -Message "$($server): $w" }
         foreach ($x in $r.Rows) {
@@ -491,7 +459,7 @@ end {
     }
     foreach ($m in $missing) { Write-Warning -Message "$m did not answer." }
 
-    $failedServers = @($missing) + @($results | Where-Object { $_.Error } | ForEach-Object { if ($_.PSObject.Properties['PSComputerName'] -and $_.PSComputerName) { $_.PSComputerName } else { $_.Server } })
+    $failedServers = @($missing) + @($results | Where-Object { $_.Error } | ForEach-Object { $_.ComputerName })
     if ($failedServers.Count -gt 0) { throw "The check did not finish on: $($failedServers -join ', ')." }
     if ($FailOnSeverity) {
         $bad = @($all | Where-Object { $severityRank[$_.Severity] -ge $severityRank[$FailOnSeverity] })

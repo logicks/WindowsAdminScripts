@@ -199,10 +199,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host $disclaimer -ForegroundColor Yellow
-    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host "Script execution cancelled." -ForegroundColor Red
+        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -758,49 +758,49 @@ function Write-LdapAuditReport {
         }
         else { 'all ports' }
 
-        Write-Host ''
-        Write-Host $hr -ForegroundColor DarkCyan
-        Write-Host ('  LDAP Communications Audit  {0}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm')) -ForegroundColor Cyan
-        Write-Host $hr -ForegroundColor DarkCyan
-        Write-Host ('  Log Source    : {0}' -f $AuditResult.EventLogPath)
-        Write-Host ('  Filter Mode   : {0}' -f $AuditResult.SubnetFilterMode)
-        Write-Host ('  Ports Scoped  : {0}' -f $portsLabel)
-        Write-Host ('  Events Parsed : {0:N0}' -f $AuditResult.EventsProcessed)
+        Write-Host -Object ''
+        Write-Host -Object $hr -ForegroundColor DarkCyan
+        Write-Host -Object ('  LDAP Communications Audit  {0}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm')) -ForegroundColor Cyan
+        Write-Host -Object $hr -ForegroundColor DarkCyan
+        Write-Host -Object ('  Log Source    : {0}' -f $AuditResult.EventLogPath)
+        Write-Host -Object ('  Filter Mode   : {0}' -f $AuditResult.SubnetFilterMode)
+        Write-Host -Object ('  Ports Scoped  : {0}' -f $portsLabel)
+        Write-Host -Object ('  Events Parsed : {0:N0}' -f $AuditResult.EventsProcessed)
 
         # Client IPs section
-        Write-Host ''
-        Write-Host $hr -ForegroundColor DarkCyan
-        Write-Host ('  Client IPs on port {0}  [{1} unique addresses]' -f $portsLabel, $AuditResult.ClientIPCount) -ForegroundColor Yellow
-        Write-Host $hr -ForegroundColor DarkCyan
+        Write-Host -Object ''
+        Write-Host -Object $hr -ForegroundColor DarkCyan
+        Write-Host -Object ('  Client IPs on port {0}  [{1} unique addresses]' -f $portsLabel, $AuditResult.ClientIPCount) -ForegroundColor Yellow
+        Write-Host -Object $hr -ForegroundColor DarkCyan
 
         if ($AuditResult.ClientIPCount -gt 0) {
-            $AuditResult.ClientIPs | ForEach-Object { Write-Host ('    {0}' -f $_) }
+            $AuditResult.ClientIPs | ForEach-Object { Write-Host -Object ('    {0}' -f $_) }
         }
         else {
-            Write-Host '    (no client IPs matched the filter criteria)' -ForegroundColor DarkGray
+            Write-Host -Object '    (no client IPs matched the filter criteria)' -ForegroundColor DarkGray
         }
 
         # DC status section
-        Write-Host ''
-        Write-Host $hr -ForegroundColor DarkCyan
+        Write-Host -Object ''
+        Write-Host -Object $hr -ForegroundColor DarkCyan
         $dcStatusColor = if ($AuditResult.InactiveDcCount -gt 0) { 'Red' } else { 'Green' }
-        Write-Host (
+        Write-Host -Object (
             '  DCs with NO observed LDAPS/{0} traffic  [{1} of {2} monitored DCs]' -f
             $portsLabel, $AuditResult.InactiveDcCount, $AuditResult.TotalDcCount
         ) -ForegroundColor $dcStatusColor
-        Write-Host $hr -ForegroundColor DarkCyan
+        Write-Host -Object $hr -ForegroundColor DarkCyan
 
         if ($AuditResult.InactiveDcCount -gt 0) {
             $AuditResult.InactiveDcs | ForEach-Object {
-                Write-Host ('    {0}' -f $_) -ForegroundColor Red
+                Write-Host -Object ('    {0}' -f $_) -ForegroundColor Red
             }
         }
         else {
-            Write-Host '    All monitored DCs observed handling secure LDAP traffic.' -ForegroundColor Green
+            Write-Host -Object '    All monitored DCs observed handling secure LDAP traffic.' -ForegroundColor Green
         }
 
-        Write-Host $hr -ForegroundColor DarkCyan
-        Write-Host ''
+        Write-Host -Object $hr -ForegroundColor DarkCyan
+        Write-Host -Object ''
     }
 }
 

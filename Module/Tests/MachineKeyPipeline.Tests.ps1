@@ -141,7 +141,11 @@ Describe 'Rotate-MachineKey' {
     It 'writes a CSV audit log' {
         $folder = Join-Path -Path $TestDrive -ChildPath 'rotation'
         $null = Rotate-MachineKey -ComputerName WEB01 -LogFolder $folder -Confirm:$false -AcceptDisclaimer 6>$null
-        @(Get-ChildItem -Path $folder -Filter 'MachineKeyRotation-*.csv').Count | Should -Be 1
+        $logs = @(Get-ChildItem -Path $folder -Filter 'MachineKeyRotation-*.csv')
+        $logs.Count | Should -Be 1
+        $log = @(Import-Csv -LiteralPath $logs[0].FullName)
+        @($log | Where-Object { $_.Action -eq 'Rotated' }).Count | Should -Be 2
+        $log[0].PSObject.Properties.Name | Should -Be @('ComputerName', 'Server', 'File', 'Location', 'KeyType', 'Encrypted', 'Action', 'KeyId', 'Run')
     }
 
     It 'refuses elements from other servers with -KeyFile' {

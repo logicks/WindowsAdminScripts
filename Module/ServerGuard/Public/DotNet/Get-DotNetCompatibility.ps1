@@ -317,7 +317,7 @@ function Export-Results {
             Export-Clixml -InputObject @($Data) -LiteralPath $OutputPath
         }
     }
-    Write-Host "Report saved to: $OutputPath"
+    Write-Host -Object "Report saved to: $OutputPath"
 }
 
 #endregion
@@ -334,7 +334,7 @@ function Get-DotNetProcesses {
     if ($RuntimeType -eq 'Framework') {
         $framework = Get-InstalledFrameworkVersion
         if ($framework) {
-            Write-Host "Installed .NET Framework: $($framework.Display) (Release $($framework.Release))"
+            Write-Host -Object "Installed .NET Framework: $($framework.Display) (Release $($framework.Release))"
         }
         else {
             Write-Warning -Message "Could not read the .NET Framework 4.x Release value from the registry."
@@ -653,9 +653,9 @@ if ($PSCmdlet.ParameterSetName -eq 'ProcessScan') {
     $flagged = @($attention | Where-Object { $_.Status -eq 'RequiresUpdate' }).Count
     $unknown = $attention.Count - $flagged
 
-    Write-Host ""
-    Write-Host "$flagged of $($results.Count) .NET $RuntimeType processes need .NET $TargetVersion or later"
-    if ($unknown -gt 0) { Write-Host "$unknown process(es) with an unknown version" }
+    Write-Host -Object ""
+    Write-Host -Object "$flagged of $($results.Count) .NET $RuntimeType processes need .NET $TargetVersion or later"
+    if ($unknown -gt 0) { Write-Host -Object "$unknown process(es) with an unknown version" }
 
     if ($attention.Count -gt 0) {
         $attention |
@@ -670,9 +670,9 @@ else {
     $flagged = @($attention | Where-Object { $_.Status -eq 'RequiresUpdate' }).Count
     $unknown = $attention.Count - $flagged
 
-    Write-Host ""
-    Write-Host "$flagged of $($results.Count) applications need .NET $TargetVersion or later"
-    if ($unknown -gt 0) { Write-Host "$unknown application(s) could not be checked" }
+    Write-Host -Object ""
+    Write-Host -Object "$flagged of $($results.Count) applications need .NET $TargetVersion or later"
+    if ($unknown -gt 0) { Write-Host -Object "$unknown application(s) could not be checked" }
 
     if ($attention.Count -gt 0) {
         $attention |

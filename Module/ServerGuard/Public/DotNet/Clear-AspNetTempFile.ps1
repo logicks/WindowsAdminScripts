@@ -88,6 +88,7 @@ begin {
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
     Register-OutputFormat -TypeName 'ServerGuard.AspNetTempFolder'
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
@@ -162,16 +163,6 @@ begin {
     }
     #endregion
 
-    function Invoke-Target([string[]]$Names, [hashtable]$Options) {
-        if ($Names) {
-            $p = @{ ComputerName = $Names; ScriptBlock = $Worker; ArgumentList = @($Options); ErrorAction = 'Continue' }
-            if ($Credential) { $p.Credential = $Credential }
-            if ($UseSSL) { $p.UseSSL = $true }
-            if ($ConfigurationName) { $p.ConfigurationName = $ConfigurationName }
-            Invoke-Command @p | Select-Object -Property * -ExcludeProperty PSComputerName, RunspaceId, PSShowComputerName
-        }
-        else { & $Worker $Options }
-    }
 }
 
 process {
@@ -189,7 +180,7 @@ end {
     $servers = if ($names.Count -gt 0) { $names } else { @('') }
     foreach ($name in $servers) {
         $one = if ($name) { @($name) } else { @() }
-        $list = @(Invoke-Target -Names $one -Options ($base + @{ Mode = 'List' }) | Add-OutputType -TypeName 'ServerGuard.AspNetTempFolder')
+        $list = @(Invoke-RemoteWorker -Worker $Worker -ComputerName $one -Stream @remoting -Options ($base + @{ Mode = 'List' }) | Add-OutputType -TypeName 'ServerGuard.AspNetTempFolder')
         if ($list.Count -eq 0) { continue }
         $label = if ($name) { $name } else { $list[0].ComputerName }
         $todo = @($list | Where-Object { $_.OldFiles -gt 0 })
@@ -205,7 +196,7 @@ end {
             foreach ($r in $list) { $r.Status = if ($WhatIfPreference) { 'WhatIf' } else { 'Skipped' }; $r }
             continue
         }
-        foreach ($r in @(Invoke-Target -Names $one -Options ($base + @{ Mode = 'Delete'; Only = @($todo | ForEach-Object { $_.Folder }) }) | Add-OutputType -TypeName 'ServerGuard.AspNetTempFolder')) {
+        foreach ($r in @(Invoke-RemoteWorker -Worker $Worker -ComputerName $one -Stream @remoting -Options ($base + @{ Mode = 'Delete'; Only = @($todo | ForEach-Object { $_.Folder }) }) | Add-OutputType -TypeName 'ServerGuard.AspNetTempFolder')) {
             $r.Status = if ($r.Failed -gt 0) { 'Partial' } else { 'Cleaned' }
             $rows.Add($r)
             $r
@@ -213,9 +204,8 @@ end {
         foreach ($r in $list) { if ($r.OldFiles -eq 0) { $r.Status = 'NothingToDelete'; $r } }
     }
     if ($rows.Count -gt 0) {
-        if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force | Out-Null }
-        $logFile = Join-Path -Path $LogFolder -ChildPath ("AspNetTempFiles-{0}.csv" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
-        $rows | Select-Object -Property ComputerName, Folder, Files, SizeMB, OldFiles, OldSizeMB, Deleted, Failed, FreedMB, Status | Export-Csv -LiteralPath $logFile -NoTypeInformation
+        $logFile = Write-ResultLog -Path $LogFolder -BaseName 'AspNetTempFiles' -Stamp (Get-Date -Format 'yyyyMMdd-HHmmss') -Rows $rows.ToArray() `
+            -Property 'ComputerName', 'Folder', 'Files', 'SizeMB', 'OldFiles', 'OldSizeMB', 'Deleted', 'Failed', 'FreedMB', 'Status'
         Write-Verbose -Message "Log written to $logFile"
         if (@($rows | Where-Object { $_.Failed -gt 0 }).Count -gt 0) { Write-Warning -Message 'Some files were in use and were not deleted. Recycle the app pools and run the script again to remove them.' }
     }

@@ -227,18 +227,6 @@ begin {
         '^S-1-5-21-\d+-\d+-\d+-(513|514|515)$'  # Domain Users, Domain Guests, Domain Computers
     )
 
-    # Names for well-known SIDs, used when a SID can't be translated
-    $script:WellKnownSidNames = @{
-        'S-1-1-0'      = 'Everyone'
-        'S-1-3-0'      = 'CREATOR OWNER'
-        'S-1-5-7'      = 'NT AUTHORITY\ANONYMOUS LOGON'
-        'S-1-5-9'      = 'NT AUTHORITY\ENTERPRISE DOMAIN CONTROLLERS'
-        'S-1-5-10'     = 'NT AUTHORITY\SELF'
-        'S-1-5-11'     = 'NT AUTHORITY\Authenticated Users'
-        'S-1-5-18'     = 'NT AUTHORITY\SYSTEM'
-        'S-1-5-32-544' = 'BUILTIN\Administrators'
-        'S-1-5-32-545' = 'BUILTIN\Users'
-    }
 
     $script:SidNameCache  = @{}
     $script:GuidNameCache = @{}
@@ -505,21 +493,6 @@ begin {
 
     #region --- Lookups and data access ---
 
-    function Resolve-SidName {
-        param([string]$Sid)
-        if (-not $script:SidNameCache.ContainsKey($Sid)) {
-            $name = $null
-            try {
-                $name = ([System.Security.Principal.SecurityIdentifier]$Sid).Translate([System.Security.Principal.NTAccount]).Value
-            }
-            catch {
-                if ($script:WellKnownSidNames.ContainsKey($Sid)) { $name = $script:WellKnownSidNames[$Sid] } else { $name = $Sid }
-            }
-            $script:SidNameCache[$Sid] = $name
-        }
-        return $script:SidNameCache[$Sid]
-    }
-
     function Get-LdapPath {
         param([string]$DistinguishedName)
         if ($Server) { return "LDAP://$Server/$DistinguishedName" }
@@ -614,15 +587,6 @@ begin {
         param([int]$Constant)
         $certConfig = New-Object -ComObject CertificateAuthority.Config
         try { return [string]$certConfig.GetConfig($Constant) }
-        finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
-    }
-
-    function Get-EnterpriseCAConfigStrings {
-        $certConfig = New-Object -ComObject CertificateAuthority.Config
-        try {
-            $null = $certConfig.Reset(0)
-            while ($certConfig.Next() -ne -1) { [string]$certConfig.GetField('Config') }
-        }
         finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
     }
 
@@ -725,7 +689,7 @@ begin {
                 if ($req.Kind -eq 'Config') {
                     $value = $req.Value
                     if ($value -eq 'All') {
-                        if ($null -eq $enterprise) { $enterprise = @(Get-EnterpriseCAConfigStrings) }
+                        if ($null -eq $enterprise) { $enterprise = Get-EnterpriseCAConfigStrings }
                         $configs = $enterprise
                         if ($configs.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
                     }
@@ -745,7 +709,7 @@ begin {
                         $configs = @("$($req.ComputerName)\$($req.CAName)")
                     }
                     else {
-                        if ($null -eq $enterprise) { $enterprise = @(Get-EnterpriseCAConfigStrings) }
+                        if ($null -eq $enterprise) { $enterprise = Get-EnterpriseCAConfigStrings }
                         $short = $req.ComputerName.Split('.')[0]
                         $configs = @($enterprise | Where-Object {
                             $h = $_.Split('\')[0]

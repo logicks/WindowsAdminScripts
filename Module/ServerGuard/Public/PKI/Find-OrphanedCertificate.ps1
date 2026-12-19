@@ -123,13 +123,13 @@ begin {
         $OID_KdcAuth = '1.3.6.1.5.2.3.5'
 
         # ---- Small wrappers, so each source can be read on its own ----
-        function Get-RegValue([string]$Path, [string]$Name) {
-            try {
-                $item = Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop
-                return $item.$Name
-            }
-            catch { return $null }
-        }
+        #@include registry
+
+        #@include iisconfig
+
+        #@include httpsys
+
+        #@include x509
 
         function Get-RegSubKeyName([string]$Path) {
             if (-not (Test-Path -LiteralPath $Path)) { return @() }
@@ -182,38 +182,6 @@ begin {
             finally { $s.Close() }
         }
 
-        function Get-IisConfig {
-            $config = $null
-            foreach ($dir in @('System32', 'Sysnative')) {
-                $candidate = Join-Path -Path $env:windir -ChildPath "$dir\inetsrv\config\applicationHost.config"
-                if (Test-Path -LiteralPath $candidate -PathType Leaf) { $config = $candidate; break }
-            }
-            if (-not $config) { return $null }
-            $redirection = Join-Path -Path (Split-Path -Path $config -Parent) -ChildPath 'redirection.config'
-            if (Test-Path -LiteralPath $redirection -PathType Leaf) {
-                try {
-                    $r = New-Object -TypeName System.Xml.XmlDocument
-                    $r.Load($redirection)
-                    $node = $r.SelectSingleNode('/configuration/configurationRedirection')
-                    if ($node -and $node.GetAttribute('enabled') -eq 'true') {
-                        $shared = Join-Path -Path ([Environment]::ExpandEnvironmentVariables($node.GetAttribute('path'))) -ChildPath 'applicationHost.config'
-                        if (Test-Path -LiteralPath $shared -PathType Leaf) { $config = $shared }
-                        else { $warnings.Add("IIS shared configuration is turned on, but $shared can't be read from this session. IIS bindings came from the local applicationHost.config.") }
-                    }
-                }
-                catch { $warnings.Add("redirection.config could not be read ($($_.Exception.GetBaseException().Message)).") }
-            }
-            try {
-                $doc = New-Object -TypeName System.Xml.XmlDocument
-                $doc.Load($config)
-                return $doc
-            }
-            catch {
-                $warnings.Add("$config could not be read ($($_.Exception.GetBaseException().Message)).")
-                return $null
-            }
-        }
-
         # ---- Parsing ----
         function ConvertTo-Thumbprint([object]$Value) {
             if ($null -eq $Value) { return '' }
@@ -223,82 +191,12 @@ begin {
             return $hex.ToUpperInvariant()
         }
 
-        function ConvertFrom-NetshSslCert([string[]]$Lines) {
-            # The labels in netsh output are translated, so values are read by position and pattern: the
-            # binding (IP and port, host name and port, or CCS port), the certificate hash, the application ID,
-            # then the certificate store name. Entries are separated by blank lines.
-            $blocks = New-Object -TypeName 'System.Collections.Generic.List[object]'
-            $current = New-Object -TypeName 'System.Collections.Generic.List[string]'
-            foreach ($line in @($Lines) + @('')) {
-                if ([string]::IsNullOrWhiteSpace($line)) {
-                    if ($current.Count -gt 0) { $blocks.Add($current.ToArray()); $current.Clear() }
-                    continue
-                }
-                if ($line -match '^\s{2,}\S.*?:\s') { $current.Add(($line -split ':\s', 2)[1].Trim()) }
-            }
-            foreach ($values in $blocks) {
-                $hashIndex = -1
-                for ($k = 0; $k -lt $values.Count; $k++) { if ($values[$k] -match '^[0-9A-Fa-f]{40,}$') { $hashIndex = $k; break } }
-                if ($hashIndex -lt 1) { continue }
-                $appId = if ($values.Count -gt $hashIndex + 1 -and $values[$hashIndex + 1] -match '^\{[0-9A-Fa-f-]{36}\}$') { $values[$hashIndex + 1].ToLowerInvariant() } else { '' }
-                $store = if ($values.Count -gt $hashIndex + 2 -and $values[$hashIndex + 2] -match '^[A-Za-z]+$') { $values[$hashIndex + 2] } else { '' }
-                [pscustomobject]@{ Binding = $values[0]; Hash = $values[$hashIndex].ToUpperInvariant(); AppId = $appId; Store = $store }
-            }
-        }
-
-        function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
-            # Reads the DNS names from the Subject Alternative Name extension (DER: SEQUENCE of GeneralName, dNSName is [2]).
-            $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
-            if ($ext) {
-                $d = $ext.RawData
-                function Read-Length([byte[]]$Data, [ref]$Pos) {
-                    $l = [int]$Data[$Pos.Value]; $Pos.Value++
-                    if ($l -band 0x80) { $n = $l -band 0x7F; $l = 0; for ($k = 0; $k -lt $n; $k++) { $l = ($l -shl 8) -bor $Data[$Pos.Value]; $Pos.Value++ } }
-                    return $l
-                }
-                $pos = 1
-                $end = (Read-Length -Data $d -Pos ([ref]$pos)) + $pos
-                while ($pos -lt $end -and $pos -lt $d.Length) {
-                    $tag = $d[$pos]; $pos++
-                    $len = Read-Length -Data $d -Pos ([ref]$pos)
-                    if ($tag -eq 0x82) { $names.Add([Text.Encoding]::ASCII.GetString($d, $pos, $len)) }
-                    $pos += $len
-                }
-            }
-            if ($names.Count -eq 0) { $cn = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::DnsName, $false); if ($cn) { $names.Add($cn) } }
-            return , $names.ToArray()
-        }
-
         function Get-Eku([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
             # Returns the EKU OIDs, or $null when the certificate has no EKU extension (any purpose).
             $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
             if (-not $ext) { return $null }
             $eku = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension -ArgumentList @($ext, $ext.Critical)
             return , @($eku.EnhancedKeyUsages | ForEach-Object { [pscustomobject]@{ Oid = $_.Value; Name = if ($_.FriendlyName) { $_.FriendlyName } else { $_.Value } } })
-        }
-
-        function Get-TemplateName([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
-            foreach ($oid in @('1.3.6.1.4.1.311.21.7', '1.3.6.1.4.1.311.20.2')) {
-                $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq $oid } | Select-Object -First 1
-                if (-not $ext) { continue }
-                $text = $ext.Format($false)
-                if ($text -match 'Template=([^(,\r\n]+)') { return $Matches[1].Trim() }
-                if ($oid -eq '1.3.6.1.4.1.311.20.2' -and $text -notmatch '^[0-9a-fA-F ]+$') { return $text.Trim() }
-                return ''
-            }
-            return ''
-        }
-
-        function Test-DnsNameMatch([string]$HostName, [string[]]$Names) {
-            foreach ($n in $Names) {
-                if ($n -ieq $HostName) { return $true }
-                if ($n -like '`*.*') {
-                    $suffix = $n.Substring(1)
-                    if ($HostName.Length -gt $suffix.Length -and $HostName.EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) -and $HostName.Substring(0, $HostName.Length - $suffix.Length) -notmatch '\.') { return $true }
-                }
-            }
-            return $false
         }
 
         # ---- What uses which certificate ----
@@ -327,42 +225,42 @@ begin {
                 foreach ($site in @($iis.SelectNodes('/configuration/system.applicationHost/sites/site'))) {
                     $siteName = $site.GetAttribute('name')
                     foreach ($b in @($site.SelectNodes("bindings/binding[@protocol='https']"))) {
-                        Add-Use -Thumbprint (ConvertTo-Thumbprint $b.GetAttribute('certificateHash')) -UsedBy "IIS site '$siteName' HTTPS binding $($b.GetAttribute('bindingInformation'))"
+                        Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $b.GetAttribute('certificateHash')) -UsedBy "IIS site '$siteName' HTTPS binding $($b.GetAttribute('bindingInformation'))"
                     }
                     $ssl = $site.SelectSingleNode('ftpServer/security/ssl')
-                    if ($ssl) { Add-Use -Thumbprint (ConvertTo-Thumbprint $ssl.GetAttribute('serverCertHash')) -UsedBy "IIS FTP site '$siteName'" }
+                    if ($ssl) { Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $ssl.GetAttribute('serverCertHash')) -UsedBy "IIS FTP site '$siteName'" }
                 }
                 $ssl = $iis.SelectSingleNode('/configuration/system.applicationHost/sites/siteDefaults/ftpServer/security/ssl')
-                if ($ssl) { Add-Use -Thumbprint (ConvertTo-Thumbprint $ssl.GetAttribute('serverCertHash')) -UsedBy 'IIS FTP site defaults' }
+                if ($ssl) { Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $ssl.GetAttribute('serverCertHash')) -UsedBy 'IIS FTP site defaults' }
             }
 
             # RDP listeners
-            foreach ($r in @(Get-RdpListenerHash)) { Add-Use -Thumbprint (ConvertTo-Thumbprint $r.Hash) -UsedBy "RDP listener $($r.Listener)" }
+            foreach ($r in @(Get-RdpListenerHash)) { Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $r.Hash) -UsedBy "RDP listener $($r.Listener)" }
 
             # SQL Server instances
             $sqlRoot = 'HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server'
             $instances = Get-RegValueTable -Path "$sqlRoot\Instance Names\SQL"
             foreach ($name in @($instances.Keys)) {
                 $cert = Get-RegValue -Path "$sqlRoot\$($instances[$name])\MSSQLServer\SuperSocketNetLib" -Name 'Certificate'
-                Add-Use -Thumbprint (ConvertTo-Thumbprint $cert) -UsedBy "SQL Server instance $name"
+                Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $cert) -UsedBy "SQL Server instance $name"
             }
 
             # WinRM HTTPS listeners
             $wsman = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Listener'
             foreach ($l in @(Get-RegSubKeyName -Path $wsman)) {
-                Add-Use -Thumbprint (ConvertTo-Thumbprint (Get-RegValue -Path "$wsman\$l" -Name 'certThumbprint')) -UsedBy "WinRM listener $l"
+                Add-Use -Thumbprint (ConvertTo-Thumbprint -Value (Get-RegValue -Path "$wsman\$l" -Name 'certThumbprint')) -UsedBy "WinRM listener $l"
             }
 
             # SSTP VPN
             $sstp = 'HKLM:\SYSTEM\CurrentControlSet\Services\SstpSvc\Parameters'
-            Add-Use -Thumbprint (ConvertTo-Thumbprint (Get-RegValue -Path $sstp -Name 'SHA1CertificateHash')) -UsedBy 'SSTP VPN'
-            Add-Use -Sha256 (ConvertTo-Thumbprint (Get-RegValue -Path $sstp -Name 'SHA256CertificateHash')) -UsedBy 'SSTP VPN'
+            Add-Use -Thumbprint (ConvertTo-Thumbprint -Value (Get-RegValue -Path $sstp -Name 'SHA1CertificateHash')) -UsedBy 'SSTP VPN'
+            Add-Use -Sha256 (ConvertTo-Thumbprint -Value (Get-RegValue -Path $sstp -Name 'SHA256CertificateHash')) -UsedBy 'SSTP VPN'
 
             # AD CS
             $certSvc = 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration'
             foreach ($ca in @(Get-RegSubKeyName -Path $certSvc)) {
                 foreach ($h in @(Get-RegValue -Path "$certSvc\$ca" -Name 'CACertHash')) {
-                    Add-Use -Thumbprint (ConvertTo-Thumbprint $h) -UsedBy "AD CS certification authority '$ca'"
+                    Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $h) -UsedBy "AD CS certification authority '$ca'"
                 }
             }
 
@@ -370,11 +268,11 @@ begin {
             $services = 'HKLM:\SOFTWARE\Microsoft\Cryptography\Services'
             foreach ($svc in @(Get-RegSubKeyName -Path $services)) {
                 $label = if ($svc -eq 'NTDS') { 'LDAPS (NTDS service store)' } elseif ($svc -like 'ADAM_*') { "AD LDS instance $($svc.Substring(5)) (service store)" } else { "$svc service certificate store" }
-                foreach ($t in @(Get-RegSubKeyName -Path "$services\$svc\SystemCertificates\My\Certificates")) { Add-Use -Thumbprint (ConvertTo-Thumbprint $t) -UsedBy $label }
+                foreach ($t in @(Get-RegSubKeyName -Path "$services\$svc\SystemCertificates\My\Certificates")) { Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $t) -UsedBy $label }
             }
 
             # AD FS
-            foreach ($a in @(Get-AdfsCertificateThumbprint)) { Add-Use -Thumbprint (ConvertTo-Thumbprint $a.Thumbprint) -UsedBy "AD FS $($a.Type)" }
+            foreach ($a in @(Get-AdfsCertificateThumbprint)) { Add-Use -Thumbprint (ConvertTo-Thumbprint -Value $a.Thumbprint) -UsedBy "AD FS $($a.Type)" }
 
             return $uses.ToArray()
         }
@@ -408,7 +306,7 @@ begin {
                 $usedBy = New-Object -TypeName 'System.Collections.Generic.List[string]'
                 if ($byThumb.ContainsKey($thumb)) { $usedBy.AddRange($byThumb[$thumb]) }
                 if ($bySha256.Count -gt 0) {
-                    $h = ConvertTo-Thumbprint $sha256.ComputeHash($cert.RawData)
+                    $h = ConvertTo-Thumbprint -Value $sha256.ComputeHash($cert.RawData)
                     if ($bySha256.ContainsKey($h)) { $usedBy.AddRange($bySha256[$h]) }
                 }
                 $eku = Get-Eku -Cert $cert
@@ -420,7 +318,7 @@ begin {
 
                 # A domain controller picks its LDAPS and KDC certificates itself, so these can't be read from a setting.
                 if ($DomainController.IsDomainController -and $entry.Store -eq 'My' -and $cert.HasPrivateKey -and $valid) {
-                    if (-not $ntdsStoreUsed -and ($ekuOids -contains $OID_ServerAuth) -and $DomainController.Fqdn -and (Test-DnsNameMatch -HostName $DomainController.Fqdn -Names $dnsNames)) {
+                    if (-not $ntdsStoreUsed -and ($ekuOids -contains $OID_ServerAuth) -and $DomainController.Fqdn -and (Test-HostNameMatch -HostName $DomainController.Fqdn -Names $dnsNames)) {
                         $usedBy.Add('LDAPS (picked automatically by the domain controller)')
                     }
                     if ($ekuOids -contains $OID_KdcAuth) { $usedBy.Add('Kerberos KDC') }
@@ -518,31 +416,10 @@ process {
 
 end {
     if ($cancelled) { return }
-    $options = @{ StoreName = [string[]]$StoreName }
-    $remote = $targets.Count -gt 0
-    $missing = @()
-    if ($remote) {
-        $icm = @{
-            ComputerName  = $targets.ToArray()
-            ScriptBlock   = $Worker
-            ArgumentList  = @(, $options)
-            ErrorAction   = 'SilentlyContinue'
-            ErrorVariable = 'icmErrors'
-        }
-        if ($Credential) { $icm.Credential = $Credential }
-        if ($UseSSL) { $icm.UseSSL = $true }
-        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-        $icmErrors = @()
-        $results = @(Invoke-Command @icm)
-        foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-        $answered = @($results | ForEach-Object { $_.PSComputerName })
-        $missing = @($targets | Where-Object { $answered -notcontains $_ })
-    }
-    else {
-        $results = @(& $Worker -Options $options)
-    }
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
+    $run = Invoke-RemoteWorker -Worker $Worker -Options @{ StoreName = [string[]]$StoreName } -ComputerName $targets.ToArray() @remoting
 
-    foreach ($r in $results) {
+    foreach ($r in $run.Results) {
         foreach ($w in @($r.Warnings)) { Write-Warning -Message "$($r.Server): $w" }
         if ($r.Error) {
             Write-Error -Message "$($r.Server): $($r.Error)" -ErrorAction $callerErrorAction
@@ -550,11 +427,9 @@ end {
         }
         foreach ($c in @($r.Certificates)) {
             if (-not $IncludeInUse -and $c.InUse) { continue }
-            $row = $c | Select-Object -Property ComputerName, Store, Thumbprint, Subject, FriendlyName, Issuer, Template, NotBefore, NotAfter, DaysLeft,
-                HasPrivateKey, EnhancedKeyUsage, DnsNames, InUse, Status, UsedBy, Notes
-            $row.PSObject.TypeNames.Insert(0, $OutputTypeName)
-            $row
+            $c | Select-Object -Property ComputerName, Store, Thumbprint, Subject, FriendlyName, Issuer, Template, NotBefore, NotAfter, DaysLeft,
+                HasPrivateKey, EnhancedKeyUsage, DnsNames, InUse, Status, UsedBy, Notes | Add-OutputType -TypeName $OutputTypeName
         }
     }
-    foreach ($m in $missing) { Write-Error -Message "$($m): the server did not answer, so it was not checked." -ErrorAction $callerErrorAction }
+    foreach ($m in $run.Missing) { Write-Error -Message "$($m): the server did not answer, so it was not checked." -ErrorAction $callerErrorAction }
 }

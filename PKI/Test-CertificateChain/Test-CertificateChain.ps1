@@ -224,14 +224,177 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host $disclaimer -ForegroundColor Yellow
-    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host "Script execution cancelled." -ForegroundColor Red
+        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
     return $true
+}
+
+function Get-RemotingParameter {
+    # The remoting parameters a command was called with, as a splat for Invoke-RemoteWorker.
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Collections.IDictionary]$BoundParameters
+    )
+    $splat = @{}
+    foreach ($name in @('Credential', 'UseSSL', 'ConfigurationName', 'HostName', 'UserName', 'KeyFilePath', 'ThrottleLimit')) {
+        if ($BoundParameters.Keys -contains $name) { $splat[$name] = $BoundParameters[$name] }
+    }
+    return $splat
+}
+
+function Invoke-Parallel {
+    # Runs a self-contained script block (such as a worker) once for each parameter set, up to ThrottleLimit at a
+    # time, and returns the output in the order of the parameter sets. The script block runs in its own runspace,
+    # so it can't call module functions or see the caller's variables. Warnings, verbose messages and errors are
+    # passed on. Works the same in Windows PowerShell 5.1 and PowerShell 7.
+    param(
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$ScriptBlock,
+
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [hashtable[]]$Parameters,
+
+        [int]$ThrottleLimit = 16
+    )
+    if ($Parameters.Count -eq 0) { return }
+    # One run gains nothing from a runspace.
+    if ($Parameters.Count -eq 1) {
+        $one = $Parameters[0]
+        return & $ScriptBlock @one
+    }
+    # The runspaces get no host: a verbose message written to this session's host from another thread, while this
+    # thread waits for the results, can hang the console. Their messages are read from their streams instead.
+    $state = [initialsessionstate]::CreateDefault2()
+    # The caller's -Verbose carries over, so the script block's verbose messages are kept.
+    $state.Variables.Add((New-Object -TypeName System.Management.Automation.Runspaces.SessionStateVariableEntry -ArgumentList @('VerbosePreference', $VerbosePreference, '')))
+    $pool = [runspacefactory]::CreateRunspacePool($state)
+    $null = $pool.SetMaxRunspaces([Math]::Max(1, [Math]::Min($ThrottleLimit, $Parameters.Count)))
+    $pool.Open()
+    $runs = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    try {
+        $code = $ScriptBlock.ToString()
+        foreach ($p in $Parameters) {
+            $ps = [powershell]::Create()
+            $ps.RunspacePool = $pool
+            $null = $ps.AddScript($code).AddParameters($p)
+            $runs.Add([pscustomobject]@{ PowerShell = $ps; Handle = $ps.BeginInvoke() })
+        }
+        foreach ($r in $runs) {
+            $output = $null
+            try { $output = $r.PowerShell.EndInvoke($r.Handle) }
+            catch { Write-Error -Message $_.Exception.GetBaseException().Message -ErrorAction Continue }
+            foreach ($v in $r.PowerShell.Streams.Verbose) { Write-Verbose -Message $v.Message }
+            foreach ($w in $r.PowerShell.Streams.Warning) { Write-Warning -Message $w.Message }
+            foreach ($e in $r.PowerShell.Streams.Error) { Write-Error -ErrorRecord $e -ErrorAction Continue }
+            if ($output) { foreach ($o in $output) { $o } }
+        }
+    }
+    finally {
+        foreach ($r in $runs) { $r.PowerShell.Dispose() }
+        $pool.Dispose()
+    }
+}
+
+function Invoke-RemoteWorker {
+    # Runs a worker script block on each computer: here, without remoting, for this computer (also when no
+    # computer is named), and through Invoke-Command for the rest, over WinRM (-ComputerName) or SSH (-HostName,
+    # PowerShell 7). The worker gets $Options.
+    # By default it returns Results, Missing (the computers that did not answer) and Errors (remoting errors),
+    # and every result gets a ComputerName property with the name the caller used. Remoting errors are written
+    # as warnings unless -ReturnErrors is set, for commands that report them their own way.
+    # -Stream writes the results as they come instead, without the properties remoting adds, for workers that
+    # return finished output objects. Remoting errors then go to the error stream.
+    param(
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$Worker,
+
+        [hashtable]$Options = @{},
+
+        [AllowEmptyCollection()]
+        [string[]]$ComputerName,
+
+        [System.Management.Automation.PSCredential]$Credential,
+
+        [switch]$UseSSL,
+
+        [string]$ConfigurationName,
+
+        [string[]]$HostName,
+
+        [string]$UserName,
+
+        [string]$KeyFilePath,
+
+        [int]$ThrottleLimit = 32,
+
+        [switch]$Stream,
+
+        [switch]$ReturnErrors
+    )
+    $named = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    $localNamed = @($named | Where-Object { Test-LocalComputer -Name $_ })
+    $HostName = @($HostName | Where-Object { $_ } | Select-Object -Unique)
+    $calls = New-Object -TypeName 'System.Collections.Generic.List[hashtable]'
+    $remote = @($named | Where-Object { -not (Test-LocalComputer -Name $_) })
+    if ($remote.Count -gt 0) {
+        $call = @{ ComputerName = $remote }
+        if ($Credential) { $call.Credential = $Credential }
+        if ($UseSSL) { $call.UseSSL = $true }
+        if ($ConfigurationName) { $call.ConfigurationName = $ConfigurationName }
+        $calls.Add($call)
+    }
+    if ($HostName.Count -gt 0) {
+        if ($PSVersionTable.PSVersion.Major -lt 7) { throw '-HostName needs PowerShell 7 or later.' }
+        $call = @{ HostName = $HostName }
+        if ($UserName) { $call.UserName = $UserName }
+        if ($KeyFilePath) { $call.KeyFilePath = $KeyFilePath }
+        $calls.Add($call)
+    }
+
+    $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $errors = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    if ($localNamed.Count -gt 0 -or $calls.Count -eq 0) {
+        # The name the caller used for this computer, so piped objects keep it. '.', localhost and loopback
+        # addresses become the computer name.
+        $given = @($localNamed | Where-Object { $_ -notin @('.', 'localhost', '127.0.0.1', '::1') })
+        $name = if ($given.Count -gt 0) { $given[0] } else { [Environment]::MachineName }
+        foreach ($r in @(& $Worker -Options $Options)) {
+            if ($Stream) { $r; continue }
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
+            $results.Add($r)
+        }
+    }
+    foreach ($call in $calls) {
+        $call.ScriptBlock = $Worker
+        $call.ArgumentList = @(, $Options)
+        $call.ThrottleLimit = $ThrottleLimit
+        if ($Stream) {
+            Invoke-Command @call -ErrorAction Continue | Select-Object -Property * -ExcludeProperty PSComputerName, RunspaceId, PSShowComputerName
+            continue
+        }
+        $icmErrors = @()
+        $answers = @(Invoke-Command @call -ErrorAction SilentlyContinue -ErrorVariable icmErrors)
+        foreach ($e in @($icmErrors)) {
+            $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
+            $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
+            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+        }
+        foreach ($r in $answers) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
+            $results.Add($r)
+        }
+        $answered = @($answers | ForEach-Object { $_.PSComputerName })
+        $asked = if ($call.ContainsKey('ComputerName')) { $call.ComputerName } else { $call.HostName }
+        foreach ($t in $asked) { if ($answered -notcontains $t) { $missing.Add($t) } }
+    }
+    if (-not $Stream) { return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray(); Errors = $errors.ToArray() } }
 }
 
 function Register-OutputFormat {
@@ -242,7 +405,8 @@ function Register-OutputFormat {
         [Parameter(Mandatory = $true)]
         [string[]]$TypeName
     )
-    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    # GetValue returns $null when the variable is missing, without adding an error to the caller's -ErrorVariable.
+    $formats = $ExecutionContext.SessionState.PSVariable.GetValue('OutputFormats')
     foreach ($t in $TypeName) {
         if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
         if (-not $formats -or -not $formats.Contains($t)) { continue }
@@ -252,11 +416,22 @@ function Register-OutputFormat {
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
-        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
         Update-FormatData -PrependPath $file
     }
+}
+
+function Test-LocalComputer {
+    # True when a computer name means this computer: no name, '.', localhost, a loopback address, the computer
+    # name or a full DNS name that starts with it. Commands run the worker here, without remoting, for these.
+    param(
+        [AllowEmptyString()]
+        [string]$Name
+    )
+    $me = [Environment]::MachineName
+    return (-not $Name) -or ($Name -in @('.', 'localhost', '127.0.0.1', '::1')) -or ($Name -ieq $me) -or ($Name -like "$me.*")
 }
 
 $OutputFormats = @{
@@ -310,21 +485,17 @@ $OutputFormats = @{
         SmartcardLogon = '1.3.6.1.4.1.311.20.2.2'
     }
     $schemePorts = @{ https = 443; ldaps = 636; smtps = 465; imaps = 993; pop3s = 995; ftps = 990 }
-    $localNames = @('.', 'localhost', '127.0.0.1', '::1')
+
 
     # Work items, grouped by the servers that run them. The key '' means this computer.
     $groups = [ordered]@{}
     $script:itemId = 0
 
-    function Test-LocalName([string]$Name) {
-        $me = [Environment]::MachineName
-        return ($localNames -contains $Name) -or ($Name -ieq $me) -or ($Name -like "$me.*")
-    }
 
     function Add-Item([hashtable]$Item, [string[]]$Computers) {
         $names = @($Computers | Where-Object { $_ })
-        $hasLocal = ($names.Count -eq 0) -or (@($names | Where-Object { Test-LocalName -Name $_ }).Count -gt 0)
-        $remoteNames = @($names | Where-Object { -not (Test-LocalName -Name $_) } | Select-Object -Unique)
+        $hasLocal = ($names.Count -eq 0) -or (@($names | Where-Object { Test-LocalComputer -Name $_ }).Count -gt 0)
+        $remoteNames = @($names | Where-Object { -not (Test-LocalComputer -Name $_) } | Select-Object -Unique)
         $script:itemId++
         $Item['Id'] = $script:itemId
         $Item['Purpose'] = if ($Purpose) { $Purpose } elseif ($Item['Kind'] -eq 'Endpoint') { 'ServerAuth' } else { 'Any' }
@@ -388,24 +559,143 @@ $OutputFormats = @{
         $isCore = $PSVersionTable.PSEdition -eq 'Core'
         $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
 
-        function Read-DerLength([byte[]]$Data, [ref]$Pos) {
-            $l = [int]$Data[$Pos.Value]; $Pos.Value++
-            if ($l -band 0x80) { $n = $l -band 0x7F; $l = 0; for ($k = 0; $k -lt $n; $k++) { $l = ($l -shl 8) -bor $Data[$Pos.Value]; $Pos.Value++ } }
-            return $l
+    # ---- Certificate helpers shared by the PKI and IIS workers ----
+    function Read-DerLength([byte[]]$Data, [ref]$Pos) {
+        $l = [int]$Data[$Pos.Value]; $Pos.Value++
+        if ($l -band 0x80) {
+            $n = $l -band 0x7F; $l = 0
+            for ($k = 0; $k -lt $n; $k++) { $l = ($l -shl 8) -bor $Data[$Pos.Value]; $Pos.Value++ }
         }
+        return $l
+    }
 
-        function Get-DerChildren([byte[]]$Data, [int]$Start, [int]$End) {
-            # Splits the content of a DER structure into its child elements.
-            $list = New-Object -TypeName 'System.Collections.Generic.List[object]'
-            $pos = $Start
-            while ($pos -lt $End -and $pos -lt $Data.Length) {
-                $tag = [int]$Data[$pos]; $pos++
-                $len = Read-DerLength -Data $Data -Pos ([ref]$pos)
-                $list.Add([pscustomobject]@{ Tag = $tag; Start = $pos; End = $pos + $len })
-                $pos += $len
-            }
-            $list.ToArray()
+    function Get-DerChildren([byte[]]$Data, [int]$Start, [int]$End) {
+        # Splits the content of a DER structure into its child elements.
+        $list = New-Object -TypeName 'System.Collections.Generic.List[object]'
+        $pos = $Start
+        while ($pos -lt $End -and $pos -lt $Data.Length) {
+            $tag = [int]$Data[$pos]; $pos++
+            $len = Read-DerLength -Data $Data -Pos ([ref]$pos)
+            $list.Add([pscustomobject]@{ Tag = $tag; Start = $pos; End = $pos + $len })
+            $pos += $len
         }
+        $list.ToArray()
+    }
+
+    function Get-SanName([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert, [switch]$IncludeIp) {
+        # DNS names from the Subject Alternative Name extension (dNSName is [2]), and IP addresses ([7]) with -IncludeIp.
+        $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+        if ($ext) {
+            try {
+                $d = $ext.RawData
+                $outer = @(Get-DerChildren -Data $d -Start 0 -End $d.Length)
+                if ($outer.Count -gt 0) {
+                    foreach ($c in (Get-DerChildren -Data $d -Start $outer[0].Start -End $outer[0].End)) {
+                        $len = $c.End - $c.Start
+                        if ($c.Tag -eq 0x82) { $names.Add([Text.Encoding]::ASCII.GetString($d, $c.Start, $len)) }
+                        elseif ($IncludeIp -and $c.Tag -eq 0x87 -and ($len -eq 4 -or $len -eq 16)) {
+                            $ip = New-Object -TypeName byte[] -ArgumentList $len
+                            [Array]::Copy($d, $c.Start, $ip, 0, $len)
+                            $names.Add(([Net.IPAddress]$ip).ToString())
+                        }
+                    }
+                }
+            }
+            catch { $null = $_ }
+        }
+        return , $names.ToArray()
+    }
+
+    function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert, [switch]$IncludeIp) {
+        # The Subject Alternative Names, or the DNS name in the subject when there are none.
+        $names = Get-SanName -Cert $Cert -IncludeIp:$IncludeIp
+        if ($names.Count -gt 0) { return , $names }
+        $cn = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::DnsName, $false)
+        if ($cn) { return , @($cn) }
+        return , @()
+    }
+
+    function Test-HostNameMatch([string]$HostName, [string[]]$Names) {
+        # True when a name matches the host name, also through a wildcard for one label (*.contoso.com).
+        foreach ($n in $Names) {
+            if ($n -ieq $HostName) { return $true }
+            if ($n -like '`*.*') {
+                $suffix = $n.Substring(1)
+                if ($HostName.Length -gt $suffix.Length -and $HostName.EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) -and $HostName.Substring(0, $HostName.Length - $suffix.Length) -notmatch '\.') { return $true }
+            }
+        }
+        return $false
+    }
+
+    function Get-TemplateName([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
+        # Version 2 and later templates (1.3.6.1.4.1.311.21.7). Windows shows "<label>=Name(OID), ..." when it can
+        # resolve the OID. The label is translated, so it is not matched.
+        $v2 = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '1.3.6.1.4.1.311.21.7' } | Select-Object -First 1
+        if ($v2) {
+            $text = $v2.Format($false)
+            if ($text -match '^[^=]+=(.*?)\(([\d.]+)\)') {
+                $name = $Matches[1].Trim()
+                if ($name) { return $name } else { return $Matches[2] }
+            }
+            # No readable text, so decode the template OID itself (DER: SEQUENCE { OID, INTEGER, INTEGER }).
+            try {
+                $d = $v2.RawData
+                $outer = @(Get-DerChildren -Data $d -Start 0 -End $d.Length)
+                $oid = @(Get-DerChildren -Data $d -Start $outer[0].Start -End $outer[0].End)[0]
+                if ($oid.Tag -eq 0x06) {
+                    $parts = New-Object -TypeName 'System.Collections.Generic.List[string]'
+                    $parts.Add([string][Math]::Floor($d[$oid.Start] / 40)); $parts.Add([string]($d[$oid.Start] % 40))
+                    [long]$v = 0
+                    for ($i = $oid.Start + 1; $i -lt $oid.End; $i++) {
+                        $v = ($v -shl 7) -bor ($d[$i] -band 0x7F)
+                        if (-not ($d[$i] -band 0x80)) { $parts.Add([string]$v); $v = 0 }
+                    }
+                    return ($parts -join '.')
+                }
+            }
+            catch { $null = $_ }
+            return ''
+        }
+        # Version 1 templates (1.3.6.1.4.1.311.20.2) hold the name as a BMPString or UTF8String.
+        $v1 = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '1.3.6.1.4.1.311.20.2' } | Select-Object -First 1
+        if ($v1) {
+            try {
+                $d = $v1.RawData
+                $pos = 1
+                $len = Read-DerLength -Data $d -Pos ([ref]$pos)
+                if ($d[0] -eq 0x1E) { return [Text.Encoding]::BigEndianUnicode.GetString($d, $pos, $len) }
+                return [Text.Encoding]::UTF8.GetString($d, $pos, $len)
+            }
+            catch { return $v1.Format($false) }
+        }
+        return ''
+    }
+
+    function Get-PublicKeyInfo([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
+        # The key algorithm (RSA, ECDSA, DSA or the OID's name) and its size in bits, or 0 when it can't be read.
+        $oid = $Cert.PublicKey.Oid
+        $algorithm = switch ($oid.Value) {
+            '1.2.840.113549.1.1.1' { 'RSA' }
+            '1.2.840.10045.2.1' { 'ECDSA' }
+            '1.2.840.10040.4.1' { 'DSA' }
+            default { if ($oid.FriendlyName) { [string]$oid.FriendlyName } else { [string]$oid.Value } }
+        }
+        $size = 0
+        $key = $null
+        try {
+            $key = switch ($algorithm) {
+                'RSA' { [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Cert) }
+                'ECDSA' { [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($Cert) }
+                'DSA' { [System.Security.Cryptography.X509Certificates.DSACertificateExtensions]::GetDSAPublicKey($Cert) }
+            }
+            # Some key classes hide the KeySize getter from PowerShell, so read it through the base class.
+            if ($key) { $size = [int]([System.Security.Cryptography.AsymmetricAlgorithm].GetProperty('KeySize').GetValue($key)) }
+        }
+        catch { $size = 0 }
+        finally { if ($key) { $key.Dispose() } }
+        return [pscustomobject]@{ Algorithm = $algorithm; Size = $size }
+    }
 
         function Get-UrisIn([byte[]]$Data, [int]$Start, [int]$End) {
             # Finds every uniformResourceIdentifier ([6]) inside a DER structure.
@@ -441,62 +731,6 @@ $OutputFormats = @{
                 catch { $null = $_ }
             }
             return $r
-        }
-
-        function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
-            # Reads the DNS names and IP addresses from the Subject Alternative Name extension.
-            $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
-            if ($ext) {
-                $d = $ext.RawData
-                $outer = @(Get-DerChildren -Data $d -Start 0 -End $d.Length)
-                if ($outer.Count -gt 0) {
-                    foreach ($c in (Get-DerChildren -Data $d -Start $outer[0].Start -End $outer[0].End)) {
-                        $len = $c.End - $c.Start
-                        if ($c.Tag -eq 0x82) { $names.Add([Text.Encoding]::ASCII.GetString($d, $c.Start, $len)) }
-                        elseif ($c.Tag -eq 0x87 -and ($len -eq 4 -or $len -eq 16)) {
-                            $ip = New-Object -TypeName byte[] -ArgumentList $len
-                            [Array]::Copy($d, $c.Start, $ip, 0, $len)
-                            $names.Add(([Net.IPAddress]$ip).ToString())
-                        }
-                    }
-                }
-            }
-            if ($names.Count -eq 0) {
-                $cn = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::DnsName, $false)
-                if ($cn) { $names.Add($cn) }
-            }
-            $names.ToArray()
-        }
-
-        function Test-HostNameMatch([string]$HostName, [string[]]$Names) {
-            foreach ($n in $Names) {
-                if ($n -ieq $HostName) { return $true }
-                if ($n -like '`*.*') {
-                    $suffix = $n.Substring(1)
-                    if ($HostName.Length -gt $suffix.Length -and $HostName.EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) -and $HostName.Substring(0, $HostName.Length - $suffix.Length) -notmatch '\.') { return $true }
-                }
-            }
-            return $false
-        }
-
-        function Get-AlgorithmKeySize([object]$Key) {
-            # Some key classes hide the KeySize getter from PowerShell, so read it through the base class.
-            return [int]([System.Security.Cryptography.AsymmetricAlgorithm].GetProperty('KeySize').GetValue($Key))
-        }
-
-        function Get-KeySize([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
-            try {
-                $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Cert)
-                if ($rsa) { return [pscustomobject]@{ Algorithm = 'RSA'; Size = (Get-AlgorithmKeySize -Key $rsa) } }
-            }
-            catch { $null = $_ }
-            try {
-                $ec = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($Cert)
-                if ($ec) { return [pscustomobject]@{ Algorithm = 'ECDSA'; Size = (Get-AlgorithmKeySize -Key $ec) } }
-            }
-            catch { $null = $_ }
-            return [pscustomobject]@{ Algorithm = $Cert.PublicKey.Oid.FriendlyName; Size = 0 }
         }
 
         function Test-SelfSigned([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
@@ -590,7 +824,7 @@ $OutputFormats = @{
             for ($i = 0; $i -lt $count; $i++) {
                 $e = $chain.ChainElements[$i]
                 $c = $e.Certificate
-                $key = Get-KeySize -Cert $c
+                $key = Get-PublicKeyInfo -Cert $c
                 $flags = @($e.ChainElementStatus | ForEach-Object { [string]$_.Status } | Where-Object { $_ -and $_ -ne 'NoError' })
                 foreach ($s in $flags) { if (-not $allStatus.Contains($s)) { $allStatus.Add($s) } }
                 $role = if ($i -eq 0) { 'Certificate' } elseif ((Test-SelfSigned -Cert $c) -and $i -eq $count - 1) { 'Root' } else { 'Intermediate' }
@@ -665,7 +899,7 @@ $OutputFormats = @{
             if ($revMode -eq [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck) { $f.Add('Info: Revocation was not checked.') }
 
             # Endpoint checks.
-            $dns = @(Get-DnsNames -Cert $Cert)
+            $dns = [string[]](Get-DnsNames -Cert $Cert -IncludeIp)
             $hostName = ''
             $match = $null
             $sentCount = $null
@@ -870,31 +1104,26 @@ end {
         'Severity', 'Findings', 'ChainValid', 'ChainStatus', 'Chain', 'Purpose', 'RevocationMode', 'DnsNames', 'HostName',
         'HostNameMatch', 'TlsProtocol', 'SentCertificates', 'CrlUrls', 'OcspUrls', 'CAIssuerUrls', 'Error'
 
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
     foreach ($key in @($groups.Keys)) {
         $items = $groups[$key].ToArray()
         $options['Items'] = $items
-        if ($key -eq '') {
-            Write-Verbose -Message "Checking $($items.Count) item(s) on $([Environment]::MachineName)."
-            $results = @(& $Worker -Options $options)
+        $computers = @($key -split ',' | Where-Object { $_ })
+        $where = if ($computers.Count -gt 0) { $computers -join ', ' } else { [Environment]::MachineName }
+        Write-Verbose -Message "Checking $($items.Count) item(s) on $where."
+        if ($computers.Count -eq 0 -and $items.Count -gt 1) {
+            # On this computer each item is checked in its own runspace, so endpoints that answer slowly and CRL
+            # downloads are waited on at the same time.
+            $parameterSets = @($items | ForEach-Object { $one = $options.Clone(); $one['Items'] = @($_); @{ Options = $one } })
+            $results = @(Invoke-Parallel -ScriptBlock $Worker -Parameters $parameterSets)
         }
         else {
-            $computers = $key -split ','
-            Write-Verbose -Message "Checking $($items.Count) item(s) on $($computers -join ', ')."
-            $icm = @{
-                ComputerName  = $computers
-                ScriptBlock   = $Worker
-                ArgumentList  = @(, $options)
-                ErrorAction   = 'SilentlyContinue'
-                ErrorVariable = 'icmErrors'
+            $run = Invoke-RemoteWorker -Worker $Worker -Options $options -ComputerName $computers -ReturnErrors @remoting
+            foreach ($err in $run.Errors) {
+                $who = if ($err.ComputerName) { " on $($err.ComputerName)" } else { '' }
+                Write-Error -Message "Could not run the check$($who): $($err.Message)" -ErrorAction Continue
             }
-            if ($Credential) { $icm.Credential = $Credential }
-            if ($UseSSL) { $icm.UseSSL = $true }
-            if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-            $results = @(Invoke-Command @icm)
-            foreach ($err in $icmErrors) {
-                $who = if ($err.TargetObject -is [string]) { " on $($err.TargetObject)" } else { '' }
-                Write-Error -Message "Could not run the check$($who): $($err.Exception.Message)" -ErrorAction Continue
-            }
+            $results = $run.Results
         }
         foreach ($r in $results) {
             $o = [ordered]@{ PSTypeName = $OutputTypeName }

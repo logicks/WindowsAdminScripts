@@ -293,10 +293,6 @@ function Import-KeyLinks {
 }
 $resultProperties = @('ComputerName', 'Server', 'File', 'Location', 'KeyType', 'Encrypted', 'Action', 'KeyId', 'Run')
 
-function Get-Plural([int]$Count, [string]$Singular, [string]$Plural) {
-    if ($Count -eq 1) { "$Count $Singular" } else { "$Count $Plural" }
-}
-
 function Get-ElementStatus($Element) {
     # Turns an element's Action into a short status for the console, a color, a summary label,
     # an optional hint (printed once below the report) and optional per-row detail.
@@ -389,23 +385,16 @@ function Write-Report {
 }
 
 function Get-ResultObjects([object[]]$Elements) {
-    foreach ($e in @($Elements | Sort-Object -Property @('ComputerName', 'File') | Select-Object -Property $resultProperties)) {
-        $e.PSObject.TypeNames.Insert(0, 'ServerGuard.MachineKeyRotation')
-        $e
-    }
+    $Elements | Sort-Object -Property @('ComputerName', 'File') | Select-Object -Property $resultProperties | Add-OutputType -TypeName 'ServerGuard.MachineKeyRotation'
 }
 function Invoke-OnTargets([hashtable]$Options) {
+    # Returns Results (one per server that answered) and Missing (the servers that did not).
     $run = Invoke-RemoteWorker -ComputerName $ComputerName -Worker $Worker -Options $Options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
-    $script:lastMissing = @($run.Missing)
     # Each element gets the server name the caller used, for the output and the next command in a pipeline.
     foreach ($r in $run.Results) { foreach ($e in @($r.Elements)) { $e | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.ComputerName -Force } }
-    return , @($run.Results)
+    return $run
 }
 
-function Get-MissingTargets([object[]]$Results) {
-    # The servers that did not answer the last Invoke-OnTargets call.
-    return @($script:lastMissing)
-}
 }
 
 process {
@@ -429,8 +418,7 @@ if (-not $accepted) { return }
 if ($MyInvocation.ExpectingInput -and $only.Count -eq 0 -and $computers.Count -eq 0) { Write-Host -Object 'Nothing was piped in. Nothing was changed.'; return }
 $ComputerName = @($computers | Select-Object -Unique)
 if ($useKeyFile -and $ComputerName.Count -gt 0) {
-    $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    if (@($ComputerName | Where-Object { $localNames -notcontains $_ }).Count -gt 0) { throw '-KeyFile runs on this server only. Pipe in only elements from this server.' }
+    if (@($ComputerName | Where-Object { -not (Test-LocalComputer -Name $_) }).Count -gt 0) { throw '-KeyFile runs on this server only. Pipe in only elements from this server.' }
     $ComputerName = @()
 }
 if ($WebFarm -and -not $useKeyFile -and $ComputerName.Count -eq 0) { throw '-WebFarm needs the farm members, in -ComputerName or piped in.' }
@@ -477,7 +465,7 @@ if ($useKeyFile) {
 # ---- Phase 1: read-only inventory and permission check on every server ----
 Write-Host -Object "Phase 1: checking permissions and inventorying <machineKey> elements on $targetsText ..." -ForegroundColor Cyan
 
-$discover = Invoke-OnTargets -Options @{
+$discoverRun = Invoke-OnTargets -Options @{
     Mode                = 'Discover'
     KeyMap              = @{}
     SkipIds             = $skipIds
@@ -490,7 +478,8 @@ $discover = Invoke-OnTargets -Options @{
 }
 
 $problems = New-Object -TypeName 'System.Collections.Generic.List[string]'
-foreach ($m in (Get-MissingTargets -Results $discover)) { $problems.Add("${m}: no response (check WinRM, DNS, firewall and credentials)") }
+$discover = $discoverRun.Results
+foreach ($m in $discoverRun.Missing) { $problems.Add("${m}: no response (check WinRM, DNS, firewall and credentials)") }
 foreach ($r in $discover) {
     if (-not $r.IsAdmin) {
         $problems.Add("$($r.Server): $($r.Error) Use a domain account in the local Administrators group (local accounts other than the built-in Administrator are filtered by UAC remote restrictions).")
@@ -617,7 +606,7 @@ elseif ($useKeyFile -and $keyFileExisted -and -not $keyFileIsUnc) {
 }
 
 Write-Host -Object 'Phase 2: applying ...' -ForegroundColor Cyan
-$apply = Invoke-OnTargets -Options @{
+$applyRun = Invoke-OnTargets -Options @{
     Mode                = 'Apply'
     KeyMap              = $keyMap
     SkipIds             = $skipIds
@@ -630,6 +619,7 @@ $apply = Invoke-OnTargets -Options @{
 }
 $keyMap.Clear()   # drop key material from this session
 
+$apply = $applyRun.Results
 $applied = @($apply | ForEach-Object { $_.Elements } | Where-Object { $_.Action -ne 'Not selected' })
 # The run name is the backup folder name on each server. Get-MachineKeyBackup shows it and Restore-MachineKeyBackup takes it.
 foreach ($e in $applied) { Add-Member -InputObject $e -NotePropertyName Run -NotePropertyValue $stamp -Force }
@@ -641,7 +631,7 @@ foreach ($r in $apply) {
     foreach ($w in @($r.Warnings)) { if ($w -and $shownWarnings.Add("$($r.Server): $w")) { Write-Warning -Message "$($r.Server): $w" } }
     if ($r.Error) { Write-Warning -Message "$($r.Server): $($r.Error)" }
 }
-$failed = @(Get-MissingTargets -Results $apply) +
+$failed = @($applyRun.Missing) +
           @($apply | Where-Object { $_.Error } | ForEach-Object { $_.Server }) +
           @($applied | Where-Object { $_.Action -like 'Error*' -or $_.Action -like 'Skipped: key was not*' } | Select-Object -ExpandProperty Server -Unique)
 $failed = @($failed | Sort-Object -Unique)
@@ -656,11 +646,7 @@ if ($failed.Count -gt 0) {
 }
 
 # Combined log on this machine (no key values)
-if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force -WhatIf:$false -Confirm:$false | Out-Null }
-$logFile = Join-Path -Path $LogFolder -ChildPath "MachineKeyRotation-$stamp.csv"
-$csvParams = @{ LiteralPath = $logFile }
-if ($PSVersionTable.PSVersion.Major -lt 6) { $csvParams.NoTypeInformation = $true }   # PowerShell 6+ omits type info by default (parameter is obsolete there)
-Get-ResultObjects -Elements $applied | Export-Csv @csvParams
+$logFile = Write-ResultLog -Path $LogFolder -BaseName 'MachineKeyRotation' -Stamp $stamp -Rows @($applied | Sort-Object -Property ComputerName, File) -Property $resultProperties
 Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
 if ($WebFarm -and -not $useKeyFile) {
     # Key links for a later run (see Import-KeyLinks). Hashes only, no key values.

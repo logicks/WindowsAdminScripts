@@ -249,10 +249,7 @@ end {
         $names = if ($ComputerName) { @($ComputerName) } else { @('') }
         foreach ($c in $names) { $t = Get-Target -Name $c; foreach ($p in @($Path)) { if ($p) { $t.Paths.Add($p) } } }
     }
-    $localNames = @('', '.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    if (@($targets.Keys | Where-Object { $localNames -contains $_ }).Count -gt 0 -and $PSVersionTable.PSEdition -ne 'Desktop') {
-        throw 'Run this from Windows PowerShell 5.1 (powershell.exe). The RSA protected configuration provider does not work in PowerShell 7.'
-    }
+    Assert-DesktopEdition -ComputerName @($targets.Keys)
     $allComputers = @($targets.Keys | Where-Object { $_ })
     $targetsText = if ($allComputers.Count -gt 0) { $allComputers -join ', ' } else { "$env:COMPUTERNAME (local)" }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'

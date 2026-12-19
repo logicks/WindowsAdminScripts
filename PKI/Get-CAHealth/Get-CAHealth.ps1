@@ -199,14 +199,130 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host $disclaimer -ForegroundColor Yellow
-    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host "Script execution cancelled." -ForegroundColor Red
+        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
     return $true
+}
+
+function Get-EnterpriseCAConfigStrings {
+    # The config strings ("server\CA name") of every enterprise CA in Active Directory. Empty when there are none.
+    $certConfig = New-Object -ComObject CertificateAuthority.Config
+    $configs = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    try {
+        $null = $certConfig.Reset(0)
+        while ($certConfig.Next() -ne -1) { $configs.Add([string]$certConfig.GetField('Config')) }
+    }
+    finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
+    return , $configs.ToArray()
+}
+
+function Get-SingleCAConfigString {
+    # The config string of one CA, picked with a CertificateAuthority.Config constant (0 default, 1 prompt, 3 local).
+    param([int]$Constant)
+    $certConfig = New-Object -ComObject CertificateAuthority.Config
+    try { return [string]$certConfig.GetConfig($Constant) }
+    finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
+}
+
+function Invoke-RemoteWorker {
+    # Runs a worker script block on each computer: here, without remoting, for this computer (also when no
+    # computer is named), and through Invoke-Command for the rest, over WinRM (-ComputerName) or SSH (-HostName,
+    # PowerShell 7). The worker gets $Options.
+    # By default it returns Results, Missing (the computers that did not answer) and Errors (remoting errors),
+    # and every result gets a ComputerName property with the name the caller used. Remoting errors are written
+    # as warnings unless -ReturnErrors is set, for commands that report them their own way.
+    # -Stream writes the results as they come instead, without the properties remoting adds, for workers that
+    # return finished output objects. Remoting errors then go to the error stream.
+    param(
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$Worker,
+
+        [hashtable]$Options = @{},
+
+        [AllowEmptyCollection()]
+        [string[]]$ComputerName,
+
+        [System.Management.Automation.PSCredential]$Credential,
+
+        [switch]$UseSSL,
+
+        [string]$ConfigurationName,
+
+        [string[]]$HostName,
+
+        [string]$UserName,
+
+        [string]$KeyFilePath,
+
+        [int]$ThrottleLimit = 32,
+
+        [switch]$Stream,
+
+        [switch]$ReturnErrors
+    )
+    $named = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    $localNamed = @($named | Where-Object { Test-LocalComputer -Name $_ })
+    $HostName = @($HostName | Where-Object { $_ } | Select-Object -Unique)
+    $calls = New-Object -TypeName 'System.Collections.Generic.List[hashtable]'
+    $remote = @($named | Where-Object { -not (Test-LocalComputer -Name $_) })
+    if ($remote.Count -gt 0) {
+        $call = @{ ComputerName = $remote }
+        if ($Credential) { $call.Credential = $Credential }
+        if ($UseSSL) { $call.UseSSL = $true }
+        if ($ConfigurationName) { $call.ConfigurationName = $ConfigurationName }
+        $calls.Add($call)
+    }
+    if ($HostName.Count -gt 0) {
+        if ($PSVersionTable.PSVersion.Major -lt 7) { throw '-HostName needs PowerShell 7 or later.' }
+        $call = @{ HostName = $HostName }
+        if ($UserName) { $call.UserName = $UserName }
+        if ($KeyFilePath) { $call.KeyFilePath = $KeyFilePath }
+        $calls.Add($call)
+    }
+
+    $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $errors = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    if ($localNamed.Count -gt 0 -or $calls.Count -eq 0) {
+        # The name the caller used for this computer, so piped objects keep it. '.', localhost and loopback
+        # addresses become the computer name.
+        $given = @($localNamed | Where-Object { $_ -notin @('.', 'localhost', '127.0.0.1', '::1') })
+        $name = if ($given.Count -gt 0) { $given[0] } else { [Environment]::MachineName }
+        foreach ($r in @(& $Worker -Options $Options)) {
+            if ($Stream) { $r; continue }
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
+            $results.Add($r)
+        }
+    }
+    foreach ($call in $calls) {
+        $call.ScriptBlock = $Worker
+        $call.ArgumentList = @(, $Options)
+        $call.ThrottleLimit = $ThrottleLimit
+        if ($Stream) {
+            Invoke-Command @call -ErrorAction Continue | Select-Object -Property * -ExcludeProperty PSComputerName, RunspaceId, PSShowComputerName
+            continue
+        }
+        $icmErrors = @()
+        $answers = @(Invoke-Command @call -ErrorAction SilentlyContinue -ErrorVariable icmErrors)
+        foreach ($e in @($icmErrors)) {
+            $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
+            $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
+            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+        }
+        foreach ($r in $answers) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
+            $results.Add($r)
+        }
+        $answered = @($answers | ForEach-Object { $_.PSComputerName })
+        $asked = if ($call.ContainsKey('ComputerName')) { $call.ComputerName } else { $call.HostName }
+        foreach ($t in $asked) { if ($answered -notcontains $t) { $missing.Add($t) } }
+    }
+    if (-not $Stream) { return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray(); Errors = $errors.ToArray() } }
 }
 
 function Register-OutputFormat {
@@ -217,7 +333,8 @@ function Register-OutputFormat {
         [Parameter(Mandatory = $true)]
         [string[]]$TypeName
     )
-    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    # GetValue returns $null when the variable is missing, without adding an error to the caller's -ErrorVariable.
+    $formats = $ExecutionContext.SessionState.PSVariable.GetValue('OutputFormats')
     foreach ($t in $TypeName) {
         if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
         if (-not $formats -or -not $formats.Contains($t)) { continue }
@@ -227,11 +344,22 @@ function Register-OutputFormat {
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
-        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
         Update-FormatData -PrependPath $file
     }
+}
+
+function Test-LocalComputer {
+    # True when a computer name means this computer: no name, '.', localhost, a loopback address, the computer
+    # name or a full DNS name that starts with it. Commands run the worker here, without remoting, for these.
+    param(
+        [AllowEmptyString()]
+        [string]$Name
+    )
+    $me = [Environment]::MachineName
+    return (-not $Name) -or ($Name -in @('.', 'localhost', '127.0.0.1', '::1')) -or ($Name -ieq $me) -or ($Name -like "$me.*")
 }
 
 $OutputFormats = @{
@@ -585,25 +713,6 @@ $OutputFormats = @{
 
     #region --- CA access ---
 
-    function Get-EnterpriseCAConfigStrings {
-        $certConfig = New-Object -ComObject CertificateAuthority.Config
-        $configs = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        try {
-            $null = $certConfig.Reset(0)
-            while ($certConfig.Next() -ne -1) { $configs.Add($certConfig.GetField('Config')) }
-        }
-        finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
-        if ($configs.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
-        return , $configs.ToArray()
-    }
-
-    function Get-SingleCAConfigString {
-        param([int]$Constant)
-        $certConfig = New-Object -ComObject CertificateAuthority.Config
-        try { return $certConfig.GetConfig($Constant) }
-        finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
-    }
-
     function New-CARequest {
         return (New-Object -ComObject CertificateAuthority.Request)
     }
@@ -789,24 +898,15 @@ $OutputFormats = @{
             return $out
         }
 
-        $isLocal = $false
-        $shortName = $CA.Server.Split('.')[0]
-        if ($shortName -eq $env:COMPUTERNAME -or $CA.Server -eq 'localhost' -or $CA.Server -eq '.') { $isLocal = $true }
-
-        try {
-            if ($isLocal) { $info = & $worker }
-            else {
-                $icm = @{ ComputerName = $CA.Server; ScriptBlock = $worker }
-                if ($Credential) { $icm.Credential = $Credential }
-                if ($UseSSL) { $icm.UseSSL = $true }
-                $info = Invoke-Command @icm
-            }
-        }
-        catch {
+        $run = Invoke-RemoteWorker -Worker $worker -ComputerName $CA.Server -Credential $Credential -UseSSL:$UseSSL -ReturnErrors
+        if ($run.Results.Count -eq 0) {
+            $reason = (@($run.Errors | ForEach-Object { $_.Message }) -join ' ').Trim()
+            if (-not $reason) { $reason = 'The server did not answer.' }
             New-Result -CA $CA -Check 'Service' -Target $CA.Server -Status 'Warning' `
-                -Message "Can't connect over PowerShell remoting, so the service and database weren't checked: $($_.Exception.Message) Use -SkipServerCheck to leave these checks out."
+                -Message "Can't connect over PowerShell remoting, so the service and database weren't checked: $reason Use -SkipServerCheck to leave these checks out."
             return
         }
+        $info = $run.Results[0]
 
         if ($info.Error) {
             New-Result -CA $CA -Check 'Service' -Target $CA.Server -Status 'Warning' -Message "The server checks failed: $($info.Error)"
@@ -1079,7 +1179,11 @@ end {
     $resolved = New-Object -TypeName 'System.Collections.Generic.List[string]'
     foreach ($item in $configs) {
         $list = switch ($item) {
-            'All'     { Get-EnterpriseCAConfigStrings }
+            'All' {
+                $found = Get-EnterpriseCAConfigStrings
+                if ($found.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
+                $found
+            }
             'Default' { Get-SingleCAConfigString -Constant $CAConfigMap.Default }
             'Local'   { Get-SingleCAConfigString -Constant $CAConfigMap.Local }
             default   { $item }

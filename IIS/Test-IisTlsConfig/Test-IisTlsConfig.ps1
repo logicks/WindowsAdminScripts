@@ -113,10 +113,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host $disclaimer -ForegroundColor Yellow
-    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host "Script execution cancelled." -ForegroundColor Red
+        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -124,51 +124,99 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 }
 
 function Invoke-RemoteWorker {
-    # Runs a worker script block on each computer: locally for this computer, through Invoke-Command for the rest.
-    # Every result gets a ComputerName property with the name the caller used, so it can be piped to the next
-    # command. Returns the results and the computers that did not answer.
+    # Runs a worker script block on each computer: here, without remoting, for this computer (also when no
+    # computer is named), and through Invoke-Command for the rest, over WinRM (-ComputerName) or SSH (-HostName,
+    # PowerShell 7). The worker gets $Options.
+    # By default it returns Results, Missing (the computers that did not answer) and Errors (remoting errors),
+    # and every result gets a ComputerName property with the name the caller used. Remoting errors are written
+    # as warnings unless -ReturnErrors is set, for commands that report them their own way.
+    # -Stream writes the results as they come instead, without the properties remoting adds, for workers that
+    # return finished output objects. Remoting errors then go to the error stream.
     param(
-        [string[]]$ComputerName,
-
         [Parameter(Mandatory = $true)]
         [scriptblock]$Worker,
 
         [hashtable]$Options = @{},
 
+        [AllowEmptyCollection()]
+        [string[]]$ComputerName,
+
         [System.Management.Automation.PSCredential]$Credential,
 
         [switch]$UseSSL,
 
-        [string]$ConfigurationName
+        [string]$ConfigurationName,
+
+        [string[]]$HostName,
+
+        [string]$UserName,
+
+        [string]$KeyFilePath,
+
+        [int]$ThrottleLimit = 32,
+
+        [switch]$Stream,
+
+        [switch]$ReturnErrors
     )
-    $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    $targets = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    $named = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    $localNamed = @($named | Where-Object { Test-LocalComputer -Name $_ })
+    $HostName = @($HostName | Where-Object { $_ } | Select-Object -Unique)
+    $calls = New-Object -TypeName 'System.Collections.Generic.List[hashtable]'
+    $remote = @($named | Where-Object { -not (Test-LocalComputer -Name $_) })
+    if ($remote.Count -gt 0) {
+        $call = @{ ComputerName = $remote }
+        if ($Credential) { $call.Credential = $Credential }
+        if ($UseSSL) { $call.UseSSL = $true }
+        if ($ConfigurationName) { $call.ConfigurationName = $ConfigurationName }
+        $calls.Add($call)
+    }
+    if ($HostName.Count -gt 0) {
+        if ($PSVersionTable.PSVersion.Major -lt 7) { throw '-HostName needs PowerShell 7 or later.' }
+        $call = @{ HostName = $HostName }
+        if ($UserName) { $call.UserName = $UserName }
+        if ($KeyFilePath) { $call.KeyFilePath = $KeyFilePath }
+        $calls.Add($call)
+    }
+
     $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    $remoteTargets = @($targets | Where-Object { $localNames -notcontains $_ })
-    if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
-        $name = @($targets | Where-Object { $localNames -contains $_ } | Select-Object -First 1)
-        $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
+    $errors = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    if ($localNamed.Count -gt 0 -or $calls.Count -eq 0) {
+        # The name the caller used for this computer, so piped objects keep it. '.', localhost and loopback
+        # addresses become the computer name.
+        $given = @($localNamed | Where-Object { $_ -notin @('.', 'localhost', '127.0.0.1', '::1') })
+        $name = if ($given.Count -gt 0) { $given[0] } else { [Environment]::MachineName }
         foreach ($r in @(& $Worker -Options $Options)) {
+            if ($Stream) { $r; continue }
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
             $results.Add($r)
         }
     }
-    if ($remoteTargets.Count -gt 0) {
-        $icm = @{ ComputerName = $remoteTargets; ScriptBlock = $Worker; ArgumentList = @(, $Options); ErrorAction = 'SilentlyContinue'; ErrorVariable = 'icmErrors' }
-        if ($Credential) { $icm.Credential = $Credential }
-        if ($UseSSL) { $icm.UseSSL = $true }
-        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-        $remoteResults = @(Invoke-Command @icm)
-        foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-        foreach ($r in $remoteResults) {
+    foreach ($call in $calls) {
+        $call.ScriptBlock = $Worker
+        $call.ArgumentList = @(, $Options)
+        $call.ThrottleLimit = $ThrottleLimit
+        if ($Stream) {
+            Invoke-Command @call -ErrorAction Continue | Select-Object -Property * -ExcludeProperty PSComputerName, RunspaceId, PSShowComputerName
+            continue
+        }
+        $icmErrors = @()
+        $answers = @(Invoke-Command @call -ErrorAction SilentlyContinue -ErrorVariable icmErrors)
+        foreach ($e in @($icmErrors)) {
+            $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
+            $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
+            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+        }
+        foreach ($r in $answers) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
             $results.Add($r)
         }
-        $answered = @($remoteResults | ForEach-Object { $_.PSComputerName })
-        foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
+        $answered = @($answers | ForEach-Object { $_.PSComputerName })
+        $asked = if ($call.ContainsKey('ComputerName')) { $call.ComputerName } else { $call.HostName }
+        foreach ($t in $asked) { if ($answered -notcontains $t) { $missing.Add($t) } }
     }
-    return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
+    if (-not $Stream) { return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray(); Errors = $errors.ToArray() } }
 }
 
 function Register-OutputFormat {
@@ -179,7 +227,8 @@ function Register-OutputFormat {
         [Parameter(Mandatory = $true)]
         [string[]]$TypeName
     )
-    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    # GetValue returns $null when the variable is missing, without adding an error to the caller's -ErrorVariable.
+    $formats = $ExecutionContext.SessionState.PSVariable.GetValue('OutputFormats')
     foreach ($t in $TypeName) {
         if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
         if (-not $formats -or -not $formats.Contains($t)) { continue }
@@ -189,11 +238,22 @@ function Register-OutputFormat {
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
-        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
         Update-FormatData -PrependPath $file
     }
+}
+
+function Test-LocalComputer {
+    # True when a computer name means this computer: no name, '.', localhost, a loopback address, the computer
+    # name or a full DNS name that starts with it. Commands run the worker here, without remoting, for these.
+    param(
+        [AllowEmptyString()]
+        [string]$Name
+    )
+    $me = [Environment]::MachineName
+    return (-not $Name) -or ($Name -in @('.', 'localhost', '127.0.0.1', '::1')) -or ($Name -ieq $me) -or ($Name -like "$me.*")
 }
 
 $OutputFormats = @{
@@ -263,6 +323,7 @@ $Worker = {
     }
 
     # ---- IIS: site folders, apps and app pool identities ----
+    # ---- IIS: applicationHost.config, or the shared configuration when that is turned on ----
     function Get-IisConfig {
         $config = $null
         foreach ($dir in @('System32', 'Sysnative')) {
@@ -279,7 +340,7 @@ $Worker = {
                 if ($node -and $node.GetAttribute('enabled') -eq 'true') {
                     $shared = Join-Path -Path ([Environment]::ExpandEnvironmentVariables($node.GetAttribute('path'))) -ChildPath 'applicationHost.config'
                     if (Test-Path -LiteralPath $shared -PathType Leaf) { $config = $shared }
-                    else { $warnings.Add("IIS shared configuration is turned on, but $shared can't be read from this session. The site and app pool list came from the local applicationHost.config and may be incomplete.") }
+                    else { $warnings.Add("IIS shared configuration is turned on, but $shared can't be read from this session. The local applicationHost.config was read instead and may be incomplete.") }
                 }
             }
             catch { $warnings.Add("redirection.config could not be read ($($_.Exception.GetBaseException().Message)).") }
@@ -364,11 +425,11 @@ $Worker = {
     function Add-Row([string]$Area, [string]$Item, [string]$Setting, [string]$Severity, [string]$Note) {
         $rows.Add([pscustomobject]@{ Server = $env:COMPUTERNAME; Area = $Area; Item = $Item; Setting = $Setting; Severity = $Severity; Note = $Note })
     }
-    function Get-RegValue([string]$Key, [string]$Name) {
-        if (-not (Test-Path -LiteralPath $Key)) { return $null }
-        $v = (Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue)
-        if ($v -and $v.PSObject.Properties[$Name]) { return $v.$Name }
-        return $null
+    # ---- Registry ----
+    function Get-RegValue([string]$Path, [string]$Name) {
+        # The value, or $null when the key or the value is missing. An array value comes back unrolled.
+        try { return (Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop).$Name }
+        catch { return $null }
     }
 
     # Registry key write times, to spot changes made since Windows started.
@@ -388,7 +449,8 @@ public static class RegTime {
 }
 '@
     }
-    $bootTime = (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime
+    $os = Get-CimInstance -ClassName Win32_OperatingSystem
+    $bootTime = $os.LastBootUpTime
     $changedKeys = New-Object -TypeName 'System.Collections.Generic.List[string]'
     function Test-ChangedSinceBoot([string]$Key) {
         $sub = $Key -replace '^HKLM:\\', ''
@@ -398,7 +460,6 @@ public static class RegTime {
     }
 
     try {
-        $os = Get-CimInstance -ClassName Win32_OperatingSystem
         $build = [int]$os.BuildNumber
         $out.OS = "$($os.Caption) (build $build)"
         $schannel = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL'
@@ -416,8 +477,8 @@ public static class RegTime {
             if ($p.Name -eq 'TLS 1.3' -and $build -lt 20348) { Add-Row -Area 'Protocol' -Item $p.Name -Setting 'Not supported' -Severity 'Info' -Note 'TLS 1.3 needs Windows Server 2022 or later.'; continue }
             $key = "$schannel\Protocols\$($p.Name)\Server"
             Test-ChangedSinceBoot -Key $key
-            $enabled = Get-RegValue -Key $key -Name 'Enabled'
-            $dbd = Get-RegValue -Key $key -Name 'DisabledByDefault'
+            $enabled = Get-RegValue -Path $key -Name 'Enabled'
+            $dbd = Get-RegValue -Path $key -Name 'DisabledByDefault'
             if ($null -eq $enabled -and $null -eq $dbd) {
                 $sev = if ($p.Name -in @('TLS 1.0', 'TLS 1.1')) { 'Low' } else { 'OK' }
                 $note = if ($p.Want) { 'Uses the Windows default, which turns it on.' } elseif ($p.Name -like 'SSL*') { 'Uses the Windows default, which turns it off on supported Windows versions.' } else { 'Uses the Windows default, which depends on the Windows version. Set Enabled=0 to be sure it is off.' }
@@ -440,8 +501,8 @@ public static class RegTime {
         )
         foreach ($n in $netKeys) {
             if (-not (Test-Path -LiteralPath $n.Key)) { continue }
-            $strong = Get-RegValue -Key $n.Key -Name 'SchUseStrongCrypto'
-            $system = Get-RegValue -Key $n.Key -Name 'SystemDefaultTlsVersions'
+            $strong = Get-RegValue -Path $n.Key -Name 'SchUseStrongCrypto'
+            $system = Get-RegValue -Path $n.Key -Name 'SystemDefaultTlsVersions'
             $setting = "SchUseStrongCrypto=$(if ($null -eq $strong) { 'not set' } else { $strong }), SystemDefaultTlsVersions=$(if ($null -eq $system) { 'not set' } else { $system })"
             $ok = ($null -ne $strong -and [int64]$strong -eq 1) -and ($null -ne $system -and [int64]$system -eq 1)
             if ($ok) { Add-Row -Area '.NET Framework' -Item $n.Item -Setting $setting -Severity 'OK' -Note 'Apps use the TLS versions Windows allows.' }
@@ -455,7 +516,7 @@ public static class RegTime {
         $weakPattern = '(RC4|3DES|_DES_|DES40|EXPORT|_MD5)'
         $suites = @()
         $suiteSource = ''
-        $policy = Get-RegValue -Key 'HKLM:\SOFTWARE\Policies\Microsoft\Cryptography\Configuration\SSL\00010002' -Name 'Functions'
+        $policy = Get-RegValue -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Cryptography\Configuration\SSL\00010002' -Name 'Functions'
         if ($policy) {
             $suites = @($policy -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
             $suiteSource = 'Group Policy'
@@ -465,7 +526,7 @@ public static class RegTime {
             $suiteSource = 'Get-TlsCipherSuite'
         }
         else {
-            $local = Get-RegValue -Key 'HKLM:\SYSTEM\CurrentControlSet\Control\Cryptography\Configuration\Local\SSL\00010002' -Name 'Functions'
+            $local = Get-RegValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Cryptography\Configuration\Local\SSL\00010002' -Name 'Functions'
             $suites = @($local | Where-Object { $_ })
             $suiteSource = 'registry'
         }
@@ -486,21 +547,21 @@ public static class RegTime {
             foreach ($k in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
                 $name = $k.PSChildName
                 if ($name -notmatch '^(RC4|RC2|DES|Triple DES|NULL|MD5)') { continue }
-                $en = Get-RegValue -Key $k.PSPath -Name 'Enabled'
+                $en = Get-RegValue -Path $k.PSPath -Name 'Enabled'
                 if ($null -ne $en -and [int64]$en -ne 0) { Add-Row -Area "SCHANNEL $group" -Item $name -Setting "Enabled=$en" -Severity 'High' -Note "$name is turned on in the registry. Set Enabled=0." }
             }
         }
 
         # ---- Diffie-Hellman ----
         $dhKey = "$schannel\KeyExchangeAlgorithms\Diffie-Hellman"
-        $dh = Get-RegValue -Key $dhKey -Name 'ServerMinKeyBitLength'
+        $dh = Get-RegValue -Path $dhKey -Name 'ServerMinKeyBitLength'
         if ($null -eq $dh) { Add-Row -Area 'Key exchange' -Item 'Diffie-Hellman minimum key' -Setting 'Not set (Windows default)' -Severity 'Info' -Note 'Older Windows versions accept 1024-bit keys by default. Set ServerMinKeyBitLength to 2048 (0x800) to be sure.' }
         elseif ([int64]$dh -lt 2048) { Add-Row -Area 'Key exchange' -Item 'Diffie-Hellman minimum key' -Setting "$dh bits" -Severity 'Medium' -Note 'Set ServerMinKeyBitLength to 2048 (0x800) or more.' }
         else { Add-Row -Area 'Key exchange' -Item 'Diffie-Hellman minimum key' -Setting "$dh bits" -Severity 'OK' -Note '' }
 
         # ---- HSTS on HTTPS sites ----
         if ($iis) {
-            $iisVersion = Get-RegValue -Key 'HKLM:\SOFTWARE\Microsoft\InetStp' -Name 'VersionString'
+            $iisVersion = Get-RegValue -Path 'HKLM:\SOFTWARE\Microsoft\InetStp' -Name 'VersionString'
             $hstsSupported = $build -ge 16299
             foreach ($site in @($iis.SelectNodes('/configuration/system.applicationHost/sites/site'))) {
                 $https = @($site.SelectNodes("bindings/binding[@protocol='https']"))

@@ -106,22 +106,9 @@ begin {
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
     Register-OutputFormat -TypeName 'ServerGuard.DotNetSelfContainedApp'
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
     $groups = [ordered]@{}
-
-    # Runs the worker once for each set of servers, with the paths that were piped in for those servers.
-    # Apps from Get-IisApplication and services from Get-DotNetServiceIdentity are scanned on the server they came from.
-    function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
-        foreach ($key in $groups.Keys) {
-            $groupOptions = $Options.Clone()
-            $groupOptions.Path = @($groups[$key] | Select-Object -Unique)
-            $remoting = @{
-                ComputerName = @($key -split ',' | Where-Object { $_ }); Credential = $Credential; UseSSL = $UseSSL
-                ConfigurationName = $ConfigurationName; HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
-            }
-            Invoke-TargetScript -ScriptBlock $Block -Options $groupOptions @remoting
-        }
-    }
 
     #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
     $Worker = {
@@ -148,24 +135,7 @@ begin {
         $latin1 = [Text.Encoding]::GetEncoding(28591)
         $sigText = $latin1.GetString($signature)
 
-        function Get-Files([string]$Root) {
-            $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
-            $stack.Push($Root)
-            while ($stack.Count -gt 0) {
-                $dir = $stack.Pop()
-                $items = @()
-                try { $items = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) }
-                catch { Write-Verbose -Message "Skipped $dir ($($_.Exception.Message))"; continue }
-                foreach ($i in $items) {
-                    if ($i.PSIsContainer) {
-                        if ($i.Name -in $exclude) { continue }
-                        if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                        $stack.Push($i.FullName)
-                    }
-                    else { $i }
-                }
-            }
-        }
+#@include folders
 
         function Read-RuntimeConfig([string]$Json) {
             $Json = [regex]::Replace($Json, '(?m)^\s*//.*$', '')
@@ -252,7 +222,7 @@ begin {
 
         $seen = @{}
         foreach ($root in $roots) {
-            foreach ($file in @(Get-Files -Root $root)) {
+            foreach ($file in @(Get-FolderFile -Root $root -Exclude $exclude)) {
                 if ($seen.ContainsKey($file.FullName)) { continue }
                 $seen[$file.FullName] = $true
 
@@ -292,12 +262,10 @@ begin {
 process {
     if ($cancelled) { return }
     # Paths are kept per server, so piped apps and services are scanned where they are.
-    $key = @($ComputerName | Where-Object { $_ }) -join ','
-    if (-not $groups.Contains($key)) { $groups[$key] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
-    foreach ($p in @($Path)) { if ($p) { $groups[$key].Add($p) } }
+    Add-PathGroup -Groups $groups -ComputerName $ComputerName -Path $Path
 }
 
 end {
     if ($cancelled) { return }
-    Invoke-Worker -Block $Worker -Options @{ Exclude = $Exclude; IncludeFrameworkDependent = [bool]$IncludeFrameworkDependent } | Add-OutputType -TypeName 'ServerGuard.DotNetSelfContainedApp'
+    Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude; IncludeFrameworkDependent = [bool]$IncludeFrameworkDependent } | Add-OutputType -TypeName 'ServerGuard.DotNetSelfContainedApp'
 }

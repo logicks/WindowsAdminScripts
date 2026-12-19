@@ -109,26 +109,9 @@ begin {
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
     Register-OutputFormat -TypeName 'ServerGuard.DotNetInstall'
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
-
-    function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
-        $remoting = @{
-            ComputerName = $targets; Credential = $Credential; UseSSL = $UseSSL; ConfigurationName = $ConfigurationName
-            HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
-        }
-        Invoke-TargetScript -ScriptBlock $Block -Options $Options @remoting
-    }
-
-    function Read-JsonSource([string]$Source) {
-        if ($Source -match '^https?://') {
-            if ($PSVersionTable.PSVersion.Major -lt 6) {
-                [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            }
-            return Invoke-RestMethod -Uri $Source -UseBasicParsing
-        }
-        return (Get-Content -LiteralPath $Source -Raw | ConvertFrom-Json)
-    }
 
     #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
     $Worker = {
@@ -291,7 +274,7 @@ end {
         '4.6.2' = @{ End = [datetime]'2027-01-12'; Note = 'Move to .NET Framework 4.8 or 4.8.1.' }
     }
 
-    $results = @(Invoke-Worker -Block $Worker -Options @{})
+    $results = @(Invoke-RemoteWorker -Worker $Worker -ComputerName $targets -Stream @remoting -Options @{})
     foreach ($r in $results) {
         $channel = ''
         $phase = ''

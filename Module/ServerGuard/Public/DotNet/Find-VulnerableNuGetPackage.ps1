@@ -118,22 +118,9 @@ begin {
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
     Register-OutputFormat -TypeName 'ServerGuard.DotNetVulnerablePackage'
+    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
     $groups = [ordered]@{}
-
-    # Runs the worker once for each set of servers, with the paths that were piped in for those servers.
-    # Apps from Get-IisApplication and services from Get-DotNetServiceIdentity are scanned on the server they came from.
-    function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
-        foreach ($key in $groups.Keys) {
-            $groupOptions = $Options.Clone()
-            $groupOptions.Path = @($groups[$key] | Select-Object -Unique)
-            $remoting = @{
-                ComputerName = @($key -split ',' | Where-Object { $_ }); Credential = $Credential; UseSSL = $UseSSL
-                ConfigurationName = $ConfigurationName; HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
-            }
-            Invoke-TargetScript -ScriptBlock $Block -Options $groupOptions @remoting
-        }
-    }
 
     function Read-Json([string]$Uri) {
         if ($PSVersionTable.PSVersion.Major -lt 6) {
@@ -238,23 +225,11 @@ begin {
             return ($text | ConvertFrom-Json)
         }
 
-        $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
-        foreach ($r in $roots) { $stack.Push($r) }
-        $visited = @{}
-        while ($stack.Count -gt 0) {
-            $dir = $stack.Pop()
-            if ($visited.ContainsKey($dir)) { continue }
-            $visited[$dir] = $true
-            $items = @()
-            try { $items = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) }
-            catch { Write-Verbose -Message "Skipped $dir ($($_.Exception.Message))"; continue }
+#@include folders
 
-            $files = @($items | Where-Object { -not $_.PSIsContainer })
-            foreach ($d in @($items | Where-Object { $_.PSIsContainer })) {
-                if ($d.Name -in $exclude) { continue }
-                if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-                $stack.Push($d.FullName)
-            }
+        foreach ($folder in @(Get-FolderTree -Root $roots -Exclude $exclude)) {
+            $dir = $folder.Path
+            $files = $folder.Files
 
             $hasList = $false
             foreach ($f in $files) {
@@ -333,9 +308,7 @@ begin {
 process {
     if ($cancelled) { return }
     # Paths are kept per server, so piped apps and services are scanned where they are.
-    $key = @($ComputerName | Where-Object { $_ }) -join ','
-    if (-not $groups.Contains($key)) { $groups[$key] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
-    foreach ($p in @($Path)) { if ($p) { $groups[$key].Add($p) } }
+    Add-PathGroup -Groups $groups -ComputerName $ComputerName -Path $Path
 }
 
 end {
@@ -363,7 +336,7 @@ end {
     $minRank = [array]::IndexOf($severityNames, $MinimumSeverity)
 
     $options = @{ Exclude = $Exclude; DllNames = @($advisories.Keys) }
-    foreach ($pkg in @(Invoke-Worker -Block $Worker -Options $options)) {
+    foreach ($pkg in @(Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options $options)) {
         $id = $pkg.Package.ToLowerInvariant()
         $ver = ConvertTo-NuGetVersion -Text $pkg.Version
         $hits = @()
