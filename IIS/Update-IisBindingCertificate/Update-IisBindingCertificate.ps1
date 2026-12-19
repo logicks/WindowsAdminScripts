@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/IIS/Update-IisBindingCertificate.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Replaces a certificate on every IIS HTTPS binding that uses it, on one or more servers.
@@ -24,8 +27,12 @@
     Bindings that use the Centralized Certificate Store are not changed. Replace the .pfx file in the store
     instead.
 
+    Bindings can also be piped in from Get-IisBindingCertificate. Only the bindings piped in are changed, on the
+    servers they came from. Piped bindings that use different old certificates are all moved to the new one,
+    after one check of every server and one confirmation.
+
 .PARAMETER OldThumbprint
-    Thumbprint of the certificate to replace.
+    Thumbprint of the certificate to replace. Accepts the Thumbprint property of piped objects.
 
 .PARAMETER NewThumbprint
     Thumbprint of the new certificate. Not needed with -PfxPath: it is read from the file.
@@ -40,13 +47,18 @@
     The local machine store for the new certificate: My (default) or WebHosting.
 
 .PARAMETER Site
-    Optional. Only change bindings of these IIS sites.
+    Optional. Only change bindings of these IIS sites. Accepts the Site property of piped objects.
+
+.PARAMETER Binding
+    Optional. Only change these bindings, given as IIS binding information such as *:443:www.contoso.com.
+    Accepts the Binding property of piped objects.
 
 .PARAMETER Force
     Change the bindings even when the new certificate does not cover their host names.
 
 .PARAMETER ComputerName
-    Servers to update through PowerShell remoting. Without it the local server is updated.
+    Servers to update through PowerShell remoting. Without it the local server is updated. Accepts the
+    ComputerName property of piped objects.
 
 .PARAMETER Credential
     Optional. Domain account with local administrator rights on every target server.
@@ -58,10 +70,11 @@
     Optional remoting endpoint (session configuration). Default: microsoft.powershell.
 
 .PARAMETER LogFolder
-    Where the CSV log is written on the machine running the script.
+    Folder for the CSV audit log on the machine running the script. A log is written for every run that changes
+    something. Default: IisCertificateUpdateLogs in the current folder.
 
 .PARAMETER PassThru
-    Also return one object per binding.
+    With -WhatIf, also return the bindings that would change. After a change the results are always returned.
 
 .PARAMETER AcceptDisclaimer
     Skips the disclaimer prompt so the script can run unattended.
@@ -80,13 +93,18 @@
     .\Update-IisBindingCertificate.ps1 -OldThumbprint 4850EF5E0E203308991B524D3557DA8BE60BB5AB -NewThumbprint C328D89B74A84D5584483FF1A1E89BC328465D4E -Site 'Shop'
     Moves only the bindings of the Shop site.
 
+.EXAMPLE
+    Get-IisBindingCertificate -ComputerName $farm | Where-Object { $_.DaysLeft -lt 30 } | Update-IisBindingCertificate -NewThumbprint C328D89B74A84D5584483FF1A1E89BC328465D4E
+    Moves every binding on the farm whose certificate expires within 30 days to the new certificate.
+
 .NOTES
     Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
     and test it thoroughly in a non-production environment first.
 #>
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
 param(
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory = $true, ValueFromPipelineByPropertyName = $true)]
+    [Alias('Thumbprint')]
     [ValidatePattern('^[0-9A-Fa-f\s:]{40,}$')]
     [string]$OldThumbprint,
 
@@ -100,10 +118,16 @@ param(
     [ValidateSet('My', 'WebHosting')]
     [string]$CertificateStore = 'My',
 
+    [Parameter(ValueFromPipelineByPropertyName = $true)]
     [string[]]$Site,
+
+    [Parameter(ValueFromPipelineByPropertyName = $true)]
+    [string[]]$Binding,
 
     [switch]$Force,
 
+    [Parameter(ValueFromPipelineByPropertyName = $true)]
+    [Alias('Server', 'PSComputerName', 'CN')]
     [string[]]$ComputerName,
 
     [System.Management.Automation.PSCredential]$Credential,
@@ -112,17 +136,26 @@ param(
 
     [string]$ConfigurationName,
 
-    [string]$LogFolder = (Join-Path -Path (Get-Location).Path -ChildPath 'IisCertificateUpdateLogs'),
+    [string]$LogFolder,
 
     [switch]$PassThru,
 
     [switch]$AcceptDisclaimer
 )
 
-Set-StrictMode -Version 2.0
-$ErrorActionPreference = 'Stop'
+begin {
 
-$disclaimer = @"
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
+    $disclaimer = @"
 
 DISCLAIMER:
 This Sample Code is provided for the purpose of illustration only and is not
@@ -132,17 +165,161 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-if (-not $AcceptDisclaimer) {
     Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
     if ($response -notin @('Y', 'Yes')) {
         Write-Host "Script execution cancelled." -ForegroundColor Red
-        return
+        return $false
+    }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+
+function Invoke-RemoteWorker {
+    # Runs a worker script block on each computer: locally for this computer, through Invoke-Command for the rest.
+    # Every result gets a ComputerName property with the name the caller used, so it can be piped to the next
+    # command. Returns the results and the computers that did not answer.
+    param(
+        [string[]]$ComputerName,
+
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$Worker,
+
+        [hashtable]$Options = @{},
+
+        [System.Management.Automation.PSCredential]$Credential,
+
+        [switch]$UseSSL,
+
+        [string]$ConfigurationName
+    )
+    $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
+    $targets = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $remoteTargets = @($targets | Where-Object { $localNames -notcontains $_ })
+    if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
+        $name = @($targets | Where-Object { $localNames -contains $_ } | Select-Object -First 1)
+        $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
+        foreach ($r in @(& $Worker -Options $Options)) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
+            $results.Add($r)
+        }
+    }
+    if ($remoteTargets.Count -gt 0) {
+        $icm = @{ ComputerName = $remoteTargets; ScriptBlock = $Worker; ArgumentList = @(, $Options); ErrorAction = 'SilentlyContinue'; ErrorVariable = 'icmErrors' }
+        if ($Credential) { $icm.Credential = $Credential }
+        if ($UseSSL) { $icm.UseSSL = $true }
+        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
+        $remoteResults = @(Invoke-Command @icm)
+        foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+        foreach ($r in $remoteResults) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
+            $results.Add($r)
+        }
+        $answered = @($remoteResults | ForEach-Object { $_.PSComputerName })
+        foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
+    }
+    return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
     }
 }
 
-$remote = [bool]$ComputerName
-$OldThumbprint = ($OldThumbprint -replace '[\s:]', '').ToUpperInvariant()
+function Write-ResultLog {
+    # Writes the CSV audit log of a command that changes something: <BaseName>-<Stamp>.csv in the -LogFolder
+    # folder, with list properties joined by " | ". Returns the path of the file written.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+
+        [Parameter(Mandatory = $true)]
+        [string]$BaseName,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Stamp,
+
+        [object[]]$Rows = @(),
+
+        [Parameter(Mandatory = $true)]
+        [string[]]$Property
+    )
+    if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Path $Path -Force -WhatIf:$false -Confirm:$false | Out-Null }
+    $file = Join-Path -Path $Path -ChildPath "$BaseName-$Stamp.csv"
+    $columns = foreach ($p in $Property) { @{ Name = $p; Expression = [scriptblock]::Create("`$v = `$_.'$p'; if (`$v -is [array] -or `$v -is [System.Collections.IList]) { `$v -join ' | ' } else { `$v }") } }
+    $csv = @{ LiteralPath = $file; WhatIf = $false; Confirm = $false }
+    if ($PSVersionTable.PSVersion.Major -lt 6) { $csv.NoTypeInformation = $true }    # the default from PowerShell 6
+    $Rows | Select-Object -Property $columns | Export-Csv @csv
+    return $file
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.IisBindingUpdate' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.IisBindingUpdate</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.IisBindingUpdate</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Site</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Binding</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Action</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Before</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Now</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Site</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Binding</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Action</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Before</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Now</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+$accepted = Confirm-Disclaimer -Accepted:$AcceptDisclaimer
+Register-OutputFormat -TypeName 'WindowsAdminScripts.IisBindingUpdate'
+if (-not $accepted) { return }
+# What to change: one entry per old certificate, server and filter, from the parameters or the pipeline.
+$requests = New-Object -TypeName 'System.Collections.Generic.List[object]'
 if ($NewThumbprint) { $NewThumbprint = ($NewThumbprint -replace '[\s:]', '').ToUpperInvariant() }
 
 $pfxBase64 = ''
@@ -152,7 +329,7 @@ if ($PfxPath) {
     $probe = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2Collection
     try { $probe.Import($bytes, (New-Object -TypeName System.Net.NetworkCredential -ArgumentList @('', $PfxPassword)).Password, [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet) }
     catch { throw "$PfxPath could not be opened. Check the password. ($($_.Exception.GetBaseException().Message.Trim()))" }
-    $leaf = @($probe | Where-Object -FilterScript { $_.HasPrivateKey }) | Select-Object -First 1
+    $leaf = @($probe | Where-Object { $_.HasPrivateKey }) | Select-Object -First 1
     if (-not $leaf) { throw "$PfxPath has no certificate with a private key." }
     if ($NewThumbprint -and $NewThumbprint -ne $leaf.Thumbprint) { throw "-NewThumbprint is $NewThumbprint, but the certificate in $PfxPath is $($leaf.Thumbprint)." }
     $NewThumbprint = $leaf.Thumbprint
@@ -161,7 +338,6 @@ if ($PfxPath) {
     foreach ($c in $probe) { $c.Reset() }
 }
 if (-not $NewThumbprint) { throw 'Give the new certificate with -NewThumbprint or -PfxPath.' }
-if ($NewThumbprint -eq $OldThumbprint) { throw 'The old and new thumbprints are the same.' }
 
 #region Worker: runs on each target server (locally or through Invoke-Command) -------------------------------
 $Worker = {
@@ -174,7 +350,8 @@ $Worker = {
     $Old         = [string]$Options['Old']
     $New         = [string]$Options['New']
     $Store       = [string]$Options['Store']
-    $Sites       = [string[]]@($Options['Sites'] | Where-Object -FilterScript { $_ })
+    $Sites       = [string[]]@($Options['Sites'] | Where-Object { $_ })
+    $Bindings    = [string[]]@($Options['Bindings'] | Where-Object { $_ })
     $Force       = [bool]$Options['Force']
     $PfxBase64   = [string]$Options['Pfx']
     $PfxPassword = $Options['PfxPassword']
@@ -271,7 +448,7 @@ $Worker = {
         # machine.config and the root web.config apply to every app, so every app pool needs the key.
         # A web.config belongs to the app whose folder contains it (the deepest match wins).
         $frameworkRoot = Join-Path -Path $env:windir -ChildPath 'Microsoft.NET\'
-        if ($File.StartsWith($frameworkRoot, [StringComparison]::OrdinalIgnoreCase)) { return @($poolAccounts.Values | Where-Object -FilterScript { $_ }) }
+        if ($File.StartsWith($frameworkRoot, [StringComparison]::OrdinalIgnoreCase)) { return @($poolAccounts.Values | Where-Object { $_ }) }
         $dir = Split-Path -Path $File -Parent
         $best = $null
         foreach ($a in $apps) {
@@ -287,9 +464,8 @@ $Worker = {
             $warnings.Add("The app pool '$($best.Pool)' for $File is not defined in IIS. Use -GrantAccount for the account that reads it.")
             return @()
         }
-        return @($poolAccounts[$best.Pool] | Where-Object -FilterScript { $_ })
+        return @($poolAccounts[$best.Pool] | Where-Object { $_ })
     }
-
 
     # ---- HTTPS bindings and their certificates ----
     function Get-HttpsBindings {
@@ -328,7 +504,7 @@ $Worker = {
         foreach ($c in $candidates) {
             $text = @(& netsh.exe http show sslcert $c 2>$null)
             if ($LASTEXITCODE -ne 0) { continue }
-            $values = @($text | Where-Object -FilterScript { $_ -match '^\s{2,}\S.*?:\s' } | ForEach-Object -Process { ($_ -split ':\s', 2)[1].Trim() })
+            $values = @($text | Where-Object { $_ -match '^\s{2,}\S.*?:\s' } | ForEach-Object { ($_ -split ':\s', 2)[1].Trim() })
             $hashIndex = -1
             for ($k = 0; $k -lt $values.Count; $k++) { if ($values[$k] -match '^[0-9A-Fa-f]{40,}$') { $hashIndex = $k; break } }
             if ($hashIndex -lt 0) { continue }
@@ -353,7 +529,7 @@ $Worker = {
     function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
         # Reads the DNS names from the Subject Alternative Name extension (DER: SEQUENCE of GeneralName, dNSName is [2]).
         $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+        $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
         if ($ext) {
             $d = $ext.RawData
             function Read-Length([byte[]]$Data, [ref]$Pos) {
@@ -422,7 +598,7 @@ $Worker = {
             try {
                 $chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
                 if (-not $chain.Build($cert)) {
-                    $status = @($chain.ChainStatus | ForEach-Object -Process { $_.Status.ToString() } | Where-Object -FilterScript { $_ -notin @('NotTimeValid', 'RevocationStatusUnknown', 'OfflineRevocation') } | Select-Object -Unique)
+                    $status = @($chain.ChainStatus | ForEach-Object { $_.Status.ToString() } | Where-Object { $_ -notin @('NotTimeValid', 'RevocationStatusUnknown', 'OfflineRevocation') } | Select-Object -Unique)
                     if ($status.Count -gt 0) { $f.Add(@('Medium', "The certificate chain is not trusted on this server ($($status -join ', ')). Install the intermediate certificates.")) }
                 }
             }
@@ -436,6 +612,7 @@ $Worker = {
         $list = New-Object -TypeName 'System.Collections.Generic.List[object]'
         foreach ($b in @(Get-HttpsBindings)) {
             if ($Sites.Count -gt 0 -and $Sites -notcontains $b.Site) { continue }
+            if ($Bindings.Count -gt 0 -and $Bindings -notcontains "$($b.Site)|$($b.BindingInformation)") { continue }
             $httpSys = Get-HttpSysCertificate -Binding $b
             $usesOld = ($b.ConfigHash -eq $Old) -or ($httpSys.Hash -eq $Old)
             if (-not $usesOld) { continue }
@@ -471,21 +648,14 @@ $Worker = {
             # Not imported yet (a check run): open the file in memory to check it.
             $mem = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2Collection
             $mem.Import([Convert]::FromBase64String($PfxBase64), (New-Object -TypeName System.Net.NetworkCredential -ArgumentList @('', $PfxPassword)).Password, [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
-            $pfxCert = @($mem | Where-Object -FilterScript { $_.HasPrivateKey }) | Select-Object -First 1
+            $pfxCert = @($mem | Where-Object { $_.HasPrivateKey }) | Select-Object -First 1
         }
 
-        $pfxCert = $null
-        if (-not $cert -and $PfxBase64) {
-            # Not imported yet (a check run): open the file in memory to check it.
-            $mem = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2Collection
-            $mem.Import([Convert]::FromBase64String($PfxBase64), (New-Object -TypeName System.Net.NetworkCredential -ArgumentList @('', $PfxPassword)).Password, [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
-            $pfxCert = @($mem | Where-Object -FilterScript { $_.HasPrivateKey }) | Select-Object -First 1
-        }
 
         # Check the new certificate for every binding it will serve.
         $problems = New-Object -TypeName 'System.Collections.Generic.List[string]'
         if (-not $cert -and -not $PfxBase64) { $problems.Add("The new certificate $New is not in the LocalMachine\$Store store. Import it first, or use -PfxPath.") }
-        $hostNames = @($targets | Where-Object -FilterScript { $_.HostName -and -not $_.Ccs } | ForEach-Object -Process { $_.HostName } | Select-Object -Unique)
+        $hostNames = @($targets | Where-Object { $_.HostName -and -not $_.Ccs } | ForEach-Object { $_.HostName } | Select-Object -Unique)
         if ($cert -or $pfxCert) {
             $check = Test-Certificate -Thumbprint $New -Store $Store -HostName '' -WarningDays 0 -Certificate $(if ($cert) { $cert } else { $pfxCert })
             $out.Certificate = "$($check.Subject), expires $($check.NotAfter.ToString('yyyy-MM-dd'))"
@@ -500,16 +670,16 @@ $Worker = {
         foreach ($t in $targets) {
             $t.Action = if ($t.Ccs) { 'Skipped: uses the Centralized Certificate Store' } else { 'Will update' }
         }
-        if ($targets.Count -eq 0) { $warnings.Add("No HTTPS binding uses the certificate $Old$(if ($Sites.Count -gt 0) { " in the sites $($Sites -join ', ')" }).") }
+        if ($targets.Count -eq 0) { $warnings.Add("No HTTPS binding uses the certificate $Old$(if ($Bindings.Count -gt 0) { ' among the bindings given' } elseif ($Sites.Count -gt 0) { " in the sites $($Sites -join ', ')" }).") }
         if ($problems.Count -gt 0) { throw ($problems -join ' ') }
 
-        if ($Mode -eq 'Apply' -and @($targets | Where-Object -FilterScript { -not $_.Ccs }).Count -gt 0) {
+        if ($Mode -eq 'Apply' -and @($targets | Where-Object { -not $_.Ccs }).Count -gt 0) {
             # Back up applicationHost.config and the HTTP.sys settings.
             $backup = Join-Path -Path $env:ProgramData -ChildPath "UpdateIisBindingCertificate\$Stamp"
             New-Item -ItemType Directory -Path $backup -Force -WhatIf:$false -Confirm:$false | Out-Null
             & icacls.exe $backup '/inheritance:r' '/grant:r' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
             Copy-Item -LiteralPath $iis.BaseURI.Replace('file:///', '').Replace('/', '\') -Destination $backup -Force -WhatIf:$false -Confirm:$false
-            $targets | ForEach-Object -Process { [pscustomobject]@{ Site = $_.Site; Binding = $_.Binding; ConfigHash = $_.Info.ConfigHash; HttpSysKey = $_.HttpSys.Key; HttpSysHash = $_.HttpSys.Hash; HttpSysStore = $_.HttpSys.Store } } |
+            $targets | ForEach-Object { [pscustomobject]@{ Site = $_.Site; Binding = $_.Binding; ConfigHash = $_.Info.ConfigHash; HttpSysKey = $_.HttpSys.Key; HttpSysHash = $_.HttpSys.Hash; HttpSysStore = $_.HttpSys.Store } } |
                 ConvertTo-Json | Set-Content -LiteralPath (Join-Path -Path $backup -ChildPath 'bindings.json') -Encoding UTF8 -WhatIf:$false -Confirm:$false
             $out.Backup = $backup
 
@@ -519,9 +689,9 @@ $Worker = {
             $sm = New-Object -TypeName Microsoft.Web.Administration.ServerManager
             try {
                 $newHash = [byte[]]@(for ($i = 0; $i -lt $New.Length; $i += 2) { [Convert]::ToByte($New.Substring($i, 2), 16) })
-                foreach ($t in @($targets | Where-Object -FilterScript { -not $_.Ccs })) {
+                foreach ($t in @($targets | Where-Object { -not $_.Ccs })) {
                     $siteObj = $sm.Sites[$t.Site]
-                    $binding = $siteObj.Bindings | Where-Object -FilterScript { $_.Protocol -eq 'https' -and $_.BindingInformation -eq $t.Binding } | Select-Object -First 1
+                    $binding = $siteObj.Bindings | Where-Object { $_.Protocol -eq 'https' -and $_.BindingInformation -eq $t.Binding } | Select-Object -First 1
                     if (-not $binding) { $t.Action = 'Failed: binding not found by the IIS API'; continue }
                     $binding.CertificateHash = $newHash
                     $binding.CertificateStoreName = $Store
@@ -533,7 +703,7 @@ $Worker = {
 
             # HTTP.sys: update any SSL setting that still has the old certificate.
             Start-Sleep -Seconds 2
-            foreach ($t in @($targets | Where-Object -FilterScript { $_.Action -eq 'Updated' })) {
+            foreach ($t in @($targets | Where-Object { $_.Action -eq 'Updated' })) {
                 $now = Get-HttpSysCertificate -Binding $t.Info
                 if ($now.Hash -eq $New) { continue }
                 $appId = if ($now.AppId) { $now.AppId } else { '{4dc3e181-e14b-4a21-b022-59fc669b0914}' }    # IIS
@@ -555,73 +725,100 @@ $Worker = {
 }
 #endregion
 
-#region Main --------------------------------------------------------------------------------------------------
-function Invoke-OnTargets([hashtable]$Options) {
-    if (-not $remote) { return , @(& $Worker -Options $Options) }
-    $icm = @{
-        ComputerName  = $ComputerName
-        ScriptBlock   = $Worker
-        ArgumentList  = @(, $Options)
-        ErrorAction   = 'SilentlyContinue'
-        ErrorVariable = 'icmErrors'
-    }
-    if ($Credential) { $icm.Credential = $Credential }
-    if ($UseSSL) { $icm.UseSSL = $true }
-    if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-    $results = @(Invoke-Command @icm)
-    foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-    return , $results
-}
-
-function Get-MissingTargets([object[]]$Results) {
-    if (-not $remote) { return @() }
-    $answered = @($Results | ForEach-Object -Process { $_.PSComputerName })
-    @($ComputerName | Where-Object -FilterScript { $answered -notcontains $_ })
-}
-
 function Show-Results([object[]]$Results) {
     foreach ($r in $Results) {
         Write-Host -Object ''
-        Write-Host -Object "=== $($r.Server)$(if ($r.Certificate) { " new certificate: $($r.Certificate)" }) ===" -ForegroundColor Cyan
+        Write-Host -Object "=== $($r.ComputerName) certificate $($r.Old)$(if ($r.Certificate) { " to $($r.Certificate)" }) ===" -ForegroundColor Cyan
         if ($r.Error) { Write-Host -Object "Error: $($r.Error)" -ForegroundColor Red }
-        if (@($r.Bindings).Count -gt 0) { $r.Bindings | Format-Table -AutoSize -Wrap -Property Site, Binding, Action, Before, Now | Out-String -Width 220 | Write-Host }
-        if ($r.Imported) { Write-Host -Object '  The new certificate was imported.' }
-        if ($r.Backup) { Write-Host -Object "  Backup: $($r.Backup)" }
+        if (@($r.Bindings).Count -gt 0) { $r.Bindings | Format-Table -AutoSize -Wrap -Property Site, Binding, Action, Before | Out-String -Width 220 | Write-Host }
         foreach ($w in $r.Warnings) { Write-Host -Object "  $w" -ForegroundColor DarkYellow }
     }
 }
 
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$baseOptions = @{ Old = $OldThumbprint; New = $NewThumbprint; Store = $CertificateStore; Sites = $Site; Force = [bool]$Force; Stamp = $stamp; Pfx = $pfxBase64; PfxPassword = $PfxPassword }
-$targetsText = if ($remote) { $ComputerName -join ', ' } else { "$env:COMPUTERNAME (local)" }
-Write-Host -Object "Checking $targetsText ..." -ForegroundColor Cyan
-$options = $baseOptions.Clone(); $options.Mode = 'Discover'
-$discovered = Invoke-OnTargets -Options $options
-Show-Results -Results $discovered
-$missing = @(Get-MissingTargets -Results $discovered)
-foreach ($m in $missing) { Write-Warning -Message "$m did not answer." }
-$failed = @($missing) + @($discovered | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { $_.Server })
-if ($failed.Count -gt 0) { throw "Nothing was changed. Fix the problems on: $($failed -join ', ')." }
-$count = @($discovered | ForEach-Object -Process { @($_.Bindings) } | Where-Object -FilterScript { $_.Action -eq 'Will update' }).Count
-if ($count -eq 0) { Write-Host -Object 'Nothing to change.'; return }
-
-if (-not $PSCmdlet.ShouldProcess($targetsText, "Move $count HTTPS bindings from certificate $OldThumbprint to $NewThumbprint")) {
-    if ($PassThru) { $discovered | ForEach-Object -Process { $_.Bindings } }
-    return
+function Invoke-Batches([string]$Mode) {
+    # Runs the worker for every batch. Returns the results, each with the old thumbprint, and the servers that
+    # did not answer.
+    $all = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    foreach ($batch in $batches) {
+        $options = @{ Mode = $Mode; Old = $batch.Old; New = $NewThumbprint; Store = $CertificateStore; Sites = $batch.Sites; Bindings = $batch.Bindings; Force = [bool]$Force; Stamp = $stamp; Pfx = $pfxBase64; PfxPassword = $PfxPassword }
+        $run = Invoke-RemoteWorker -ComputerName $batch.Computers -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+        foreach ($r in $run.Results) { $r | Add-Member -NotePropertyName Old -NotePropertyValue $batch.Old -Force; $all.Add($r) }
+        foreach ($m in $run.Missing) { $missing.Add($m) }
+    }
+    return [pscustomobject]@{ Results = $all.ToArray(); Missing = @($missing | Select-Object -Unique) }
+}
 }
 
-$options = $baseOptions.Clone(); $options.Mode = 'Apply'
-$applied = Invoke-OnTargets -Options $options
-Show-Results -Results $applied
+process {
+    if (-not $accepted) { return }
+    $old = ($OldThumbprint -replace '[\s:]', '').ToUpperInvariant()
+    if ($old -eq $NewThumbprint) {
+        Write-Warning -Message "$(if ($Site) { "$($Site -join ', ') " })$($Binding -join ', ') already uses the new certificate $NewThumbprint."
+        return
+    }
+    $names = if ($ComputerName) { @($ComputerName) } else { @('') }
+    $pairs = @()
+    if ($Binding) {
+        if (-not $Site -or @($Site).Count -ne 1) { throw '-Binding needs exactly one -Site, the site the bindings belong to.' }
+        $pairs = @($Binding | ForEach-Object { "$($Site[0])|$_" })
+    }
+    foreach ($c in $names) { $requests.Add([pscustomobject]@{ Old = $old; Computer = $c; Sites = @($Site | Where-Object { $_ }); Bindings = $pairs }) }
+}
 
-$rows = @($applied | ForEach-Object -Process { @($_.Bindings) })
-if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force | Out-Null }
-$logFile = Join-Path -Path $LogFolder -ChildPath "IisCertificateUpdate-$stamp.csv"
-$rows | Select-Object -Property Server, Site, Binding, HostName, Action, Before, Now | Export-Csv -LiteralPath $logFile -NoTypeInformation
-Write-Host -Object ''
-Write-Host -Object "Log: $logFile. The old certificate is still in the store. Remove it when you no longer need it." -ForegroundColor Cyan
-if ($PassThru) { $rows }
+end {
+    if (-not $accepted -or $requests.Count -eq 0) { return }
+    # One batch per old certificate and filter, with every server that has that filter, so a farm is one batch.
+    $merged = [ordered]@{}
+    foreach ($g in @($requests | Group-Object -Property Old, Computer)) {
+        $first = $g.Group[0]
+        $bindings = @($g.Group | ForEach-Object { $_.Bindings } | Where-Object { $_ } | Select-Object -Unique | Sort-Object)
+        # A request with no binding filter covers every binding of its sites, so the filter is dropped.
+        if (@($g.Group | Where-Object { @($_.Bindings).Count -eq 0 }).Count -gt 0) { $bindings = @() }
+        $sites = @($g.Group | ForEach-Object { $_.Sites } | Where-Object { $_ } | Select-Object -Unique | Sort-Object)
+        if (@($g.Group | Where-Object { @($_.Sites).Count -eq 0 }).Count -gt 0) { $sites = @() }
+        $key = "$($first.Old)/$($sites -join ',')/$($bindings -join ',')"
+        if (-not $merged.Contains($key)) { $merged[$key] = [pscustomobject]@{ Old = $first.Old; Sites = $sites; Bindings = $bindings; Computers = New-Object -TypeName 'System.Collections.Generic.List[string]' } }
+        if ($first.Computer) { $merged[$key].Computers.Add($first.Computer) }
+    }
+    $batches = @($merged.Values)
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $servers = @($batches | ForEach-Object { $_.Computers } | Select-Object -Unique)
+    $targetsText = if ($servers.Count -gt 0) { $servers -join ', ' } else { "$env:COMPUTERNAME (local)" }
+    Write-Host -Object "Checking $targetsText ..." -ForegroundColor Cyan
 
-$failed = @(Get-MissingTargets -Results $applied) + @($applied | Where-Object -FilterScript { $_.Error -or @($_.Bindings | Where-Object -FilterScript { $_.Action -like 'Failed*' }).Count -gt 0 } | ForEach-Object -Process { $_.Server })
-if ($failed.Count -gt 0) { throw "The update did not complete on: $(($failed | Select-Object -Unique) -join ', '). The backup folder on each server has the old applicationHost.config and HTTP.sys settings." }
-#endregion
+    $discovered = Invoke-Batches -Mode 'Discover'
+    Show-Results -Results $discovered.Results
+    foreach ($m in $discovered.Missing) { Write-Warning -Message "$m did not answer." }
+    $failed = @($discovered.Missing) + @($discovered.Results | Where-Object { $_.Error } | ForEach-Object { $_.ComputerName })
+    if ($failed.Count -gt 0) { throw "Nothing was changed. Fix the problems on: $(($failed | Select-Object -Unique) -join ', ')." }
+    $count = @($discovered.Results | ForEach-Object { @($_.Bindings) } | Where-Object { $_.Action -eq 'Will update' }).Count
+    if ($count -eq 0) { Write-Host -Object 'Nothing to change.'; return }
+
+    $olds = @($batches | ForEach-Object { $_.Old } | Select-Object -Unique)
+    if (-not $PSCmdlet.ShouldProcess($targetsText, "Move $count HTTPS bindings from certificate $($olds -join ', ') to $NewThumbprint")) {
+        if ($PassThru) {
+            foreach ($r in $discovered.Results) {
+                foreach ($b in @($r.Bindings)) { [pscustomobject]@{ PSTypeName = 'WindowsAdminScripts.IisBindingUpdate'; ComputerName = $r.ComputerName; Site = $b.Site; Binding = $b.Binding; HostName = $b.HostName; Action = $b.Action; Before = $b.Before; Now = $b.Now } }
+            }
+        }
+        return
+    }
+
+    $applied = Invoke-Batches -Mode 'Apply'
+    $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    foreach ($r in $applied.Results) {
+        if ($r.Error) { Write-Host -Object "$($r.ComputerName): Error: $($r.Error)" -ForegroundColor Red }
+        if ($r.Imported) { Write-Host -Object "$($r.ComputerName): the new certificate was imported." }
+        if ($r.Backup) { Write-Host -Object "$($r.ComputerName): backup in $($r.Backup)" }
+        foreach ($w in $r.Warnings) { Write-Host -Object "$($r.ComputerName): $w" -ForegroundColor DarkYellow }
+        foreach ($b in @($r.Bindings)) { $rows.Add([pscustomobject]@{ PSTypeName = 'WindowsAdminScripts.IisBindingUpdate'; ComputerName = $r.ComputerName; Site = $b.Site; Binding = $b.Binding; HostName = $b.HostName; Action = $b.Action; Before = $b.Before; Now = $b.Now }) }
+    }
+    if (-not $LogFolder) { $LogFolder = Join-Path -Path (Get-Location).Path -ChildPath 'IisCertificateUpdateLogs' }
+    $logFile = Write-ResultLog -Path $LogFolder -BaseName 'IisCertificateUpdate' -Stamp $stamp -Rows $rows.ToArray() -Property ComputerName, Site, Binding, HostName, Action, Before, Now
+    Write-Host -Object "Log: $logFile. The old certificate is still in the store. Remove it when you no longer need it." -ForegroundColor Cyan
+    $rows
+
+    $failed = @($applied.Missing) + @($applied.Results | Where-Object { $_.Error -or @($_.Bindings | Where-Object { $_.Action -like 'Failed*' }).Count -gt 0 } | ForEach-Object { $_.ComputerName })
+    if ($failed.Count -gt 0) { throw "The update did not complete on: $(($failed | Select-Object -Unique) -join ', '). The backup folder on each server has the old applicationHost.config and HTTP.sys settings." }
+}

@@ -40,22 +40,26 @@ Changing the keys signs users out, so plan for a short outage. Patch Windows and
 - If the second phase doesn't finish on every server, the script ends with an error after it writes the log. A scheduled task or pipeline can use that to tell the rotation is incomplete.
 - A web farm rotation through `-ComputerName` can be resumed. Fix the cause and run the same command again for all members from the same folder, or with the same `-LogFolder`. The script keeps a small links file next to the log. It holds hashes only, no keys, and tells the script which members already have the new key. Every member then gets the same new key.
 
+## Pipeline and log
+
+Pipe elements from [Get-MachineKey.ps1](../Get-MachineKey) or [Test-MachineKeyExposure.ps1](../Test-MachineKeyExposure) to rotate only those elements, on the servers they came from. Elements that were not piped keep their keys, even in the same file. With `-WebFarm` every server in the run gets the same new keys. Server names can be piped too.
+
+The script returns one object per element with what it did and the run name, and always writes a CSV log to `-LogFolder`. The log holds key ids, not keys.
+
 ## Undoing a rotation
 
-Every run that changes files gets a name, which is its timestamp, such as `20261216-154812`. The script prints it at the end with the command to undo that run. The backups for the run are in `%ProgramData%\MachineKeyRotation\<run>` on each server, with a small manifest that records where each file came from.
+Every run that changes files gets a name, which is its timestamp, such as `20261216-154812`. The script prints it at the end with the command to undo that run. The backups for the run are in `%ProgramData%\MachineKeyRotation\<run>` on each server, with a small manifest that records where each file came from. [Get-MachineKeyBackup.ps1](../Get-MachineKeyBackup) lists the runs, and [Restore-MachineKeyBackup.ps1](../Restore-MachineKeyBackup) puts the files of a run back.
 
 ```powershell
 # List the backup runs on each server
-.\Rotate-MachineKey.ps1 -ComputerName 'WEB01.contoso.com', 'WEB02.contoso.com' -ListBackups
+.\Get-MachineKeyBackup.ps1 -ComputerName 'WEB01.contoso.com', 'WEB02.contoso.com'
 
 # Check, then restore the files from one run on both servers
-.\Rotate-MachineKey.ps1 -ComputerName 'WEB01.contoso.com', 'WEB02.contoso.com' -Revert 20261216-154812 -WhatIf
-.\Rotate-MachineKey.ps1 -ComputerName 'WEB01.contoso.com', 'WEB02.contoso.com' -Revert 20261216-154812
+.\Restore-MachineKeyBackup.ps1 -ComputerName 'WEB01.contoso.com', 'WEB02.contoso.com' -Run 20261216-154812 -WhatIf
+.\Restore-MachineKeyBackup.ps1 -ComputerName 'WEB01.contoso.com', 'WEB02.contoso.com' -Run 20261216-154812
 ```
 
-`-Revert` puts back the whole files from that run, so the old keys come back. It checks every server first. If a backup is damaged, a file was changed after the rotation, or the servers don't have the same number of backups for that run, nothing is restored on any server. Add `-Force` to restore a changed file anyway, which loses the change. Files that are already restored are skipped, so you can run the same command again after a failure. Use `-Revert Latest` for the newest run that every listed server has, and `-Path` to restore only some of the files. If a file was rotated again in a later run, revert the later run first.
-
-A revert signs users out again. If you rotated because the old keys may have leaked, a revert exposes them again. The backups hold the old keys, so delete the run folders once you know you won't need them. With `-WebFarm -KeyFile` each server runs on its own, so each one gets its own run name. Revert those servers one at a time, on each server. Backups made by older versions of the script have no manifest. `-ListBackups` shows them, but you have to restore them by hand.
+A restore signs users out again. If you rotated because the old keys may have leaked, a restore exposes them again. The backups hold the old keys, so delete the run folders once you know you won't need them.
 
 ## Requirements
 
@@ -83,11 +87,11 @@ Microsoft's documentation:
 
 ## Recommended steps for a web farm
 
-1. **Discover first.** Run the script with `-WhatIf -PassThru` and without `-Path` to list every `<machineKey>` element it can read on each server. Discovery reports what is in each configuration file. It doesn't tell you which element each app inherits or uses. Read the warnings and any skipped entries before you go on.
+1. **Discover first.** Run [Get-MachineKey.ps1](../Get-MachineKey) to list every `<machineKey>` element it can read on each server, with a key id for each. Discovery reports what is in each configuration file. It doesn't tell you which element each app inherits or uses. Read the warnings and any notes before you go on.
 
    ```powershell
    $farm = @('WEB01.contoso.com', 'WEB02.contoso.com')
-   .\Rotate-MachineKey.ps1 -WebFarm -ComputerName $farm -WhatIf -PassThru
+   .\Get-MachineKey.ps1 -ComputerName $farm
    ```
 
 2. **Confirm what each app uses.** For each app you plan to rotate, check where its key really comes from on every server. Check that the key ids match on the servers that should share a key. With `-WebFarm` the script also warns when a key is only on some of the servers.
@@ -96,7 +100,7 @@ Microsoft's documentation:
 
    ```powershell
    $paths = @('C:\inetpub\MyApp\web.config')
-   .\Rotate-MachineKey.ps1 -WebFarm -ComputerName $farm -Path $paths -WhatIf -PassThru
+   .\Rotate-MachineKey.ps1 -WebFarm -ComputerName $farm -Path $paths -WhatIf
    .\Rotate-MachineKey.ps1 -WebFarm -ComputerName $farm -Path $paths
    ```
 
@@ -106,7 +110,7 @@ Some things to know about `-Path`:
 - With `-Path` the script doesn't look at `machine.config` or the root `web.config`. If an app takes its key from the root `web.config`, pointing `-Path` at the app's own `web.config` rotates nothing.
 - Leave `-Path` out of the real run only when you have checked that every element found on every server should be rotated. That includes the .NET Framework files, which affect every app on the server.
 
-If WinRM isn't available, run `-WhatIf -PassThru` on each server for the inventory. Then run `-WebFarm -KeyFile` on each server in turn, with the same `-Path`.
+If WinRM isn't available, run `Get-MachineKey.ps1` on each server for the inventory. Then run `-WebFarm -KeyFile` on each server in turn, with the same `-Path`.
 
 If several servers use one `web.config` on a file share, rotate it once. A remote session can't reach the share, so discovery only warns about it and a UNC `-Path` stops the run. Use `-WebFarm -KeyFile` instead. The first server rotates the shared file and the others report it as already rotated.
 
@@ -118,13 +122,16 @@ If several servers use one `web.config` on a file share, rotate it once. A remot
 
 # Web farm: inventory every member first, then rotate only the files you confirmed
 $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
-.\Rotate-MachineKey.ps1 -ComputerName $farm -WebFarm -WhatIf -PassThru
+.\Get-MachineKey.ps1 -ComputerName $farm
 .\Rotate-MachineKey.ps1 -ComputerName $farm -WebFarm -Path 'C:\inetpub\MyApp\web.config'
+
+# Rotate only the keys that are on Microsoft's list of disclosed keys
+.\Get-MachineKey.ps1 -ComputerName $farm | .\Test-MachineKeyExposure.ps1 | Where-Object { $_.Disclosed } | .\Rotate-MachineKey.ps1 -WebFarm
 
 # No remoting: run this on each farm member, with the key file on an admin only share
 .\Rotate-MachineKey.ps1 -WebFarm -KeyFile '\\FILESERVER\MachineKeyRotation$\farmkeys.json' -Path 'C:\inetpub\MyApp\web.config'
 
-# List the backups, then undo a rotation on every member
-.\Rotate-MachineKey.ps1 -ComputerName $farm -ListBackups
-.\Rotate-MachineKey.ps1 -ComputerName $farm -Revert Latest -WhatIf
+# List the backups, then undo the newest rotation on every member
+.\Get-MachineKeyBackup.ps1 -ComputerName $farm
+.\Restore-MachineKeyBackup.ps1 -ComputerName $farm -WhatIf
 ```

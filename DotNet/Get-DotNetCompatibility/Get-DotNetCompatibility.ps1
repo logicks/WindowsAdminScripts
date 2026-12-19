@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/DotNet/Get-DotNetCompatibility.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Finds .NET processes and applications that run on a runtime older than a target version.
@@ -145,7 +148,17 @@ param (
     [switch]$AcceptDisclaimer
 )
 
-$disclaimer = @"
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
+    $disclaimer = @"
 
 DISCLAIMER:
 This Sample Code is provided for the purpose of illustration only and is not
@@ -155,13 +168,19 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-if (-not $AcceptDisclaimer) {
     Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
     if ($response -notin @('Y', 'Yes')) {
         Write-Host "Script execution cancelled." -ForegroundColor Red
-        return
+        return $false
     }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+#endregion
+
+if (-not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)) {
+    return
 }
 
 #region Helpers
@@ -211,7 +230,7 @@ function Get-InstalledFrameworkVersion {
     foreach ($entry in $map) {
         if ($release -ge $entry.Release) {
             return [PSCustomObject]@{
-                Version = ConvertTo-DotNetVersion $entry.Version
+                Version = ConvertTo-DotNetVersion -Text $entry.Version
                 Display = $entry.Version
                 Release = $release
             }
@@ -227,8 +246,8 @@ function Get-InstalledDotNetRuntimes {
     $roots = @()
     $programFiles = $env:ProgramW6432
     if (-not $programFiles) { $programFiles = $env:ProgramFiles }
-    if ($programFiles) { $roots += Join-Path $programFiles 'dotnet\shared' }
-    if (${env:ProgramFiles(x86)}) { $roots += Join-Path ${env:ProgramFiles(x86)} 'dotnet\shared' }
+    if ($programFiles) { $roots += Join-Path -Path $programFiles -ChildPath 'dotnet\shared' }
+    if (${env:ProgramFiles(x86)}) { $roots += Join-Path -Path ${env:ProgramFiles(x86)} -ChildPath 'dotnet\shared' }
 
     $runtimes = @{}
     foreach ($root in $roots) {
@@ -246,7 +265,7 @@ function Get-InstalledDotNetRuntimes {
 
         # Use the 64-bit install when it exists. Fall back to the x86 one otherwise.
         if ($runtimes.Count -gt 0) {
-            Write-Verbose "Using runtimes under $root"
+            Write-Verbose -Message "Using runtimes under $root"
             break
         }
     }
@@ -274,8 +293,8 @@ function Resolve-FrameworkVersion {
     $pickMinorThenPatch = {
         param ($set)
         if (-not $set) { return $null }
-        $minor = ($set | Sort-Object Minor | Select-Object -First 1).Minor
-        $sameMinor = $set | Where-Object { $_.Minor -eq $minor } | Sort-Object Build
+        $minor = ($set | Sort-Object -Property Minor | Select-Object -First 1).Minor
+        $sameMinor = $set | Where-Object { $_.Minor -eq $minor } | Sort-Object -Property Build
         if ($ApplyPatches) { $sameMinor | Select-Object -Last 1 } else { $sameMinor | Select-Object -First 1 }
     }
 
@@ -292,7 +311,7 @@ function Resolve-FrameworkVersion {
         }
         'Major' {
             if ($sameMajor) { return & $pickMinorThenPatch $sameMajor }
-            $major = ($candidates | Sort-Object Major | Select-Object -First 1).Major
+            $major = ($candidates | Sort-Object -Property Major | Select-Object -First 1).Major
             return & $pickMinorThenPatch @($candidates | Where-Object { $_.Major -eq $major })
         }
         'LatestMinor' {
@@ -302,7 +321,7 @@ function Resolve-FrameworkVersion {
             return $candidates | Sort-Object | Select-Object -Last 1
         }
         default {
-            Write-Warning "Unknown rollForward value '$RollForward'. Treating it as Disable."
+            Write-Warning -Message "Unknown rollForward value '$RollForward'. Treating it as Disable."
             return $candidates | Where-Object { $_ -eq $Requested } | Select-Object -First 1
         }
     }
@@ -352,7 +371,7 @@ function Get-DotNetProcesses {
             Write-Host "Installed .NET Framework: $($framework.Display) (Release $($framework.Release))"
         }
         else {
-            Write-Warning "Could not read the .NET Framework 4.x Release value from the registry."
+            Write-Warning -Message "Could not read the .NET Framework 4.x Release value from the registry."
         }
     }
 
@@ -369,7 +388,7 @@ function Get-DotNetProcesses {
         }
         catch {
             $skipped++
-            Write-Verbose "Cannot read modules of $($process.ProcessName) ($($process.Id)): $($_.Exception.Message)"
+            Write-Verbose -Message "Cannot read modules of $($process.ProcessName) ($($process.Id)): $($_.Exception.Message)"
             continue
         }
         if ($modules.Count -eq 0) { continue }
@@ -406,7 +425,7 @@ function Get-DotNetProcesses {
                 }
                 $display = $versionCache[$runtimePath] -replace '\+.*$', ''
             }
-            $version = ConvertTo-DotNetVersion $display
+            $version = ConvertTo-DotNetVersion -Text $display
         }
         else {
             if ($byName['clr.dll']) {
@@ -457,7 +476,7 @@ function Get-DotNetProcesses {
     if ($skipped -gt 0) {
         $hint = ''
         if (-not (Test-IsAdministrator)) { $hint = ' Run the script elevated to include service processes.' }
-        Write-Warning "Skipped $skipped process(es) that could not be opened.$hint"
+        Write-Warning -Message "Skipped $skipped process(es) that could not be opened.$hint"
     }
 
     return $results
@@ -508,7 +527,7 @@ function Test-RuntimeConfig {
             }
             $result.Frameworks = ($included | ForEach-Object { "$($_.name) $($_.version)" }) -join ', '
             $result.RollForward = 'n/a'
-            $version = ConvertTo-DotNetVersion $bundled
+            $version = ConvertTo-DotNetVersion -Text $bundled
             if ($null -eq $version) {
                 $result.Reason = 'Self-contained app. Could not read the bundled runtime version'
             }
@@ -553,7 +572,7 @@ function Test-RuntimeConfig {
         $lowest = $null
         $lowestName = $null
         foreach ($reference in $references) {
-            $requested = ConvertTo-DotNetVersion $reference.version
+            $requested = ConvertTo-DotNetVersion -Text $reference.version
             if ($null -eq $requested) {
                 $result.Reason = "Cannot parse version '$($reference.version)' for $($reference.name)"
                 return [PSCustomObject]$result
@@ -598,11 +617,11 @@ function Get-DotNetDirectory {
 
     $installed = Get-InstalledDotNetRuntimes
     if ($installed.Count -eq 0) {
-        Write-Warning "No shared .NET runtimes found on this machine. Framework-dependent apps will be reported as unable to start."
+        Write-Warning -Message "No shared .NET runtimes found on this machine. Framework-dependent apps will be reported as unable to start."
     }
     else {
         foreach ($name in $installed.Keys | Sort-Object) {
-            Write-Verbose "$name : $($installed[$name] -join ', ')"
+            Write-Verbose -Message "$name : $($installed[$name] -join ', ')"
         }
     }
 
@@ -627,7 +646,7 @@ function Get-DotNetDirectory {
             }
         }
         if (-not $appPath) {
-            Write-Verbose "No matching application for $configPath"
+            Write-Verbose -Message "No matching application for $configPath"
             return
         }
 
@@ -635,9 +654,9 @@ function Get-DotNetDirectory {
     }
 
     if ($accessErrors) {
-        Write-Warning "Could not read $(@($accessErrors).Count) folder(s) or file(s). Use -Verbose to list them, or run elevated."
+        Write-Warning -Message "Could not read $(@($accessErrors).Count) folder(s) or file(s). Use -Verbose to list them, or run elevated."
         foreach ($accessError in $accessErrors) {
-            Write-Verbose "Access error: $($accessError.TargetObject)"
+            Write-Verbose -Message "Access error: $($accessError.TargetObject)"
         }
     }
 
@@ -656,15 +675,15 @@ if (-not $TargetVersion) {
         $TargetVersion = '8.0.18'
     }
 }
-$target = ConvertTo-DotNetVersion $TargetVersion
+$target = ConvertTo-DotNetVersion -Text $TargetVersion
 
 if ($PSCmdlet.ParameterSetName -eq 'ProcessScan') {
     if ($RuntimeType -eq 'Framework' -and $target.Major -ge 5) {
-        Write-Warning ".NET Framework versions are 4.x or lower. A target of $TargetVersion flags every Framework process."
+        Write-Warning -Message ".NET Framework versions are 4.x or lower. A target of $TargetVersion flags every Framework process."
     }
 
     $results = @(Get-DotNetProcesses -Target $target -RuntimeType $RuntimeType)
-    $attention = @($results | Where-Object { $_.Status -ne 'OK' } | Sort-Object Status, ProcessName)
+    $attention = @($results | Where-Object { $_.Status -ne 'OK' } | Sort-Object -Property Status, ProcessName)
     $flagged = @($attention | Where-Object { $_.Status -eq 'RequiresUpdate' }).Count
     $unknown = $attention.Count - $flagged
 
@@ -674,14 +693,14 @@ if ($PSCmdlet.ParameterSetName -eq 'ProcessScan') {
 
     if ($attention.Count -gt 0) {
         $attention |
-            Format-List @{ n = 'Process'; e = { $_.ProcessName } }, @{ n = 'PID'; e = { $_.ProcessId } },
-                @{ n = 'Version'; e = { $_.RuntimeVersion } }, Status, Path, Reason |
+            Format-List -Property @{ Name = 'Process'; Expression = { $_.ProcessName } }, @{ Name = 'PID'; Expression = { $_.ProcessId } },
+                @{ Name = 'Version'; Expression = { $_.RuntimeVersion } }, Status, Path, Reason |
             Out-Host
     }
 }
 else {
     $results = @(Get-DotNetDirectory -Path $Path -Target $target -IncludeDlls:$IncludeDlls)
-    $attention = @($results | Where-Object { $_.Status -ne 'OK' } | Sort-Object Status, Path)
+    $attention = @($results | Where-Object { $_.Status -ne 'OK' } | Sort-Object -Property Status, Path)
     $flagged = @($attention | Where-Object { $_.Status -eq 'RequiresUpdate' }).Count
     $unknown = $attention.Count - $flagged
 
@@ -691,7 +710,7 @@ else {
 
     if ($attention.Count -gt 0) {
         $attention |
-            Format-List Path, Status, SelfContained, Frameworks, RollForward, ResolvedVersion, Reason |
+            Format-List -Property Path, Status, SelfContained, Frameworks, RollForward, ResolvedVersion, Reason |
             Out-Host
     }
 }

@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/PKI/Get-LdapsCertificate.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Checks the certificate each domain controller presents for LDAPS, and flags certificates that are expired,
@@ -60,7 +63,7 @@
     Checks every domain controller in the current domain on port 636.
 
 .EXAMPLE
-    .\Get-LdapsCertificate.ps1 -Forest -Port 636, 3269 | Where-Object Severity -in 'High', 'Medium'
+    .\Get-LdapsCertificate.ps1 -Forest -Port 636, 3269 | Where-Object { $_.Severity -in 'High', 'Medium' }
     Checks LDAPS and the global catalog port on every domain controller in the forest and shows only problems.
 
 .EXAMPLE
@@ -68,7 +71,7 @@
     Checks the domain controllers in one site, using the ActiveDirectory module to pick them.
 
 .EXAMPLE
-    .\Get-LdapsCertificate.ps1 -Forest | Sort-Object DaysLeft | Export-Csv -Path .\ldaps.csv -NoTypeInformation
+    .\Get-LdapsCertificate.ps1 -Forest | Sort-Object -Property DaysLeft | Export-Csv -Path .\ldaps.csv -NoTypeInformation
     Exports the results for every domain controller, soonest expiry first.
 
 .NOTES
@@ -102,9 +105,17 @@ param(
 )
 
 begin {
-    Set-StrictMode -Version 2.0
-    $ErrorActionPreference = 'Stop'
 
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
     $disclaimer = @"
 
 DISCLAIMER:
@@ -115,15 +126,85 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    $script:cancelled = $false
-    if (-not $AcceptDisclaimer) {
-        Write-Host $disclaimer -ForegroundColor Yellow
-        $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
-        if ($response -notin @('Y', 'Yes')) {
-            Write-Host "Script execution cancelled." -ForegroundColor Red
-            $script:cancelled = $true
-        }
+    Write-Host $disclaimer -ForegroundColor Yellow
+    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    if ($response -notin @('Y', 'Yes')) {
+        Write-Host "Script execution cancelled." -ForegroundColor Red
+        return $false
     }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
+    }
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.LdapsCertificate' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.LdapsCertificate</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.LdapsCertificate</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Port</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Severity</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Subject</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>NotAfter</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>DaysLeft</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Thumbprint</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Port</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Severity</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Subject</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>NotAfter</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>DaysLeft</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Thumbprint</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+    Set-StrictMode -Version 2.0
+    $ErrorActionPreference = 'Stop'
+
+    $script:cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.LdapsCertificate'
 
     $severityRank = @{ Info = 1; Low = 2; Medium = 3; High = 4 }
     $defaultDisplay = [string[]]@('ComputerName', 'Port', 'Severity', 'Subject', 'NotAfter', 'DaysLeft', 'Thumbprint')
@@ -156,7 +237,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         # Reads the DNS names from the Subject Alternative Name extension (DER: SEQUENCE of GeneralName, dNSName is [2]).
         param([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert)
         $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+        $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
         if ($ext) {
             $d = $ext.RawData
             $readLength = {
@@ -198,7 +279,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         # Certificate Template Information (v2 and later) or Certificate Template Name (v1).
         param([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert)
         foreach ($oid in @('1.3.6.1.4.1.311.21.7', '1.3.6.1.4.1.311.20.2')) {
-            $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq $oid } | Select-Object -First 1
+            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq $oid } | Select-Object -First 1
             if (-not $ext) { continue }
             $text = $ext.Format($false)
             # Windows shows "Template=Name(OID), Major Version Number=..." or only the OID for an unknown template.
@@ -310,14 +391,14 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             catch { $row.KeyAlgorithm = $cert.PublicKey.Oid.FriendlyName }
 
             # No EKU extension means any purpose.
-            $eku = $cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
-            $row.ServerAuthentication = (-not $eku) -or (@($eku.EnhancedKeyUsages | Where-Object -FilterScript { $_.Value -in @('1.3.6.1.5.5.7.3.1', '2.5.29.37.0') }).Count -gt 0)
+            $eku = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
+            $row.ServerAuthentication = (-not $eku) -or (@($eku.EnhancedKeyUsages | Where-Object { $_.Value -in @('1.3.6.1.5.5.7.3.1', '2.5.29.37.0') }).Count -gt 0)
 
             if ($cert.NotAfter -lt $now) { $f.Add(@('High', "The certificate expired on $($cert.NotAfter.ToString('yyyy-MM-dd')).")) }
             elseif ($row.DaysLeft -le $WarningDays) { $f.Add(@('Medium', "The certificate expires in $($row.DaysLeft) days, on $($cert.NotAfter.ToString('yyyy-MM-dd')).")) }
             if ($cert.NotBefore -gt $now) { $f.Add(@('High', "The certificate is not valid until $($cert.NotBefore.ToString('yyyy-MM-dd')).")) }
             if (-not $row.ServerAuthentication) { $f.Add(@('High', 'The certificate has no Server Authentication EKU, so LDAPS clients reject it.')) }
-            if (-not $isAddress -and -not @($namesToMatch | Where-Object -FilterScript { Test-HostNameMatch -HostName $_ -Names $row.DnsNames })) {
+            if (-not $isAddress -and -not @($namesToMatch | Where-Object { Test-HostNameMatch -HostName $_ -Names $row.DnsNames })) {
                 $f.Add(@('High', "The name $fqdn is not in the certificate ($($row.DnsNames -join ', ')). Clients that connect by that name reject it."))
             }
             if ($row.SignatureAlgorithm -match '(?i)sha1|md5') { $f.Add(@('Medium', "The certificate is signed with $($row.SignatureAlgorithm).")) }
@@ -329,8 +410,8 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 $chain.ChainPolicy.RevocationMode = if ($CheckRevocation) { [System.Security.Cryptography.X509Certificates.X509RevocationMode]::Online } else { [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck }
                 $chain.ChainPolicy.RevocationFlag = [System.Security.Cryptography.X509Certificates.X509RevocationFlag]::EntireChain
                 [void]$chain.Build($cert)
-                $status = @($chain.ChainStatus | ForEach-Object -Process { $_.Status.ToString() } | Select-Object -Unique)
-                $trustProblems = @($status | Where-Object -FilterScript { $_ -notin @('NoError', 'NotTimeValid', 'RevocationStatusUnknown', 'OfflineRevocation', 'Revoked') })
+                $status = @($chain.ChainStatus | ForEach-Object { $_.Status.ToString() } | Select-Object -Unique)
+                $trustProblems = @($status | Where-Object { $_ -notin @('NoError', 'NotTimeValid', 'RevocationStatusUnknown', 'OfflineRevocation', 'Revoked') })
                 $row.ChainTrusted = $trustProblems.Count -eq 0
                 if ($cert.Subject -eq $cert.Issuer) { $f.Add(@('Low', 'The certificate is self-signed.')) }
                 if (-not $row.ChainTrusted) { $f.Add(@('High', "The certificate chain is not trusted on this machine ($($trustProblems -join ', ')).")) }
@@ -340,8 +421,8 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             finally { $chain.Reset() }
         }
 
-        $row.Findings = [string[]]@($f | ForEach-Object -Process { "$($_[0]): $($_[1])" })
-        $top = @($f | ForEach-Object -Process { $_[0] } | Sort-Object -Property @{ Expression = { $severityRank[$_] } } -Descending)
+        $row.Findings = [string[]]@($f | ForEach-Object { "$($_[0]): $($_[1])" })
+        $top = @($f | ForEach-Object { $_[0] } | Sort-Object -Property @{ Expression = { $severityRank[$_] } } -Descending)
         $row.Severity = if ($top.Count -gt 0) { $top[0] } else { 'OK' }
         $row.PSObject.TypeNames.Insert(0, 'WindowsAdminScripts.LdapsCertificate')
         $row | Add-Member -MemberType MemberSet -Name PSStandardMembers -Value $standardMembers -Force

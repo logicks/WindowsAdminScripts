@@ -34,6 +34,12 @@ Writing a `web.config` restarts the app that uses it. Plan for a short outage.
 - WinRM enabled on the targets when you use `-ComputerName`. The [Rotate-MachineKey README](../Rotate-MachineKey/README.md#powershell-remoting) covers what remoting needs.
 - The script asks you to accept a disclaimer before it runs. Add `-AcceptDisclaimer` for unattended runs.
 
+## Pipeline and log
+
+Pipe findings from [Find-PlaintextConfigSecret.ps1](../Find-PlaintextConfigSecret) to encrypt exactly the sections that hold them, in those files and on those servers. `-Section` and `-Path` are not used for them. Findings that can't be encrypted this way, such as secrets in JSON files, are skipped with a warning. Pipe apps from [Get-IisApplication.ps1](../Get-IisApplication) to work on their `web.config` files with `-Section`.
+
+The script returns one object per section with what it did, and always writes a CSV log to `-LogFolder`. The log holds no secret values.
+
 ## Examples
 
 ```powershell
@@ -50,4 +56,7 @@ $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
 
 # Decrypt connectionStrings of one app to edit it
 .\Protect-ConfigSection.ps1 -Path 'D:\Sites\Billing\web.config' -Unprotect
+
+# Encrypt exactly the sections that hold plain text secrets
+.\Find-PlaintextConfigSecret.ps1 -ComputerName $farm | Where-Object { $_.CanProtect } | .\Protect-ConfigSection.ps1 -GrantAppPoolAccess
 ```

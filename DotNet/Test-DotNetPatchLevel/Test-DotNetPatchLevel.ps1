@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/DotNet/Test-DotNetPatchLevel.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Checks .NET runtime and SDK versions against the latest patch in their channel and lists the CVEs fixed in the
@@ -79,9 +82,17 @@ param(
 )
 
 begin {
-    Set-StrictMode -Version 2.0
-    $ErrorActionPreference = 'Stop'
 
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
     $disclaimer = @"
 
 DISCLAIMER:
@@ -92,15 +103,85 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    $cancelled = $false
-    if (-not $AcceptDisclaimer) {
-        Write-Host -Object $disclaimer -ForegroundColor Yellow
-        $response = Read-Host -Prompt "Do you accept the disclaimer and wish to continue? (Y/N)"
-        if ($response -notin @('Y', 'Yes')) {
-            Write-Host -Object "Script execution cancelled." -ForegroundColor Red
-            $cancelled = $true
-        }
+    Write-Host $disclaimer -ForegroundColor Yellow
+    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    if ($response -notin @('Y', 'Yes')) {
+        Write-Host "Script execution cancelled." -ForegroundColor Red
+        return $false
     }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
+    }
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.DotNetPatchLevel' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.DotNetPatchLevel</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.DotNetPatchLevel</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Product</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Version</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Status</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>LatestVersion</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>PatchesBehind</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Path</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Product</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Version</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Status</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>LatestVersion</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>PatchesBehind</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Path</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+    Set-StrictMode -Version 2.0
+    $ErrorActionPreference = 'Stop'
+
+    $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.DotNetPatchLevel'
 
     function Read-JsonSource([string]$Source) {
         if ($Source -match '^https?://') {
@@ -198,6 +279,7 @@ process {
     }
 
     $out = [ordered]@{
+        PSTypeName       = 'WindowsAdminScripts.DotNetPatchLevel'
         ComputerName     = $ComputerName
         Product          = $Product
         Version          = $Version

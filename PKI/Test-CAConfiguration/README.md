@@ -32,7 +32,7 @@ Web enrollment settings are read from applicationHost.config. Settings made in a
 .\Test-CAConfiguration.ps1
 
 # Check every enterprise CA and show only High and Medium findings
-.\Test-CAConfiguration.ps1 -AllEnterpriseCA | Where-Object Severity -in 'High', 'Medium'
+.\Test-CAConfiguration.ps1 -AllEnterpriseCA | Where-Object { $_.Severity -in 'High', 'Medium' }
 
 # Check two CAs and save the results to a CSV file
 'CA01.contoso.com', 'CA02.contoso.com' |
@@ -45,7 +45,7 @@ Web enrollment settings are read from applicationHost.config. Settings made in a
     .\Test-CAConfiguration.ps1 -AcceptDisclaimer
 
 # Show the recommendation for each problem
-.\Test-CAConfiguration.ps1 | Where-Object Severity -ne 'OK' | Format-List ComputerName, Check, Setting, Severity, Recommendation
+.\Test-CAConfiguration.ps1 | Where-Object { $_.Severity -ne 'OK' } | Format-List -Property ComputerName, Check, Setting, Severity, Recommendation
 
 # Fail a scheduled run when a CA has a High finding
 .\Test-CAConfiguration.ps1 -ComputerName CA01.contoso.com -FailOnSeverity High -AcceptDisclaimer

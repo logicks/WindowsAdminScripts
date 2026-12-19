@@ -1,7 +1,9 @@
+# This file is generated from Module/WindowsAdminScripts/Public/IIS/Set-ConfigRsaKey.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
-    Reports the RSA keys that protect encrypted ASP.NET configuration sections, and moves sections to a new RSA key
-    of a chosen size on one or more IIS servers.
+    Moves encrypted ASP.NET configuration sections to a new RSA key of a chosen size on one or more IIS servers.
 
 .DESCRIPTION
     ASP.NET protected configuration encrypts sections such as connectionStrings or machineKey with a provider.
@@ -9,14 +11,7 @@
     An RSA key can't be resized, so moving to a bigger key means a new container, a new provider that points to
     it, and encrypting each section again with that provider. This script does those steps.
 
-    REPORT (-Report, read-only)
-      For each server it lists:
-        * every protected configuration provider defined in machine.config and the root web.config, and for RSA
-          providers the key container, the key size, whether the key can be exported and which accounts can read it
-        * every encrypted section it finds, with the provider and key size that protect it
-      Keys smaller than 2048 bits are flagged. Nothing is changed.
-
-    SWITCH (-KeySize)
+    WHAT IT DOES
       1. Checks every server first (read-only). It stops before anything is changed if a server can't be reached,
          the session is not elevated, a -Path entry is missing, or the key container already exists with a
          different key.
@@ -41,8 +36,15 @@
 
     PER APP KEYS
       Each provider has its own container and key size, so different apps can use different keys. Use -Path to
-      scope a run to one app, and -ProviderName and -ContainerName to give each key its own name. Run -Report
-      afterwards to check which key protects each section.
+      scope a run to one app, and -ProviderName and -ContainerName to give each key its own name. Run
+      Get-ProtectedConfigSection afterwards to check which key protects each section.
+
+    PIPELINE
+      Pipe sections from Get-ProtectedConfigSection to move exactly those sections, on the servers they came
+      from. Pipe apps from Get-IisApplication to move the sections in their folders. Server names can be piped
+      too. Every server in one run gets the same new key.
+
+      It returns one object per section, and always writes a CSV audit log to -LogFolder.
 
     REQUIREMENTS
       * Windows PowerShell 5.1 on each target server. The RSA provider does not work in PowerShell 7. Servers
@@ -54,8 +56,8 @@
 
     Writing machine.config or a web.config restarts the affected applications. Plan for a short outage.
 
-.PARAMETER Report
-    Lists providers, key sizes and encrypted sections on each server, without changing anything.
+.PARAMETER InputObject
+    Sections from Get-ProtectedConfigSection, apps from Get-IisApplication, or server names.
 
 .PARAMETER KeySize
     Size in bits of the new RSA key: 1024, 2048, 3072 or 4096. 1024 is allowed so it can match an existing key,
@@ -103,23 +105,14 @@
     Optional remoting endpoint (session configuration). Default: microsoft.powershell.
 
 .PARAMETER LogFolder
-    Where the CSV log is written on the machine running the script. It holds no keys or decrypted values.
-
-.PARAMETER PassThru
-    Also return one object per encrypted section, so the results can be piped to Export-Csv, Out-GridView and
-    so on.
+    Where the CSV audit log is written on the machine running the script. It holds no keys or decrypted values.
 
 .PARAMETER AcceptDisclaimer
     Skips the disclaimer prompt so the script can run unattended.
 
 .EXAMPLE
-    .\Set-ConfigRsaKey.ps1 -Report
-    Shows the providers, key sizes and encrypted sections on this server.
-
-.EXAMPLE
-    $farm = @('WEB01.contoso.com', 'WEB02.contoso.com')
-    .\Set-ConfigRsaKey.ps1 -ComputerName $farm -Report -PassThru | Export-Csv .\rsa-report.csv -NoTypeInformation
-    Reports on both farm members and saves the section list to a CSV file.
+    Get-ProtectedConfigSection -ComputerName $farm | Where-Object { $_.KeySize -lt 2048 } | Set-ConfigRsaKey -KeySize 3072
+    Moves every section that uses a key smaller than 2048 bits to one new 3072-bit key on every farm member.
 
 .EXAMPLE
     $farm = @('WEB01.contoso.com', 'WEB02.contoso.com')
@@ -130,10 +123,6 @@
 .EXAMPLE
     .\Set-ConfigRsaKey.ps1 -KeySize 3072 -Path 'C:\inetpub\MyApp\web.config' -ProviderName MyAppRsa3072 -ContainerName MyAppKey3072
     Gives one app its own 3072-bit key on this server. Other apps keep the key they use today.
-
-.EXAMPLE
-    .\Set-ConfigRsaKey.ps1 -Report -Path 'C:\inetpub\MyApp'
-    Shows only the encrypted sections in the web.config files under one app folder, and the keys behind them.
 
 .EXAMPLE
     $farm = @('WEB01.contoso.com', 'WEB02.contoso.com')
@@ -168,36 +157,29 @@
 .LINK
     https://learn.microsoft.com/en-us/previous-versions/aspnet/2w117ede(v=vs.100)
 #>
-[CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High', DefaultParameterSetName = 'Report')]
+[CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
 param(
-    [Parameter(ParameterSetName = 'Report', Mandatory = $true)]
-    [switch]$Report,
+    [Parameter(ValueFromPipeline = $true)]
+    [object]$InputObject,
 
-    [Parameter(ParameterSetName = 'Switch', Mandatory = $true)]
+    [Parameter(Mandatory = $true)]
     [ValidateSet(1024, 2048, 3072, 4096)]
     [int]$KeySize,
 
-    [Parameter(ParameterSetName = 'Switch')]
     [ValidatePattern('^[A-Za-z0-9_.-]+$')]
     [string]$ProviderName,
 
-    [Parameter(ParameterSetName = 'Switch')]
     [ValidatePattern('^[A-Za-z0-9_.-]+$')]
     [string]$ContainerName,
 
-    [Parameter(ParameterSetName = 'Switch')]
     [string[]]$FromProvider,
 
-    [Parameter(ParameterSetName = 'Switch')]
     [string[]]$GrantAccount,
 
-    [Parameter(ParameterSetName = 'Switch')]
     [switch]$SkipAppPoolAccess,
 
-    [Parameter(ParameterSetName = 'Switch')]
     [switch]$SetDefault,
 
-    [Parameter(ParameterSetName = 'Switch')]
     [switch]$Exportable,
 
     [string[]]$ComputerName,
@@ -212,15 +194,22 @@ param(
 
     [string]$LogFolder = (Join-Path -Path (Get-Location).Path -ChildPath 'ConfigRsaKeyLogs'),
 
-    [switch]$PassThru,
-
     [switch]$AcceptDisclaimer
 )
 
-Set-StrictMode -Version 2.0
-$ErrorActionPreference = 'Stop'
+begin {
 
-$disclaimer = @"
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
+    $disclaimer = @"
 
 DISCLAIMER:
 This Sample Code is provided for the purpose of illustration only and is not
@@ -230,26 +219,179 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-if (-not $AcceptDisclaimer) {
     Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
     if ($response -notin @('Y', 'Yes')) {
         Write-Host "Script execution cancelled." -ForegroundColor Red
-        return
+        return $false
+    }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+
+function Invoke-RemoteWorker {
+    # Runs a worker script block on each computer: locally for this computer, through Invoke-Command for the rest.
+    # Every result gets a ComputerName property with the name the caller used, so it can be piped to the next
+    # command. Returns the results and the computers that did not answer.
+    param(
+        [string[]]$ComputerName,
+
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$Worker,
+
+        [hashtable]$Options = @{},
+
+        [System.Management.Automation.PSCredential]$Credential,
+
+        [switch]$UseSSL,
+
+        [string]$ConfigurationName
+    )
+    $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
+    $targets = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $remoteTargets = @($targets | Where-Object { $localNames -notcontains $_ })
+    if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
+        $name = @($targets | Where-Object { $localNames -contains $_ } | Select-Object -First 1)
+        $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
+        foreach ($r in @(& $Worker -Options $Options)) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
+            $results.Add($r)
+        }
+    }
+    if ($remoteTargets.Count -gt 0) {
+        $icm = @{ ComputerName = $remoteTargets; ScriptBlock = $Worker; ArgumentList = @(, $Options); ErrorAction = 'SilentlyContinue'; ErrorVariable = 'icmErrors' }
+        if ($Credential) { $icm.Credential = $Credential }
+        if ($UseSSL) { $icm.UseSSL = $true }
+        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
+        $remoteResults = @(Invoke-Command @icm)
+        foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+        foreach ($r in $remoteResults) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
+            $results.Add($r)
+        }
+        $answered = @($remoteResults | ForEach-Object { $_.PSComputerName })
+        foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
+    }
+    return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
     }
 }
 
-$switchMode = $PSCmdlet.ParameterSetName -eq 'Switch'
-if ($switchMode) {
-    if (-not $ProviderName) { $ProviderName = "RsaConfigProvider$KeySize" }
-    if (-not $ContainerName) { $ContainerName = "ConfigRsaKey$KeySize" }
-    if ($KeySize -lt 2048) { Write-Warning -Message "A $KeySize-bit key is weaker than the Windows default of 2048 bits. Use 2048 or more unless you need to match an existing key." }
-}
-$remote = [bool]$ComputerName
-if (-not $remote -and $PSVersionTable.PSEdition -ne 'Desktop') {
-    throw 'Run this script from Windows PowerShell 5.1 (powershell.exe). The RSA protected configuration provider does not work in PowerShell 7.'
+function Write-ResultLog {
+    # Writes the CSV audit log of a command that changes something: <BaseName>-<Stamp>.csv in the -LogFolder
+    # folder, with list properties joined by " | ". Returns the path of the file written.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+
+        [Parameter(Mandatory = $true)]
+        [string]$BaseName,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Stamp,
+
+        [object[]]$Rows = @(),
+
+        [Parameter(Mandatory = $true)]
+        [string[]]$Property
+    )
+    if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Path $Path -Force -WhatIf:$false -Confirm:$false | Out-Null }
+    $file = Join-Path -Path $Path -ChildPath "$BaseName-$Stamp.csv"
+    $columns = foreach ($p in $Property) { @{ Name = $p; Expression = [scriptblock]::Create("`$v = `$_.'$p'; if (`$v -is [array] -or `$v -is [System.Collections.IList]) { `$v -join ' | ' } else { `$v }") } }
+    $csv = @{ LiteralPath = $file; WhatIf = $false; Confirm = $false }
+    if ($PSVersionTable.PSVersion.Major -lt 6) { $csv.NoTypeInformation = $true }    # the default from PowerShell 6
+    $Rows | Select-Object -Property $columns | Export-Csv @csv
+    return $file
 }
 
+$OutputFormats = @{
+    'WindowsAdminScripts.ConfigRsaKeyMove' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.ConfigRsaKeyMove</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.ConfigRsaKeyMove</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Section</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Provider</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>NewProvider</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Action</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>File</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Section</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Provider</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>NewProvider</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Action</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>File</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+$accepted = Confirm-Disclaimer -Accepted:$AcceptDisclaimer
+Register-OutputFormat -TypeName 'WindowsAdminScripts.ConfigRsaKeyMove'
+$LogFolder = $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogFolder)
+if (-not $ProviderName) { $ProviderName = "RsaConfigProvider$KeySize" }
+if (-not $ContainerName) { $ContainerName = "ConfigRsaKey$KeySize" }
+if ($accepted -and $KeySize -lt 2048) { Write-Warning -Message "A $KeySize-bit key is weaker than the Windows default of 2048 bits. Use 2048 or more unless you need to match an existing key." }
+
+# Computer name -> what was piped in for it: Paths (files and folders) and Only ("file|section" entries from
+# piped sections). A computer with neither uses -Path, or automatic discovery.
+$targets = [ordered]@{}
+function Get-Target([string]$Name) {
+    if (-not $targets.Contains($Name)) {
+        $targets[$Name] = [pscustomobject]@{
+            Paths = New-Object -TypeName 'System.Collections.Generic.List[string]'
+            Only  = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        }
+    }
+    return $targets[$Name]
+}
+function Get-Property($Object, [string[]]$Names) {
+    foreach ($n in $Names) { $p = $Object.PSObject.Properties[$n]; if ($p -and $p.Value) { return [string]$p.Value } }
+    return ''
+}
 #region Worker: runs on each target server (locally or through Invoke-Command) -------------------------------
 $Worker = {
     param(
@@ -258,17 +400,21 @@ $Worker = {
         [hashtable]$Options
     )
     $Mode          = [string]$Options['Mode']
-    $Path          = [string[]]@($Options['Path'] | Where-Object -FilterScript { $_ })
+    $Path          = [string[]]@($Options['Path'] | Where-Object { $_ })
     $ProviderName  = [string]$Options['ProviderName']
     $ContainerName = [string]$Options['ContainerName']
     $KeySize       = [int]$Options['KeySize']
-    $FromProvider  = [string[]]@($Options['FromProvider'] | Where-Object -FilterScript { $_ })
-    $GrantAccount  = [string[]]@($Options['GrantAccount'] | Where-Object -FilterScript { $_ })
+    $FromProvider  = [string[]]@($Options['FromProvider'] | Where-Object { $_ })
+    $GrantAccount  = [string[]]@($Options['GrantAccount'] | Where-Object { $_ })
     $AppPoolAccess = [bool]$Options['AppPoolAccess']
     $SetDefault    = [bool]$Options['SetDefault']
     $Exportable    = [bool]$Options['Exportable']
     $KeyBlob       = [string]$Options['KeyBlob']
     $Stamp         = [string]$Options['Stamp']
+    # "file|section" entries: when given, only those sections are reported or moved.
+    $Only          = [string[]]@($Options['Only'] | Where-Object { $_ })
+    # Only the providers and their keys, without reading any configuration file.
+    $ProvidersOnly = [bool]$Options['ProvidersOnly']
 
     Set-StrictMode -Version 2.0
     $ErrorActionPreference = 'Stop'
@@ -322,7 +468,7 @@ $Worker = {
     function Get-KeyHash([byte[]]$Bytes) {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $h = $sha.ComputeHash($Bytes) } finally { $sha.Dispose() }
-        (-join ($h | ForEach-Object -Process { $_.ToString('x2') })).Substring(0, 16)
+        (-join ($h | ForEach-Object { $_.ToString('x2') })).Substring(0, 16)
     }
 
     function New-CspParameters([string]$Container, [bool]$Existing) {
@@ -357,7 +503,7 @@ $Worker = {
             $info.KeyHash = Get-KeyHash -Bytes $rsa.ExportCspBlob($false)
             try {
                 $acl = Get-Acl -LiteralPath (Get-KeyFile -Rsa $rsa)
-                $info.Readers = (@($acl.Access | Where-Object -FilterScript { $_.AccessControlType -eq 'Allow' } | ForEach-Object -Process { [string]$_.IdentityReference } | Sort-Object -Unique) -join '; ')
+                $info.Readers = (@($acl.Access | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { [string]$_.IdentityReference } | Sort-Object -Unique) -join '; ')
             }
             catch { $info.Readers = '(could not read)' }
         }
@@ -368,6 +514,39 @@ $Worker = {
         finally { if ($rsa) { $rsa.Dispose() } }
         $containerCache[$Container] = $info
         return $info
+    }
+
+    function Grant-KeyAccess([string]$Container, [string[]]$Accounts) {
+        # Adds read access for each account and full control for SYSTEM and Administrators. Rules that are already
+        # there are kept: they are read from the key file, because CspKeyContainerInfo.CryptoKeySecurity can come back
+        # empty. Setting CryptoKeySecurity on CspParameters then applies the new ACL to the existing container.
+        $cp = New-CspParameters -Container $Container -Existing $true
+        $probe = New-Object -TypeName System.Security.Cryptography.RSACryptoServiceProvider -ArgumentList @(, $cp)
+        try { $keyFile = Get-KeyFile -Rsa $probe } finally { $probe.PersistKeyInCsp = $true; $probe.Dispose() }
+        $sec = New-Object -TypeName System.Security.AccessControl.CryptoKeySecurity
+        $sec.SetSecurityDescriptorSddlForm((Get-Acl -LiteralPath $keyFile).GetSecurityDescriptorSddlForm('Access'), 'Access')
+        $full = [System.Security.AccessControl.CryptoKeyRights]::FullControl
+        $read = [System.Security.AccessControl.CryptoKeyRights]::GenericRead
+        $allow = [System.Security.AccessControl.AccessControlType]::Allow
+        foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
+            $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @((New-Object -TypeName Security.Principal.SecurityIdentifier -ArgumentList $sid), $full, $allow)))
+        }
+        $granted = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        foreach ($a in ($Accounts | Where-Object { $_ } | Sort-Object -Unique)) {
+            try {
+                $sid = (New-Object -TypeName Security.Principal.NTAccount -ArgumentList $a).Translate([Security.Principal.SecurityIdentifier])
+                $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @($sid, $read, $allow)))
+                $granted.Add($a)
+            }
+            catch { $warnings.Add("The account '$a' was not found on this server, so it was not given access to the key.") }
+        }
+        $cp2 = New-CspParameters -Container $Container -Existing $true
+        $cp2.CryptoKeySecurity = $sec
+        $rsa = New-Object -TypeName System.Security.Cryptography.RSACryptoServiceProvider -ArgumentList @(, $cp2)
+        $rsa.PersistKeyInCsp = $true
+        $rsa.Dispose()
+        $containerCache.Remove($Container)
+        return $granted.ToArray()
     }
 
     # Providers defined in the framework config files, by name. A web.config can define its own as well.
@@ -523,7 +702,7 @@ $Worker = {
         # machine.config and the root web.config apply to every app, so every app pool needs the key.
         # A web.config belongs to the app whose folder contains it (the deepest match wins).
         $frameworkRoot = Join-Path -Path $env:windir -ChildPath 'Microsoft.NET\'
-        if ($File.StartsWith($frameworkRoot, [StringComparison]::OrdinalIgnoreCase)) { return @($poolAccounts.Values | Where-Object -FilterScript { $_ }) }
+        if ($File.StartsWith($frameworkRoot, [StringComparison]::OrdinalIgnoreCase)) { return @($poolAccounts.Values | Where-Object { $_ }) }
         $dir = Split-Path -Path $File -Parent
         $best = $null
         foreach ($a in $apps) {
@@ -532,19 +711,19 @@ $Worker = {
             }
         }
         if (-not $best) {
-            $warnings.Add("No IIS app was found for $File, so no app pool was given access to the new key. Use -GrantAccount for the account that reads it.")
+            $warnings.Add("No IIS app was found for $File, so no app pool account was added for the key. Use -GrantAccount for the account that reads it.")
             return @()
         }
         if (-not $poolAccounts.ContainsKey($best.Pool)) {
             $warnings.Add("The app pool '$($best.Pool)' for $File is not defined in IIS. Use -GrantAccount for the account that reads it.")
             return @()
         }
-        return @($poolAccounts[$best.Pool] | Where-Object -FilterScript { $_ })
+        return @($poolAccounts[$best.Pool] | Where-Object { $_ })
     }
 
     function Get-TopLevelFolders([string[]]$Folders) {
         $kept = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($f in ($Folders | ForEach-Object -Process { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
+        foreach ($f in ($Folders | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
             $covered = $false
             foreach ($k in $kept) {
                 if ($f.Equals($k, [StringComparison]::OrdinalIgnoreCase) -or $f.StartsWith($k + '\', [StringComparison]::OrdinalIgnoreCase)) { $covered = $true; break }
@@ -566,7 +745,7 @@ $Worker = {
         }
         else {
             foreach ($f in @(Get-FrameworkConfigFiles -Names @('machine.config', 'web.config'))) { $files.Add($f) }
-            $roots = @($apps | ForEach-Object -Process { $_.Path } | Sort-Object -Unique)
+            $roots = @($apps | ForEach-Object { $_.Path } | Sort-Object -Unique)
             if (-not $iis) {
                 $roots = @("$env:SystemDrive\inetpub")
                 $warnings.Add("The IIS site list could not be read. Only $($roots -join ', ') was searched. Use -Path if sites live elsewhere.")
@@ -579,7 +758,7 @@ $Worker = {
         foreach ($folder in (Get-TopLevelFolders -Folders $folders.ToArray())) {
             $searchErrors = @()
             Get-ChildItem -LiteralPath $folder -Filter 'web.config' -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable searchErrors |
-                ForEach-Object -Process { $files.Add($_.FullName) }
+                ForEach-Object { $files.Add($_.FullName) }
             $shown = 0
             foreach ($e in $searchErrors) {
                 $shown++
@@ -644,38 +823,6 @@ $Worker = {
         }
     }
 
-    function Grant-KeyAccess([string]$Container, [string[]]$Accounts) {
-        # Adds read access for each account and full control for SYSTEM and Administrators. Rules that are already
-        # there are kept: they are read from the key file, because CspKeyContainerInfo.CryptoKeySecurity can come back
-        # empty. Setting CryptoKeySecurity on CspParameters then applies the new ACL to the existing container.
-        $cp = New-CspParameters -Container $Container -Existing $true
-        $probe = New-Object -TypeName System.Security.Cryptography.RSACryptoServiceProvider -ArgumentList @(, $cp)
-        try { $keyFile = Get-KeyFile -Rsa $probe } finally { $probe.PersistKeyInCsp = $true; $probe.Dispose() }
-        $sec = New-Object -TypeName System.Security.AccessControl.CryptoKeySecurity
-        $sec.SetSecurityDescriptorSddlForm((Get-Acl -LiteralPath $keyFile).GetSecurityDescriptorSddlForm('Access'), 'Access')
-        $full = [System.Security.AccessControl.CryptoKeyRights]::FullControl
-        $read = [System.Security.AccessControl.CryptoKeyRights]::GenericRead
-        $allow = [System.Security.AccessControl.AccessControlType]::Allow
-        foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
-            $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @((New-Object -TypeName Security.Principal.SecurityIdentifier -ArgumentList $sid), $full, $allow)))
-        }
-        $granted = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($a in ($Accounts | Where-Object -FilterScript { $_ } | Sort-Object -Unique)) {
-            try {
-                $sid = (New-Object -TypeName Security.Principal.NTAccount -ArgumentList $a).Translate([Security.Principal.SecurityIdentifier])
-                $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @($sid, $read, $allow)))
-                $granted.Add($a)
-            }
-            catch { $warnings.Add("The account '$a' was not found on this server, so it was not given access to the key.") }
-        }
-        $cp2 = New-CspParameters -Container $Container -Existing $true
-        $cp2.CryptoKeySecurity = $sec
-        $rsa = New-Object -TypeName System.Security.Cryptography.RSACryptoServiceProvider -ArgumentList @(, $cp2)
-        $rsa.PersistKeyInCsp = $true
-        $rsa.Dispose()
-        $containerCache.Remove($Container)
-        return $granted.ToArray()
-    }
 
     # ---- Modes that only touch the key container ----
     if ($Mode -eq 'ImportKey') {
@@ -732,7 +879,7 @@ $Worker = {
     $out.Container = if ($ContainerName) { Get-ContainerInfo -Container $ContainerName } else { $null }
     $providerRows = New-Object -TypeName 'System.Collections.Generic.List[object]'
     foreach ($p in ($frameworkProviders.Values | Sort-Object -Property Name, File)) { $providerRows.Add((Get-ProviderRow -Name $p.Name -Settings $p.Node -DefinedIn $p.File)) }
-    $out.DefaultProvider = (@($defaultProviders | ForEach-Object -Process { $_.Name } | Sort-Object -Unique) -join ', ')
+    $out.DefaultProvider = (@($defaultProviders | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', ')
 
     $sections = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $accounts = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, [StringComparer]::OrdinalIgnoreCase)
@@ -743,7 +890,7 @@ $Worker = {
 
     try {
         $files = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($f in @(Get-ConfigFiles)) { $files.Add($f) }
+        if (-not $ProvidersOnly) { foreach ($f in @(Get-ConfigFiles)) { $files.Add($f) } }
         if ($missingPaths.Count -gt 0) { throw "These -Path entries were not found on this server: $($missingPaths -join ', ')." }
         if ($Mode -eq 'Apply') {
             # machine.config goes first: the new provider must be registered before any section uses it.
@@ -771,6 +918,7 @@ $Worker = {
             # Moves are done on the document in memory. They are only written if every section in the file worked.
             foreach ($node in @($doc.SelectNodes('//*[@configProtectionProvider]'))) {
                 $name = $node.GetAttribute('configProtectionProvider')
+                if ($Only.Count -gt 0 -and -not ($Only -contains "$file|$((Get-SectionName -Node $node) -replace ' \(location .*\)$', '')")) { continue }
                 $row = [pscustomobject]@{ Server = $env:COMPUTERNAME; File = $file; Section = (Get-SectionName -Node $node); Provider = $name; Type = ''; Container = ''; KeySize = 0; NewProvider = ''; Action = '' }
                 $sections.Add($row)
                 $fileSections.Add($row)
@@ -860,7 +1008,7 @@ $Worker = {
             }
 
             if ($Mode -eq 'Apply' -and $changed) {
-                if (@($fileSections | Where-Object -FilterScript { $_.Action -like 'Error*' }).Count -gt 0) {
+                if (@($fileSections | Where-Object { $_.Action -like 'Error*' }).Count -gt 0) {
                     foreach ($r in $fileSections) { if ($r.Action -eq 'Moved') { $r.Action = 'Not written: another section in this file failed' } }
                     if ($mustWrite) { $registrationFailed = $true; $warnings.Add("$file was not written, so the new provider is not registered there. No other sections were moved on this server.") }
                     continue
@@ -907,194 +1055,185 @@ $Worker = {
     return $out
 }
 #endregion
+}
 
-#region Main --------------------------------------------------------------------------------------------------
-function Invoke-OnTargets([hashtable]$Options) {
-    if (-not $remote) { return , @(& $Worker -Options $Options) }
-    $icm = @{
-        ComputerName  = $ComputerName
-        ScriptBlock   = $Worker
-        ArgumentList  = @(, $Options)
-        ErrorAction   = 'SilentlyContinue'
-        ErrorVariable = 'icmErrors'
+process {
+    if ($null -eq $InputObject) { return }
+    if ($InputObject -is [string]) { [void](Get-Target -Name $InputObject); return }
+    $computer = Get-Property -Object $InputObject -Names @('ComputerName', 'PSComputerName')
+    if ($InputObject.PSObject.Properties['File'] -and $InputObject.PSObject.Properties['Section'] -and $InputObject.PSObject.Properties['Provider']) {
+        # A section from Get-ProtectedConfigSection.
+        $file = Get-Property -Object $InputObject -Names @('File')
+        $name = (Get-Property -Object $InputObject -Names @('Section')) -replace ' \(location .*\)$', ''
+        $target = Get-Target -Name $computer
+        if (-not $target.Paths.Contains($file)) { $target.Paths.Add($file) }
+        if (-not $target.Only.Contains("$file|$name")) { $target.Only.Add("$file|$name") }
+        return
     }
-    if ($Credential) { $icm.Credential = $Credential }
-    if ($UseSSL) { $icm.UseSSL = $true }
-    if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-    $results = @(Invoke-Command @icm)
-    foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-    return , $results
+    $folder = Get-Property -Object $InputObject -Names @('WebConfig', 'PhysicalPath', 'Path', 'FullName')
+    if (-not $folder -and -not $computer) { throw "Can't use the piped object: it has no File and Section, WebConfig, PhysicalPath or ComputerName property." }
+    $target = Get-Target -Name $computer
+    if ($folder -and -not $target.Paths.Contains($folder)) { $target.Paths.Add($folder) }
 }
 
-function Get-MissingTargets([object[]]$Results) {
-    if (-not $remote) { return @() }
-    $answered = @($Results | ForEach-Object -Process { $_.PSComputerName })
-    @($ComputerName | Where-Object -FilterScript { $answered -notcontains $_ })
-}
-
-function Write-ServerReport($Result) {
-    Write-Host -Object ''
-    Write-Host -Object "=== $($Result.Server) ===" -ForegroundColor Cyan
-    if ($Result.Error) { Write-Host -Object "Error: $($Result.Error)" -ForegroundColor Red }
-    if ($Result.DefaultProvider) { Write-Host -Object "Default provider: $($Result.DefaultProvider)" }
-    $rsa = @($Result.Providers | Where-Object -FilterScript { $_.Type -eq 'RSA' })
-    if ($rsa.Count -gt 0) {
-        Write-Host -Object 'RSA providers:'
-        $rsa | Sort-Object -Property Provider, DefinedIn | Format-Table -AutoSize -Wrap -Property Provider, Container, KeySize, Exportable, KeyHash, Note, DefinedIn | Out-String -Width 220 | Write-Host
-        $small = @($rsa | Where-Object -FilterScript { $_.KeySize -gt 0 -and $_.KeySize -lt 2048 })
-        foreach ($s in ($small | Sort-Object -Property Container -Unique)) { Write-Host -Object "  Key $($s.Container) is $($s.KeySize) bits, smaller than 2048." -ForegroundColor Yellow }
+end {
+    if (-not $accepted) { return }
+    if ($targets.Count -eq 0) {
+        $names = if ($ComputerName) { @($ComputerName) } else { @('') }
+        foreach ($c in $names) { $t = Get-Target -Name $c; foreach ($p in @($Path)) { if ($p) { $t.Paths.Add($p) } } }
     }
-    $sec = @($Result.Sections)
-    if ($sec.Count -gt 0) {
-        Write-Host -Object 'Encrypted sections:'
-        $sec | Sort-Object -Property File, Section | Format-Table -AutoSize -Wrap -Property $(if ($switchMode) { @('File', 'Section', 'Provider', 'Container', 'KeySize', 'NewProvider', 'Action') } else { @('File', 'Section', 'Provider', 'Container', 'KeySize', 'Action') }) | Out-String -Width 220 | Write-Host
+    $localNames = @('', '.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
+    if (@($targets.Keys | Where-Object { $localNames -contains $_ }).Count -gt 0 -and $PSVersionTable.PSEdition -ne 'Desktop') {
+        throw 'Run this from Windows PowerShell 5.1 (powershell.exe). The RSA protected configuration provider does not work in PowerShell 7.'
     }
-    else { Write-Host -Object 'No encrypted sections found.' }
-    foreach ($w in $Result.Warnings) { Write-Host -Object "  $w" -ForegroundColor DarkYellow }
-}
-
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$targetsText = if ($remote) { $ComputerName -join ', ' } else { "$env:COMPUTERNAME (local)" }
-$grantList = @($GrantAccount | Where-Object -FilterScript { $_ })
-$baseOptions = @{
-    Path          = $Path
-    ProviderName  = $ProviderName
-    ContainerName = $ContainerName
-    KeySize       = $KeySize
-    FromProvider  = $FromProvider
-    GrantAccount  = $grantList
-    AppPoolAccess = -not $SkipAppPoolAccess
-    SetDefault    = [bool]$SetDefault
-    Exportable    = [bool]$Exportable
-    Stamp         = $stamp
-}
-
-# ---- Phase 1: read-only check of every server ----
-Write-Host -Object "Checking $targetsText ..." -ForegroundColor Cyan
-$discoverOptions = $baseOptions.Clone()
-$discoverOptions.Mode = 'Discover'
-$discovered = Invoke-OnTargets -Options $discoverOptions
-
-$problems = New-Object -TypeName 'System.Collections.Generic.List[string]'
-foreach ($m in (Get-MissingTargets -Results $discovered)) { $problems.Add("$m did not answer.") }
-foreach ($r in $discovered) {
-    if ($r.Error) { $problems.Add("$($r.Server): $($r.Error)") }
-    if ($r.ProviderClash) { $problems.Add("$($r.Server): $($r.ProviderClash)") }
-}
-
-foreach ($r in $discovered) { Write-ServerReport -Result $r }
-
-$resultProperties = @('Server', 'File', 'Section', 'Provider', 'Type', 'Container', 'KeySize', 'NewProvider', 'Action')
-function Save-Log([object[]]$Rows, [string]$Name) {
-    if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force -WhatIf:$false -Confirm:$false | Out-Null }
-    $logFile = Join-Path -Path $LogFolder -ChildPath "ConfigRsaKey-$Name-$stamp.csv"
-    $Rows | Select-Object -Property $resultProperties | Export-Csv -LiteralPath $logFile -NoTypeInformation
-    Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
-}
-
-if (-not $switchMode) {
-    $rows = @($discovered | ForEach-Object -Process { $_.Sections })
-    Save-Log -Rows $rows -Name 'Report'
-    foreach ($p in $problems) { Write-Warning -Message $p }
-    if ($PassThru) { $rows | Select-Object -Property $resultProperties }
-    return
-}
-
-if ($problems.Count -gt 0) {
-    foreach ($p in $problems) { Write-Warning -Message $p }
-    throw 'Nothing was changed. Fix the problems above and run the command again.'
-}
-
-# The key container: new on every server, or already there with the same key on every server.
-$containers = @($discovered | ForEach-Object -Process { $_.Container })
-$present = @($containers | Where-Object -FilterScript { $_.Exists })
-$openErrors = @($containers | Where-Object -FilterScript { -not $_.Exists -and $_.Error })
-if ($openErrors.Count -gt 0) { throw "The key container $ContainerName could not be checked on every server: $(($openErrors | ForEach-Object -Process { $_.Error }) -join '; '). Nothing was changed." }
-$newKey = $present.Count -eq 0
-if (-not $newKey) {
-    $hashes = @($present | ForEach-Object -Process { $_.KeyHash } | Sort-Object -Unique)
-    if ($present.Count -ne $discovered.Count -or $hashes.Count -ne 1) {
-        throw "The key container $ContainerName already exists on some servers, or holds different keys on different servers. Use another -ContainerName and -ProviderName, or remove that container first. Nothing was changed."
+    $allComputers = @($targets.Keys | Where-Object { $_ })
+    $targetsText = if ($allComputers.Count -gt 0) { $allComputers -join ', ' } else { "$env:COMPUTERNAME (local)" }
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $grantList = @($GrantAccount | Where-Object { $_ })
+    $baseOptions = @{
+        ProviderName  = $ProviderName
+        ContainerName = $ContainerName
+        KeySize       = $KeySize
+        FromProvider  = $FromProvider
+        GrantAccount  = $grantList
+        AppPoolAccess = -not $SkipAppPoolAccess
+        SetDefault    = [bool]$SetDefault
+        Exportable    = [bool]$Exportable
+        Stamp         = $stamp
     }
-    if ($present[0].KeySize -ne $KeySize) {
-        throw "The key container $ContainerName already exists with a $($present[0].KeySize)-bit key. Use another -ContainerName and -ProviderName for a $KeySize-bit key. Nothing was changed."
-    }
-    Write-Host -Object "The key container $ContainerName already holds the same $KeySize-bit key on every server. It will be reused." -ForegroundColor Cyan
-}
 
-$toMove = @($discovered | ForEach-Object -Process { $_.Sections } | Where-Object -FilterScript { $_.Action -eq 'Will move' })
-$skipped = @($discovered | ForEach-Object -Process { $_.Sections } | Where-Object -FilterScript { $_.Action -like 'Skipped*' })
-foreach ($s in $skipped) { Write-Warning -Message "$($s.Server) $($s.File) $($s.Section): $($s.Action)" }
-$poolAccounts = @($discovered | ForEach-Object -Process { $_.Accounts } | Sort-Object -Unique)
-
-Write-Host -Object ''
-Write-Host -Object "Plan for $targetsText" -ForegroundColor Cyan
-Write-Host -Object "  Key:       $(if ($newKey) { "new $KeySize-bit key in machine key container $ContainerName$(if ($Exportable) { ', exportable' } else { ', not exportable' })" } else { "reuse $ContainerName" })"
-Write-Host -Object "  Provider:  $ProviderName, registered in machine.config$(if ($SetDefault) { ' and made the default' })"
-Write-Host -Object "  Sections:  $($toMove.Count) to move"
-if ($SkipAppPoolAccess) { Write-Host -Object "  Access:    $(if ($grantList.Count) { $grantList -join ', ' } else { 'SYSTEM and Administrators only' })" }
-else { Write-Host -Object "  Access:    $(if ($poolAccounts.Count) { $poolAccounts -join ', ' } else { 'SYSTEM and Administrators only' })" }
-
-$action = "Use a $KeySize-bit RSA key ($ContainerName, provider $ProviderName) and move $($toMove.Count) encrypted sections to it"
-if (-not $PSCmdlet.ShouldProcess($targetsText, $action)) {
-    if ($PassThru) { @($discovered | ForEach-Object -Process { $_.Sections }) | Select-Object -Property $resultProperties }
-    return
-}
-
-# ---- Phase 2a: put the key on every server ----
-if ($newKey) {
-    Write-Host -Object "Creating the $KeySize-bit key ..." -ForegroundColor Cyan
-    $gen = New-Object -TypeName System.Security.Cryptography.RSACryptoServiceProvider -ArgumentList $KeySize
-    try {
-        $gen.PersistKeyInCsp = $false
-        $blob = [Convert]::ToBase64String($gen.ExportCspBlob($true))
-    }
-    finally { $gen.Dispose() }
-    $importOptions = $baseOptions.Clone()
-    $importOptions.Mode = 'ImportKey'
-    $importOptions.KeyBlob = $blob
-    $imported = Invoke-OnTargets -Options $importOptions
-    $blob = $null
-    $importOptions = $null
-    $importFailed = @(Get-MissingTargets -Results $imported) + @($imported | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { "$($_.Server): $($_.Error)" })
-    if ($importFailed.Count -gt 0) {
-        foreach ($f in $importFailed) { Write-Warning -Message $f }
-        $created = @($imported | Where-Object -FilterScript { $_.Created })
-        if ($created.Count -gt 0) {
-            Write-Host -Object "Removing the new key container from $(($created | ForEach-Object -Process { $_.Server }) -join ', ') ..." -ForegroundColor Yellow
-            $removeOptions = $baseOptions.Clone()
-            $removeOptions.Mode = 'RemoveKey'
-            $saved = $ComputerName
-            if ($remote) { $ComputerName = @($created | ForEach-Object -Process { $_.PSComputerName }) }
-            $removed = Invoke-OnTargets -Options $removeOptions
-            $ComputerName = $saved
-            foreach ($r in $removed) { if ($r.Error) { Write-Warning -Message "$($r.Server): $($r.Error). Remove it by hand with: aspnet_regiis -pz $ContainerName" } }
+    # One remoting call for every group of servers that were given the same files and sections.
+    $groups = @($targets.Keys | Group-Object -Property { $t = $targets[$_]; (@($t.Paths | Sort-Object) -join '|') + '#' + (@($t.Only | Sort-Object) -join '|') })
+    function Invoke-Groups([string]$Mode) {
+        $all = New-Object -TypeName 'System.Collections.Generic.List[object]'
+        $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        foreach ($g in $groups) {
+            $t = $targets[$g.Group[0]]
+            $options = $baseOptions.Clone()
+            $options.Mode = $Mode
+            $options.Path = @($t.Paths)
+            $options.Only = @($t.Only)
+            $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object { $_ }) -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+            foreach ($r in $run.Results) { foreach ($row in @($r.Sections)) { $row | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.ComputerName -Force }; $all.Add($r) }
+            foreach ($m in $run.Missing) { $missing.Add($m) }
         }
-        throw 'The key could not be imported on every server. No configuration file was changed.'
+        return [pscustomobject]@{ Results = $all.ToArray(); Missing = $missing.ToArray() }
+    }
+    function Write-ServerReport($Result) {
+        Write-Host -Object ''
+        Write-Host -Object "=== $($Result.ComputerName) ===" -ForegroundColor Cyan
+        if ($Result.Error) { Write-Host -Object "Error: $($Result.Error)" -ForegroundColor Red }
+        $sec = @($Result.Sections)
+        if ($sec.Count -gt 0) {
+            $sec | Sort-Object -Property File, Section | Format-Table -AutoSize -Wrap -Property File, Section, Provider, Container, KeySize, NewProvider, Action | Out-String -Width 220 | Write-Host
+        }
+        else { Write-Host -Object 'No encrypted sections found.' }
+        foreach ($w in $Result.Warnings) { Write-Host -Object "  $w" -ForegroundColor DarkYellow }
+    }
+
+    # ---- Phase 1: read-only check of every server ----
+    Write-Host -Object "Checking $targetsText ..." -ForegroundColor Cyan
+    $discovered = Invoke-Groups -Mode 'Discover'
+    $problems = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    foreach ($m in $discovered.Missing) { $problems.Add("$m did not answer.") }
+    foreach ($r in $discovered.Results) {
+        if ($r.Error) { $problems.Add("$($r.ComputerName): $($r.Error)") }
+        if ($r.ProviderClash) { $problems.Add("$($r.ComputerName): $($r.ProviderClash)") }
+    }
+    foreach ($r in $discovered.Results) { Write-ServerReport -Result $r }
+    if ($problems.Count -gt 0) {
+        foreach ($p in $problems) { Write-Warning -Message $p }
+        throw 'Nothing was changed. Fix the problems above and run the command again.'
+    }
+
+    # The key container: new on every server, or already there with the same key on every server.
+    $containers = @($discovered.Results | ForEach-Object { $_.Container })
+    $present = @($containers | Where-Object { $_.Exists })
+    $openErrors = @($containers | Where-Object { -not $_.Exists -and $_.Error })
+    if ($openErrors.Count -gt 0) { throw "The key container $ContainerName could not be checked on every server: $(($openErrors | ForEach-Object { $_.Error }) -join '; '). Nothing was changed." }
+    $newKey = $present.Count -eq 0
+    if (-not $newKey) {
+        $hashes = @($present | ForEach-Object { $_.KeyHash } | Sort-Object -Unique)
+        if ($present.Count -ne @($discovered.Results).Count -or $hashes.Count -ne 1) {
+            throw "The key container $ContainerName already exists on some servers, or holds different keys on different servers. Use another -ContainerName and -ProviderName, or remove that container first. Nothing was changed."
+        }
+        if ($present[0].KeySize -ne $KeySize) {
+            throw "The key container $ContainerName already exists with a $($present[0].KeySize)-bit key. Use another -ContainerName and -ProviderName for a $KeySize-bit key. Nothing was changed."
+        }
+        Write-Host -Object "The key container $ContainerName already holds the same $KeySize-bit key on every server. It will be reused." -ForegroundColor Cyan
+    }
+
+    $allSections = @($discovered.Results | ForEach-Object { $_.Sections })
+    $toMove = @($allSections | Where-Object { $_.Action -eq 'Will move' })
+    foreach ($s in @($allSections | Where-Object { $_.Action -like 'Skipped*' })) { Write-Warning -Message "$($s.ComputerName) $($s.File) $($s.Section): $($s.Action)" }
+    $poolAccounts = @($discovered.Results | ForEach-Object { $_.Accounts } | Sort-Object -Unique)
+
+    Write-Host -Object ''
+    Write-Host -Object "Plan for $targetsText" -ForegroundColor Cyan
+    Write-Host -Object "  Key:       $(if ($newKey) { "new $KeySize-bit key in machine key container $ContainerName$(if ($Exportable) { ', exportable' } else { ', not exportable' })" } else { "reuse $ContainerName" })"
+    Write-Host -Object "  Provider:  $ProviderName, registered in machine.config$(if ($SetDefault) { ' and made the default' })"
+    Write-Host -Object "  Sections:  $($toMove.Count) to move"
+    if ($SkipAppPoolAccess) { Write-Host -Object "  Access:    $(if ($grantList.Count) { $grantList -join ', ' } else { 'SYSTEM and Administrators only' })" }
+    else { Write-Host -Object "  Access:    $(if ($poolAccounts.Count) { $poolAccounts -join ', ' } else { 'SYSTEM and Administrators only' })" }
+
+    $action = "Use a $KeySize-bit RSA key ($ContainerName, provider $ProviderName) and move $($toMove.Count) encrypted sections to it"
+    if (-not $PSCmdlet.ShouldProcess($targetsText, $action)) { return }
+
+    # ---- Phase 2a: put the same key on every server ----
+    if ($newKey) {
+        Write-Host -Object "Creating the $KeySize-bit key ..." -ForegroundColor Cyan
+        $gen = New-Object -TypeName System.Security.Cryptography.RSACryptoServiceProvider -ArgumentList $KeySize
+        try {
+            $gen.PersistKeyInCsp = $false
+            $blob = [Convert]::ToBase64String($gen.ExportCspBlob($true))
+        }
+        finally { $gen.Dispose() }
+        $importOptions = $baseOptions.Clone()
+        $importOptions.Mode = 'ImportKey'
+        $importOptions.KeyBlob = $blob
+        $imported = Invoke-RemoteWorker -ComputerName $allComputers -Worker $Worker -Options $importOptions -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+        $blob = $null
+        $importOptions = $null
+        $importFailed = @($imported.Missing | ForEach-Object { "$_ did not answer." }) + @($imported.Results | Where-Object { $_.Error } | ForEach-Object { "$($_.ComputerName): $($_.Error)" })
+        if ($importFailed.Count -gt 0) {
+            foreach ($x in $importFailed) { Write-Warning -Message $x }
+            $created = @($imported.Results | Where-Object { $_.Created })
+            if ($created.Count -gt 0) {
+                Write-Host -Object "Removing the new key container from $(($created | ForEach-Object { $_.ComputerName }) -join ', ') ..." -ForegroundColor Yellow
+                $removeOptions = $baseOptions.Clone()
+                $removeOptions.Mode = 'RemoveKey'
+                $removed = Invoke-RemoteWorker -ComputerName @($created | ForEach-Object { $_.ComputerName }) -Worker $Worker -Options $removeOptions -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+                foreach ($r in $removed.Results) { if ($r.Error) { Write-Warning -Message "$($r.ComputerName): $($r.Error). Remove it by hand with: aspnet_regiis -pz $ContainerName" } }
+            }
+            throw 'The key could not be imported on every server. No configuration file was changed.'
+        }
+    }
+
+    # ---- Phase 2b: access, provider registration and the sections ----
+    Write-Host -Object 'Moving the sections ...' -ForegroundColor Cyan
+    $applied = Invoke-Groups -Mode 'Apply'
+    $rows = @($applied.Results | ForEach-Object { $_.Sections })
+    foreach ($r in $applied.Results) {
+        Write-ServerReport -Result $r
+        if ($r.Container -and $r.Container.Exists) { Write-Host -Object "  Key $ContainerName`: $($r.Container.KeySize) bits, readers: $($r.Container.Readers)" }
+        if ($r.BackupFolder) { Write-Host -Object "  Backups: $($r.BackupFolder)" -ForegroundColor DarkGray }
+    }
+    $logFile = Write-ResultLog -Path $LogFolder -BaseName 'ConfigRsaKey' -Stamp $stamp -Rows $rows -Property ComputerName, Server, File, Section, Provider, Type, Container, KeySize, NewProvider, Action
+    Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
+    foreach ($x in @($rows | Sort-Object -Property ComputerName, File, Section)) {
+        [pscustomobject]@{
+            PSTypeName = 'WindowsAdminScripts.ConfigRsaKeyMove'
+            ComputerName = $x.ComputerName; Server = $x.Server; File = $x.File; Section = $x.Section; Provider = $x.Provider
+            Container = $x.Container; KeySize = $x.KeySize; NewProvider = $x.NewProvider; Action = $x.Action
+        }
+    }
+
+    $failed = @($applied.Missing) + @($applied.Results | Where-Object { $_.Error } | ForEach-Object { $_.ComputerName }) +
+              @($rows | Where-Object { $_.Action -like 'Error*' -or $_.Action -like 'Not written*' } | ForEach-Object { $_.ComputerName })
+    $failed = @($failed | Sort-Object -Unique)
+    Write-Host -Object ''
+    Write-Host -Object "The old key containers and providers were left in place. Remove them once nothing uses them (aspnet_regiis -pz <container>)." -ForegroundColor DarkGray
+    if ($failed.Count -gt 0) {
+        throw "The switch did not complete on: $($failed -join ', '). Fix the cause and run the same command again. The key on the servers is reused and sections already moved are skipped."
     }
 }
-
-# ---- Phase 2b: access, provider registration and the sections ----
-Write-Host -Object 'Moving the sections ...' -ForegroundColor Cyan
-$applyOptions = $baseOptions.Clone()
-$applyOptions.Mode = 'Apply'
-$applied = Invoke-OnTargets -Options $applyOptions
-$rows = @($applied | ForEach-Object -Process { $_.Sections })
-foreach ($r in $applied) {
-    Write-ServerReport -Result $r
-    if ($r.Container -and $r.Container.Exists) { Write-Host -Object "  Key $ContainerName`: $($r.Container.KeySize) bits, readers: $($r.Container.Readers)" }
-    if ($r.BackupFolder) { Write-Host -Object "  Backups: $($r.BackupFolder)" -ForegroundColor DarkGray }
-}
-Save-Log -Rows $rows -Name 'Switch'
-
-$failed = @(Get-MissingTargets -Results $applied) +
-          @($applied | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { $_.Server }) +
-          @($rows | Where-Object -FilterScript { $_.Action -like 'Error*' -or $_.Action -like 'Not written*' } | ForEach-Object -Process { $_.Server })
-$failed = @($failed | Sort-Object -Unique)
-if ($PassThru) { $rows | Select-Object -Property $resultProperties }
-Write-Host -Object ''
-Write-Host -Object "The old key containers and providers were left in place. Remove them once nothing uses them (aspnet_regiis -pz <container>)." -ForegroundColor DarkGray
-if ($failed.Count -gt 0) {
-    throw "The switch did not complete on: $($failed -join ', '). Fix the cause and run the same command again. The key on the servers is reused and sections already moved are skipped."
-}
-#endregion

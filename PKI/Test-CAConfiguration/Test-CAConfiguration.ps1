@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/PKI/Test-CAConfiguration.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Checks Active Directory Certificate Services (ADCS) CAs for weak or risky settings.
@@ -53,7 +56,7 @@
     Checks the CA on this server.
 
 .EXAMPLE
-    .\Test-CAConfiguration.ps1 -AllEnterpriseCA | Where-Object Severity -in 'High', 'Medium'
+    .\Test-CAConfiguration.ps1 -AllEnterpriseCA | Where-Object { $_.Severity -in 'High', 'Medium' }
     Checks every enterprise CA in the forest and shows only High and Medium findings.
 
 .EXAMPLE
@@ -103,10 +106,17 @@ param(
 )
 
 begin {
-    Set-StrictMode -Version 2.0
-    $ErrorActionPreference = 'Stop'
-    $cancelled = $false
 
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
     $disclaimer = @"
 
 DISCLAIMER:
@@ -117,14 +127,82 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    if (-not $AcceptDisclaimer) {
-        Write-Host $disclaimer -ForegroundColor Yellow
-        $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
-        if ($response -notin @('Y', 'Yes')) {
-            Write-Host "Script execution cancelled." -ForegroundColor Red
-            $cancelled = $true
-        }
+    Write-Host $disclaimer -ForegroundColor Yellow
+    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    if ($response -notin @('Y', 'Yes')) {
+        Write-Host "Script execution cancelled." -ForegroundColor Red
+        return $false
     }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
+    }
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.CAConfigurationFinding' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.CAConfigurationFinding</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.CAConfigurationFinding</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>CAName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Check</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Setting</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Severity</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>CAName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Check</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Setting</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Severity</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+    Set-StrictMode -Version 2.0
+    $ErrorActionPreference = 'Stop'
+    $cancelled = $false
+
+    $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.CAConfigurationFinding'
 
     $severityRank = @{ OK = 0; Info = 1; Low = 2; Medium = 3; High = 4 }
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
@@ -160,7 +238,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 if (-not (Test-Path -LiteralPath $file)) { return $null }
                 $lines = @(Get-Content -LiteralPath $file | Select-Object -Skip 1)
                 $rows = @($lines | ConvertFrom-Csv -Header Machine, Target, Subcategory, Guid, Inclusion, Exclusion, Value)
-                $row = @($rows | Where-Object -FilterScript { $_.Guid -eq $guid }) | Select-Object -First 1
+                $row = @($rows | Where-Object { $_.Guid -eq $guid }) | Select-Object -First 1
                 if ($row -and "$($row.Value)" -match '^\d+$') { return [int]$row.Value }
                 return 0
             }
@@ -180,7 +258,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             $locations = @($doc.SelectNodes('/configuration/location'))
             foreach ($site in @($doc.SelectNodes('/configuration/system.applicationHost/sites/site'))) {
                 $siteName = $site.GetAttribute('name')
-                $protocols = @($site.SelectNodes('bindings/binding') | ForEach-Object -Process { $_.GetAttribute('protocol') })
+                $protocols = @($site.SelectNodes('bindings/binding') | ForEach-Object { $_.GetAttribute('protocol') })
                 foreach ($app in @($site.SelectNodes('application'))) {
                     $appPath = $app.GetAttribute('path')
                     if ($appPath -notmatch '^/certsrv$' -and $appPath -notmatch '_CES_') { continue }
@@ -189,7 +267,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                     $token = ''
                     $winAuth = ''
                     foreach ($scope in @('', $siteName, "$siteName$appPath")) {
-                        foreach ($loc in @($locations | Where-Object -FilterScript { $_.GetAttribute('path').TrimEnd('/') -ieq $scope })) {
+                        foreach ($loc in @($locations | Where-Object { $_.GetAttribute('path').TrimEnd('/') -ieq $scope })) {
                             $access = $loc.SelectSingleNode('system.webServer/security/access')
                             if ($access -and $access.HasAttribute('sslFlags')) { $sslFlags = $access.GetAttribute('sslFlags') }
                             $wa = $loc.SelectSingleNode('system.webServer/security/authentication/windowsAuthentication')
@@ -266,7 +344,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 Provider             = Get-RegValue -Key "$key\CSP" -Name 'Provider'
                 PolicyModule         = $policyName
                 EditFlags            = Get-RegValue -Key $policyKey -Name 'EditFlags'
-                DisableExtensionList = @(Get-RegValue -Key $policyKey -Name 'DisableExtensionList' | Where-Object -FilterScript { $_ })
+                DisableExtensionList = @(Get-RegValue -Key $policyKey -Name 'DisableExtensionList' | Where-Object { $_ })
                 InterfaceFlags       = Get-RegValue -Key $key -Name 'InterfaceFlags'
                 AuditFilter          = Get-RegValue -Key $key -Name 'AuditFilter'
                 RoleSeparation       = Get-RegValue -Key $key -Name 'RoleSeparationEnabled'
@@ -362,7 +440,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 @(16, 'security changes'), @(32, 'key archival'), @(64, 'configuration changes')
             )
             $filter = if ($null -eq $Data.AuditFilter) { 0 } else { [int64]$Data.AuditFilter }
-            $missing = @($auditNames | Where-Object -FilterScript { ($filter -band $_[0]) -eq 0 } | ForEach-Object -Process { $_[1] })
+            $missing = @($auditNames | Where-Object { ($filter -band $_[0]) -eq 0 } | ForEach-Object { $_[1] })
             if ($missing.Count -eq 0) { Add-Finding -Area 'Auditing' -Check 'CA audit filter' -Setting "AuditFilter=$filter" -Severity 'OK' -Recommendation '' }
             elseif ($missing.Count -eq 1 -and $missing[0] -eq 'start and stop') {
                 Add-Finding -Area 'Auditing' -Check 'CA audit filter' -Setting "AuditFilter=$filter" -Severity 'Low' -Recommendation 'Start and stop events are not audited. Turning them on makes the CA hash its database at every start and stop, which can be slow on a large database.'
@@ -413,7 +491,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             $root = 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration'
             if (-not (Test-Path -LiteralPath $root)) { throw 'Active Directory Certificate Services is not installed on this server.' }
             $active = Get-RegValue -Key $root -Name 'Active'
-            $names = @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object -Process { $_.PSChildName })
+            $names = @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
             if ($names.Count -eq 0) { throw 'No CA is configured on this server.' }
 
             $svc = Get-Service -Name CertSvc -ErrorAction SilentlyContinue
@@ -439,7 +517,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         $rootDse = [adsi]'LDAP://RootDSE'
         $base = "CN=Enrollment Services,CN=Public Key Services,CN=Services,$($rootDse.configurationNamingContext)"
         $searcher = New-Object -TypeName System.DirectoryServices.DirectorySearcher -ArgumentList @([adsi]"LDAP://$base", '(objectClass=pKIEnrollmentService)', @('dNSHostName'))
-        try { @($searcher.FindAll() | ForEach-Object -Process { [string]$_.Properties['dnshostname'][0] } | Where-Object -FilterScript { $_ } | Sort-Object -Unique) }
+        try { @($searcher.FindAll() | ForEach-Object { [string]$_.Properties['dnshostname'][0] } | Where-Object { $_ } | Sort-Object -Unique) }
         finally { $searcher.Dispose() }
     }
 }
@@ -481,8 +559,8 @@ end {
         $icmErrors = @()
         $results = @(Invoke-Command @icm)
         foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-        $answered = @($results | ForEach-Object -Process { $_.PSComputerName })
-        $missing = @($targets | Where-Object -FilterScript { $answered -notcontains $_ })
+        $answered = @($results | ForEach-Object { $_.PSComputerName })
+        $missing = @($targets | Where-Object { $answered -notcontains $_ })
     }
 
     $all = New-Object -TypeName 'System.Collections.Generic.List[object]'
@@ -507,10 +585,10 @@ end {
     }
     foreach ($m in $missing) { Write-Warning -Message "$m did not answer." }
 
-    $failedServers = @($missing) + @($results | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { if ($_.PSObject.Properties['PSComputerName'] -and $_.PSComputerName) { $_.PSComputerName } else { $_.Server } })
+    $failedServers = @($missing) + @($results | Where-Object { $_.Error } | ForEach-Object { if ($_.PSObject.Properties['PSComputerName'] -and $_.PSComputerName) { $_.PSComputerName } else { $_.Server } })
     if ($failedServers.Count -gt 0) { throw "The check did not finish on: $($failedServers -join ', ')." }
     if ($FailOnSeverity) {
-        $bad = @($all | Where-Object -FilterScript { $severityRank[$_.Severity] -ge $severityRank[$FailOnSeverity] })
+        $bad = @($all | Where-Object { $severityRank[$_.Severity] -ge $severityRank[$FailOnSeverity] })
         if ($bad.Count -gt 0) { throw "$($bad.Count) findings of severity $FailOnSeverity or higher were found." }
     }
 }

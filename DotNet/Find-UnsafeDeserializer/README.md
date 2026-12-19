@@ -23,6 +23,10 @@ PowerShell 7 reads the metadata tables with System.Reflection.Metadata. It sees 
 
 Windows PowerShell 5.1 has no metadata reader. There the script searches the metadata for the type names. These results have Method TextScan and don't show whether Deserialize is called. Run it from PowerShell 7 when you can.
 
+## Pipeline
+
+Pipe apps from [Get-IisApplication.ps1](../../IIS/Get-IisApplication) or services from [Get-DotNetServiceIdentity.ps1](../Get-DotNetServiceIdentity) to check only their folders. The script checks the assemblies on the server each one came from, so a farm needs no `-ComputerName`. Folders piped from `Get-ChildItem` are checked on this machine, or on the servers in `-ComputerName`.
+
 ## Requirements
 
 - PowerShell 7 for exact results. Windows PowerShell 5.1 works with the limits above.
@@ -42,4 +46,7 @@ Windows PowerShell 5.1 has no metadata reader. There the script searches the met
 # A Linux server, grouped by app folder
 .\Find-UnsafeDeserializer.ps1 -HostName app01 -UserName admin -Path /opt |
     Group-Object -Property { Split-Path -Path $_.Path -Parent }
+
+# Checks the folder of every .NET service on APP01.
+.\Get-DotNetServiceIdentity.ps1 -ComputerName APP01 | Where-Object { $_.Folder } | .\Find-UnsafeDeserializer.ps1
 ```

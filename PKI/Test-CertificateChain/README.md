@@ -70,21 +70,21 @@ Use `Format-List *` to see them all, or `Export-Csv` to save them.
 .\Test-CertificateChain.ps1 -Endpoint www.contoso.com, ldaps://dc01.contoso.com
 
 # Check the local certificates that have a private key
-Get-ChildItem Cert:\LocalMachine\My | Where-Object HasPrivateKey | .\Test-CertificateChain.ps1
+Get-ChildItem -Path Cert:\LocalMachine\My | Where-Object { $_.HasPrivateKey } | .\Test-CertificateChain.ps1
 
 # Check whether two web servers trust a certificate file and can check its revocation
 .\Test-CertificateChain.ps1 -Path C:\Temp\web.cer -ComputerName WEB01, WEB02 -Purpose ServerAuth
 
 # List the certificates in the WebHosting store on two servers that have a serious problem
-.\Test-CertificateChain.ps1 -ComputerName WEB01, WEB02 -StoreName WebHosting | Where-Object Severity -eq 'High'
+.\Test-CertificateChain.ps1 -ComputerName WEB01, WEB02 -StoreName WebHosting | Where-Object { $_.Severity -eq 'High' }
 
 # Check one member of a load balanced farm by IP address
 .\Test-CertificateChain.ps1 -Endpoint 10.0.0.21 -ServerName www.contoso.com
 
 # Check every endpoint in a text file, one per line, and save the results
-Get-Content .\sites.txt | .\Test-CertificateChain.ps1 -WarningDays 60 |
-    Select-Object Target, Severity, Subject, NotAfter, @{ Name = 'Findings'; Expression = { $_.Findings -join ' | ' } } |
-    Export-Csv .\chains.csv -NoTypeInformation
+Get-Content -Path .\sites.txt | .\Test-CertificateChain.ps1 -WarningDays 60 |
+    Select-Object -Property Target, Severity, Subject, NotAfter, @{ Name = 'Findings'; Expression = { $_.Findings -join ' | ' } } |
+    Export-Csv -Path .\chains.csv -NoTypeInformation
 
 # Show the chain for one site
 (.\Test-CertificateChain.ps1 -Endpoint www.contoso.com).Chain | Format-Table

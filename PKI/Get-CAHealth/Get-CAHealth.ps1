@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/PKI/Get-CAHealth.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Checks the health of one or more ADCS Certificate Authorities: CA certificates, CRLs, CDP and AIA
@@ -99,7 +102,7 @@
     Checks the default CA.
 
 .EXAMPLE
-    .\Get-CAHealth.ps1 -CAConfig All | Where-Object Status -ne 'OK'
+    .\Get-CAHealth.ps1 -CAConfig All | Where-Object { $_.Status -ne 'OK' }
     Checks every enterprise CA and shows only the results that need attention.
 
 .EXAMPLE
@@ -115,7 +118,7 @@
     Checks every CA that Get-CATemplateDetails.ps1 reported on.
 
 .EXAMPLE
-    .\Get-CAHealth.ps1 -CAConfig All | Where-Object Check -in 'CDP', 'DeltaCDP', 'AIA' | Format-Table Status, Target, Message -Wrap
+    .\Get-CAHealth.ps1 -CAConfig All | Where-Object { $_.Check -in 'CDP', 'DeltaCDP', 'AIA' } | Format-Table -Property Status, Target, Message -Wrap
     Shows the results for every CDP and AIA location.
 
 .EXAMPLE
@@ -175,10 +178,17 @@ param(
 )
 
 begin {
-    Set-StrictMode -Version Latest
-    $ErrorActionPreference = 'Stop'
 
-    $script:Cancelled = $false
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
     $disclaimer = @"
 
 DISCLAIMER:
@@ -189,15 +199,82 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    if (-not $AcceptDisclaimer) {
-        Write-Host $disclaimer -ForegroundColor Yellow
-        $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
-        if ($response -notin @('Y', 'Yes')) {
-            Write-Host "Script execution cancelled." -ForegroundColor Red
-            $script:Cancelled = $true
-            return
-        }
+    Write-Host $disclaimer -ForegroundColor Yellow
+    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    if ($response -notin @('Y', 'Yes')) {
+        Write-Host "Script execution cancelled." -ForegroundColor Red
+        return $false
     }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
+    }
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.CAHealth' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.CAHealth</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.CAHealth</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>CertificationAuthority</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Check</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Status</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Target</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Message</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>CertificationAuthority</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Check</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Status</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Target</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Message</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+    Set-StrictMode -Version Latest
+    $ErrorActionPreference = 'Stop'
+
+    $script:Cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    if ($script:Cancelled) { return }
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.CAHealth'
 
     #region --- Constants ---
 
@@ -449,7 +526,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                     }
                     $OID_AuthorityKeyId {
                         foreach ($f in (Get-DerChildren -Data $Data -Element $value)) {
-                            if ($f.Tag -eq 0x80) { $crl.AuthorityKeyId = ConvertTo-HexString (Get-DerBytes -Data $Data -Element $f) }
+                            if ($f.Tag -eq 0x80) { $crl.AuthorityKeyId = ConvertTo-HexString -Bytes (Get-DerBytes -Data $Data -Element $f) }
                         }
                     }
                     $OID_NextCrlPublish {
@@ -461,7 +538,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         }
 
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        try { $crl.Hash = ConvertTo-HexString $sha.ComputeHash($Data) }
+        try { $crl.Hash = ConvertTo-HexString -Bytes $sha.ComputeHash($Data) }
         finally { $sha.Dispose() }
         return $crl
     }
@@ -516,7 +593,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             while ($certConfig.Next() -ne -1) { $configs.Add($certConfig.GetField('Config')) }
         }
         finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
-        if ($configs.Count -eq 0) { Write-Warning 'No enterprise CAs were found in Active Directory.' }
+        if ($configs.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
         return , $configs.ToArray()
     }
 
@@ -624,17 +701,17 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             return 'OK', 'The CRL has no NextUpdate date, so it never expires.'
         }
         if ($Crl.NextUpdate -le $now) {
-            return 'Error', ("The CRL expired on {0}. Clients that check revocation will reject certificates from this CA." -f (Format-Date $Crl.NextUpdate))
+            return 'Error', ("The CRL expired on {0}. Clients that check revocation will reject certificates from this CA." -f (Format-Date -Utc $Crl.NextUpdate))
         }
         if ($null -ne $Crl.NextPublish -and $Crl.NextPublish -le $now) {
-            return 'Warning', ("A new CRL was due on {0} but this one is still the latest. It expires on {1}." -f (Format-Date $Crl.NextPublish), (Format-Date $Crl.NextUpdate))
+            return 'Warning', ("A new CRL was due on {0} but this one is still the latest. It expires on {1}." -f (Format-Date -Utc $Crl.NextPublish), (Format-Date -Utc $Crl.NextUpdate))
         }
         $life = ($Crl.NextUpdate - $Crl.ThisUpdate).TotalSeconds
         $left = ($Crl.NextUpdate - $now).TotalSeconds
         if ($life -gt 0 -and ($left / $life) * 100 -lt $CrlWarningPercent) {
-            return 'Warning', ("The CRL has less than {0} percent of its lifetime left. It expires on {1}." -f $CrlWarningPercent, (Format-Date $Crl.NextUpdate))
+            return 'Warning', ("The CRL has less than {0} percent of its lifetime left. It expires on {1}." -f $CrlWarningPercent, (Format-Date -Utc $Crl.NextUpdate))
         }
-        return 'OK', ("The CRL is valid until {0}." -f (Format-Date $Crl.NextUpdate))
+        return 'OK', ("The CRL is valid until {0}." -f (Format-Date -Utc $Crl.NextUpdate))
     }
 
     function Get-CrlLabel {
@@ -652,7 +729,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         if ($Crl.AuthorityKeyId) { $keyMatches = $CAKeyIds -contains $Crl.AuthorityKeyId }
         else {
             foreach ($s in $CASubjects) {
-                if ((ConvertTo-HexString $s) -eq (ConvertTo-HexString $Crl.Issuer)) { $keyMatches = $true }
+                if ((ConvertTo-HexString -Bytes $s) -eq (ConvertTo-HexString -Bytes $Crl.Issuer)) { $keyMatches = $true }
             }
         }
         $label = Get-CrlLabel -Crl $Crl
@@ -775,7 +852,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             Server = $parts[0]
             Name   = if ($parts.Count -gt 1) { $parts[1] } else { $Config }
         }
-        Write-Verbose "Checking $Config"
+        Write-Verbose -Message "Checking $Config"
 
         if (-not $SkipServerCheck) { Test-CAServer -CA $CA }
 
@@ -798,7 +875,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 $bytes = Get-CAProperty -Request $request -Config $Config -PropId $CR_PROP_CASIGCERT -Index $i -Type $PROPTYPE_BINARY
                 $cert = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (, $bytes)
                 $state = 3
-                try { $state = [int](Get-CAProperty -Request $request -Config $Config -PropId $CR_PROP_CACERTSTATE -Index $i -Type $PROPTYPE_LONG) } catch { Write-Verbose "Couldn't read the state of CA certificate $i." }
+                try { $state = [int](Get-CAProperty -Request $request -Config $Config -PropId $CR_PROP_CACERTSTATE -Index $i -Type $PROPTYPE_LONG) } catch { Write-Verbose -Message "Couldn't read the state of CA certificate $i." }
                 $certs.Add([pscustomobject]@{ Index = $i; Certificate = $cert; State = $state; KeyId = (Get-SubjectKeyId -Certificate $cert) })
             }
             catch {
@@ -818,23 +895,23 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             }
             elseif ($c.Index -ne $latest) {
                 if ($notAfter -le $now) {
-                    New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Info' -ExpiresUtc $notAfter -Message ("An older CA certificate that expired on {0}. A newer one replaced it." -f (Format-Date $notAfter))
+                    New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Info' -ExpiresUtc $notAfter -Message ("An older CA certificate that expired on {0}. A newer one replaced it." -f (Format-Date -Utc $notAfter))
                 }
                 else {
-                    New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'OK' -ExpiresUtc $notAfter -Message ("An older CA certificate, valid until {0}. Certificates it signed still need its CRL." -f (Format-Date $notAfter))
+                    New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'OK' -ExpiresUtc $notAfter -Message ("An older CA certificate, valid until {0}. Certificates it signed still need its CRL." -f (Format-Date -Utc $notAfter))
                 }
             }
             elseif ($notAfter -le $now) {
-                New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Error' -ExpiresUtc $notAfter -Message ("The current CA certificate expired on {0}. Renew it now." -f (Format-Date $notAfter))
+                New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Error' -ExpiresUtc $notAfter -Message ("The current CA certificate expired on {0}. Renew it now." -f (Format-Date -Utc $notAfter))
             }
             elseif ($c.State -ne 3) {
                 New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Warning' -ExpiresUtc $notAfter -Message "The CA reports its current certificate as $stateName."
             }
             elseif (($notAfter - $now).TotalDays -lt $CACertificateWarningDays) {
-                New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Warning' -ExpiresUtc $notAfter -Message ("The current CA certificate expires on {0}. Certificates it issues can't be valid past that date, so renew it soon." -f (Format-Date $notAfter))
+                New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Warning' -ExpiresUtc $notAfter -Message ("The current CA certificate expires on {0}. Certificates it issues can't be valid past that date, so renew it soon." -f (Format-Date -Utc $notAfter))
             }
             else {
-                New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'OK' -ExpiresUtc $notAfter -Message ("The current CA certificate is valid until {0}." -f (Format-Date $notAfter))
+                New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'OK' -ExpiresUtc $notAfter -Message ("The current CA certificate is valid until {0}." -f (Format-Date -Utc $notAfter))
             }
         }
 
@@ -1009,7 +1086,7 @@ end {
         }
         foreach ($c in $list) {
             if (-not $c.Contains('\')) {
-                Write-Warning "Skipping '$c'. A CA config string looks like Server\CA Name."
+                Write-Warning -Message "Skipping '$c'. A CA config string looks like Server\CA Name."
                 continue
             }
             if (-not $resolved.Contains($c)) { $resolved.Add($c) }
@@ -1021,7 +1098,7 @@ end {
         $n++
         Write-Progress -Activity 'Checking CA health' -Status "$config ($n of $($resolved.Count))" -PercentComplete (($n - 1) * 100 / $resolved.Count)
         try { Test-CA -Config $config }
-        catch { Write-Warning "Checking $config failed: $($_.Exception.Message)" }
+        catch { Write-Warning -Message "Checking $config failed: $($_.Exception.Message)" }
     }
     Write-Progress -Activity 'Checking CA health' -Completed
 }

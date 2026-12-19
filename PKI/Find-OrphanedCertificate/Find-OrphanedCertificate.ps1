@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/PKI/Find-OrphanedCertificate.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Finds certificates in the local machine certificate stores that nothing on the server uses.
@@ -67,7 +70,7 @@
     Lists every certificate on both servers and what uses it.
 
 .EXAMPLE
-    Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Find-OrphanedCertificate.ps1 -AcceptDisclaimer | Where-Object Status -in 'Expired', 'Replaced' | Export-Csv .\orphaned.csv -NoTypeInformation
+    Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Find-OrphanedCertificate.ps1 -AcceptDisclaimer | Where-Object { $_.Status -in 'Expired', 'Replaced' } | Export-Csv -Path .\orphaned.csv -NoTypeInformation
     Finds expired and replaced certificates on every server in the domain and saves them to a CSV file.
 
 .NOTES
@@ -95,11 +98,17 @@ param(
 )
 
 begin {
-    # Per-server errors follow the caller's -ErrorAction. Everything else in the script stops on errors.
-    $callerErrorAction = $ErrorActionPreference
-    Set-StrictMode -Version 2.0
-    $ErrorActionPreference = 'Stop'
 
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
     $disclaimer = @"
 
 DISCLAIMER:
@@ -110,15 +119,81 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    $cancelled = $false
-    if (-not $AcceptDisclaimer) {
-        Write-Host $disclaimer -ForegroundColor Yellow
-        $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
-        if ($response -notin @('Y', 'Yes')) {
-            Write-Host "Script execution cancelled." -ForegroundColor Red
-            $cancelled = $true
-        }
+    Write-Host $disclaimer -ForegroundColor Yellow
+    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    if ($response -notin @('Y', 'Yes')) {
+        Write-Host "Script execution cancelled." -ForegroundColor Red
+        return $false
     }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
+    }
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.OrphanedCertificate' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.OrphanedCertificate</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.OrphanedCertificate</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Status</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Thumbprint</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Subject</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Status</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Thumbprint</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Subject</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+    # Per-server errors follow the caller's -ErrorAction. Everything else in the script stops on errors.
+    $callerErrorAction = $ErrorActionPreference
+    Set-StrictMode -Version 2.0
+    $ErrorActionPreference = 'Stop'
+
+    $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.OrphanedCertificate'
 
     $OutputTypeName = 'WindowsAdminScripts.OrphanedCertificate'
     Update-TypeData -TypeName $OutputTypeName -DefaultDisplayPropertySet ComputerName, Status, Thumbprint, Subject -Force
@@ -150,7 +225,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
         function Get-RegSubKeyName([string]$Path) {
             if (-not (Test-Path -LiteralPath $Path)) { return @() }
-            return @(Get-ChildItem -LiteralPath $Path -ErrorAction SilentlyContinue | ForEach-Object -Process { $_.PSChildName })
+            return @(Get-ChildItem -LiteralPath $Path -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
         }
 
         function Get-RegValueTable([string]$Path) {
@@ -185,7 +260,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
         function Get-AdfsCertificateThumbprint {
             if (-not (Get-Command -Name 'Get-AdfsCertificate' -ErrorAction SilentlyContinue)) { return @() }
-            try { return @(Get-AdfsCertificate -ErrorAction Stop | ForEach-Object -Process { [pscustomobject]@{ Type = [string]$_.CertificateType; Thumbprint = [string]$_.Thumbprint } }) }
+            try { return @(Get-AdfsCertificate -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ Type = [string]$_.CertificateType; Thumbprint = [string]$_.Thumbprint } }) }
             catch { $warnings.Add("AD FS certificates could not be read ($($_.Exception.Message)).") ; return @() }
         }
 
@@ -235,7 +310,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         function ConvertTo-Thumbprint([object]$Value) {
             if ($null -eq $Value) { return '' }
             # Binary registry values come back from a function as an object array of bytes.
-            if ($Value -is [array] -and $Value.Count -gt 0 -and $Value[0] -is [byte]) { return (($Value | ForEach-Object -Process { ([byte]$_).ToString('X2') }) -join '') }
+            if ($Value -is [array] -and $Value.Count -gt 0 -and $Value[0] -is [byte]) { return (($Value | ForEach-Object { ([byte]$_).ToString('X2') }) -join '') }
             $hex = ([string]$Value) -replace '[^0-9A-Fa-f]', ''
             return $hex.ToUpperInvariant()
         }
@@ -266,7 +341,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
             # Reads the DNS names from the Subject Alternative Name extension (DER: SEQUENCE of GeneralName, dNSName is [2]).
             $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-            $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
             if ($ext) {
                 $d = $ext.RawData
                 function Read-Length([byte[]]$Data, [ref]$Pos) {
@@ -289,15 +364,15 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
         function Get-Eku([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
             # Returns the EKU OIDs, or $null when the certificate has no EKU extension (any purpose).
-            $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
+            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
             if (-not $ext) { return $null }
             $eku = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension -ArgumentList @($ext, $ext.Critical)
-            return , @($eku.EnhancedKeyUsages | ForEach-Object -Process { [pscustomobject]@{ Oid = $_.Value; Name = if ($_.FriendlyName) { $_.FriendlyName } else { $_.Value } } })
+            return , @($eku.EnhancedKeyUsages | ForEach-Object { [pscustomobject]@{ Oid = $_.Value; Name = if ($_.FriendlyName) { $_.FriendlyName } else { $_.Value } } })
         }
 
         function Get-TemplateName([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
             foreach ($oid in @('1.3.6.1.4.1.311.21.7', '1.3.6.1.4.1.311.20.2')) {
-                $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq $oid } | Select-Object -First 1
+                $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq $oid } | Select-Object -First 1
                 if (-not $ext) { continue }
                 $text = $ext.Format($false)
                 if ($text -match 'Template=([^(,\r\n]+)') { return $Matches[1].Trim() }
@@ -416,7 +491,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 if ($u.Sha256) { if (-not $bySha256.ContainsKey($u.Sha256)) { $bySha256[$u.Sha256] = New-Object -TypeName 'System.Collections.Generic.List[string]' }; $bySha256[$u.Sha256].Add($u.UsedBy) }
             }
             $sha256 = [System.Security.Cryptography.SHA256]::Create()
-            $ntdsStoreUsed = @($Uses | Where-Object -FilterScript { $_.UsedBy -like 'LDAPS (NTDS*' }).Count -gt 0
+            $ntdsStoreUsed = @($Uses | Where-Object { $_.UsedBy -like 'LDAPS (NTDS*' }).Count -gt 0
 
             $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
             foreach ($entry in $Certificates) {
@@ -429,7 +504,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                     if ($bySha256.ContainsKey($h)) { $usedBy.AddRange($bySha256[$h]) }
                 }
                 $eku = Get-Eku -Cert $cert
-                $ekuOids = if ($null -eq $eku) { @() } else { @($eku | ForEach-Object -Process { $_.Oid }) }
+                $ekuOids = if ($null -eq $eku) { @() } else { @($eku | ForEach-Object { $_.Oid }) }
                 $anyPurpose = ($null -eq $eku) -or ($ekuOids -contains $OID_AnyPurpose)
                 $serverAuth = $anyPurpose -or ($ekuOids -contains $OID_ServerAuth)
                 $valid = $cert.NotBefore -le $Now -and $cert.NotAfter -gt $Now
@@ -452,9 +527,9 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 $inUse = $usedBy.Count -gt 0
                 $status = 'InUse'
                 if (-not $inUse) {
-                    $newer = @($Certificates | Where-Object -FilterScript { $_.Certificate.Subject -eq $cert.Subject -and $_.Certificate.Thumbprint -ne $cert.Thumbprint -and $_.Certificate.NotAfter -gt $cert.NotAfter } |
+                    $newer = @($Certificates | Where-Object { $_.Certificate.Subject -eq $cert.Subject -and $_.Certificate.Thumbprint -ne $cert.Thumbprint -and $_.Certificate.NotAfter -gt $cert.NotAfter } |
                         Sort-Object -Property @{ Expression = { $_.Certificate.NotAfter } } -Descending)
-                    $newerInUse = @($newer | Where-Object -FilterScript { $byThumb.ContainsKey($_.Certificate.Thumbprint.ToUpperInvariant()) })
+                    $newerInUse = @($newer | Where-Object { $byThumb.ContainsKey($_.Certificate.Thumbprint.ToUpperInvariant()) })
                     if ($cert.NotAfter -le $Now) {
                         $status = 'Expired'
                         $notes.Add("Expired on $($cert.NotAfter.ToString('yyyy-MM-dd')).")
@@ -475,7 +550,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                     }
                     if (-not $serverAuth) {
                         if ($status -eq 'InUse') { $status = 'NotForServers' }
-                        $notes.Add("Its EKUs ($(@($eku | ForEach-Object -Process { $_.Name }) -join ', ')) don't allow server authentication. Windows may still use it for things this script can't see, such as 802.1X, VPN or IPsec.")
+                        $notes.Add("Its EKUs ($(@($eku | ForEach-Object { $_.Name }) -join ', ')) don't allow server authentication. Windows may still use it for things this script can't see, such as 802.1X, VPN or IPsec.")
                     }
                     if ($status -eq 'InUse') {
                         $status = 'Unused'
@@ -496,7 +571,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                     NotAfter         = $cert.NotAfter
                     DaysLeft         = $daysLeft
                     HasPrivateKey    = $cert.HasPrivateKey
-                    EnhancedKeyUsage = if ($null -eq $eku) { [string[]]@('Any purpose') } else { [string[]]@($eku | ForEach-Object -Process { $_.Name }) }
+                    EnhancedKeyUsage = if ($null -eq $eku) { [string[]]@('Any purpose') } else { [string[]]@($eku | ForEach-Object { $_.Name }) }
                     DnsNames         = $dnsNames
                     InUse            = $inUse
                     Status           = $status
@@ -552,8 +627,8 @@ end {
         $icmErrors = @()
         $results = @(Invoke-Command @icm)
         foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-        $answered = @($results | ForEach-Object -Process { $_.PSComputerName })
-        $missing = @($targets | Where-Object -FilterScript { $answered -notcontains $_ })
+        $answered = @($results | ForEach-Object { $_.PSComputerName })
+        $missing = @($targets | Where-Object { $answered -notcontains $_ })
     }
     else {
         $results = @(& $Worker -Options $options)

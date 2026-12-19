@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/IIS/Copy-ConfigRsaKey.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Copies an RSA protected configuration key from one IIS server, or from an exported key file, to other servers.
@@ -21,6 +24,14 @@
     The key travels from the source to this machine and on to the targets inside the encrypted PowerShell remoting
     session. It is never written to disk, except for the key file you give with -KeyFile.
 
+PIPELINE
+    Pipe one provider from Get-ConfigRsaKey to use it as the source: its server, container and provider name.
+    Pipe server names to use them as the targets. It returns one object per target, and always writes a CSV audit
+    log to -LogFolder.
+
+.PARAMETER InputObject
+    One provider from Get-ConfigRsaKey as the source, or server names as the targets.
+
 .PARAMETER ContainerName
     Name of the machine key container to copy, for example NetFrameworkConfigurationKey. Not needed when
     -ProviderName is given: the container is then read from the provider's settings on the source.
@@ -36,7 +47,7 @@
     server. Delete the file once you're done: it holds the private key.
 
 .PARAMETER ComputerName
-    The servers to copy the key to.
+    The servers to copy the key to. Server names piped in are added to them.
 
 .PARAMETER GrantAccount
     Extra accounts to give read access to the key on each target.
@@ -56,8 +67,8 @@
 .PARAMETER ConfigurationName
     Optional remoting endpoint (session configuration). Default: microsoft.powershell.
 
-.PARAMETER PassThru
-    Also return one object per target.
+.PARAMETER LogFolder
+    Where the CSV audit log is written on the machine running the script. It holds no keys.
 
 .PARAMETER AcceptDisclaimer
     Skips the disclaimer prompt so the script can run unattended.
@@ -71,6 +82,14 @@
     Copies the default key from WEB01 to two servers and lets their app pools read it.
 
 .EXAMPLE
+    Get-ConfigRsaKey -ComputerName WEB01.contoso.com -Provider RsaConfigProvider4096 | Copy-ConfigRsaKey -ComputerName WEB03.contoso.com -GrantAppPoolAccess
+    Copies the key behind RsaConfigProvider4096 from WEB01 to WEB03, and registers the provider there.
+
+.EXAMPLE
+    'WEB03.contoso.com', 'WEB04.contoso.com' | Copy-ConfigRsaKey -SourceComputer WEB01.contoso.com -ContainerName NetFrameworkConfigurationKey -WhatIf
+    Checks that the default key on WEB01 can be copied to two new servers.
+
+.EXAMPLE
     .\Copy-ConfigRsaKey.ps1 -KeyFile 'D:\Secure\farmkey.xml' -ContainerName FarmConfigKey -ComputerName WEB03.contoso.com
     Copies a key that was exported with aspnet_regiis -px -pri.
 
@@ -78,20 +97,20 @@
     Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
     and test it thoroughly in a non-production environment first.
 #>
-[CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High', DefaultParameterSetName = 'FromServer')]
+[CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
 param(
+    [Parameter(ValueFromPipeline = $true)]
+    [object]$InputObject,
+
     [ValidatePattern('^[A-Za-z0-9_.-]+$')]
     [string]$ContainerName,
 
     [string]$ProviderName,
 
-    [Parameter(ParameterSetName = 'FromServer')]
     [string]$SourceComputer,
 
-    [Parameter(ParameterSetName = 'FromFile', Mandatory = $true)]
     [string]$KeyFile,
 
-    [Parameter(Mandatory = $true)]
     [string[]]$ComputerName,
 
     [string[]]$GrantAccount,
@@ -106,15 +125,24 @@ param(
 
     [string]$ConfigurationName,
 
-    [switch]$PassThru,
+    [string]$LogFolder = (Join-Path -Path (Get-Location).Path -ChildPath 'ConfigRsaKeyLogs'),
 
     [switch]$AcceptDisclaimer
 )
 
-Set-StrictMode -Version 2.0
-$ErrorActionPreference = 'Stop'
+begin {
 
-$disclaimer = @"
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
+    $disclaimer = @"
 
 DISCLAIMER:
 This Sample Code is provided for the purpose of illustration only and is not
@@ -124,20 +152,160 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-if (-not $AcceptDisclaimer) {
     Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
     if ($response -notin @('Y', 'Yes')) {
         Write-Host "Script execution cancelled." -ForegroundColor Red
-        return
+        return $false
+    }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+
+function Invoke-RemoteWorker {
+    # Runs a worker script block on each computer: locally for this computer, through Invoke-Command for the rest.
+    # Every result gets a ComputerName property with the name the caller used, so it can be piped to the next
+    # command. Returns the results and the computers that did not answer.
+    param(
+        [string[]]$ComputerName,
+
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$Worker,
+
+        [hashtable]$Options = @{},
+
+        [System.Management.Automation.PSCredential]$Credential,
+
+        [switch]$UseSSL,
+
+        [string]$ConfigurationName
+    )
+    $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
+    $targets = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
+    $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $remoteTargets = @($targets | Where-Object { $localNames -notcontains $_ })
+    if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
+        $name = @($targets | Where-Object { $localNames -contains $_ } | Select-Object -First 1)
+        $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
+        foreach ($r in @(& $Worker -Options $Options)) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
+            $results.Add($r)
+        }
+    }
+    if ($remoteTargets.Count -gt 0) {
+        $icm = @{ ComputerName = $remoteTargets; ScriptBlock = $Worker; ArgumentList = @(, $Options); ErrorAction = 'SilentlyContinue'; ErrorVariable = 'icmErrors' }
+        if ($Credential) { $icm.Credential = $Credential }
+        if ($UseSSL) { $icm.UseSSL = $true }
+        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
+        $remoteResults = @(Invoke-Command @icm)
+        foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+        foreach ($r in $remoteResults) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
+            $results.Add($r)
+        }
+        $answered = @($remoteResults | ForEach-Object { $_.PSComputerName })
+        foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
+    }
+    return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
     }
 }
 
-if (-not $ContainerName -and -not $ProviderName) { throw 'Name the key with -ContainerName, or the provider that uses it with -ProviderName.' }
-if ($KeyFile -and -not $ContainerName) { throw 'With -KeyFile, name the container to create on the targets with -ContainerName.' }
-if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Run this script from Windows PowerShell 5.1 (powershell.exe). Setting the key permissions needs it.' }
-if ($KeyFile -and $ProviderName) { throw '-ProviderName needs a source server to read the provider settings from, so it does not work with -KeyFile. Register the provider with Set-ConfigRsaKey.ps1 or by hand.' }
+function Write-ResultLog {
+    # Writes the CSV audit log of a command that changes something: <BaseName>-<Stamp>.csv in the -LogFolder
+    # folder, with list properties joined by " | ". Returns the path of the file written.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
 
+        [Parameter(Mandatory = $true)]
+        [string]$BaseName,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Stamp,
+
+        [object[]]$Rows = @(),
+
+        [Parameter(Mandatory = $true)]
+        [string[]]$Property
+    )
+    if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Path $Path -Force -WhatIf:$false -Confirm:$false | Out-Null }
+    $file = Join-Path -Path $Path -ChildPath "$BaseName-$Stamp.csv"
+    $columns = foreach ($p in $Property) { @{ Name = $p; Expression = [scriptblock]::Create("`$v = `$_.'$p'; if (`$v -is [array] -or `$v -is [System.Collections.IList]) { `$v -join ' | ' } else { `$v }") } }
+    $csv = @{ LiteralPath = $file; WhatIf = $false; Confirm = $false }
+    if ($PSVersionTable.PSVersion.Major -lt 6) { $csv.NoTypeInformation = $true }    # the default from PowerShell 6
+    $Rows | Select-Object -Property $columns | Export-Csv @csv
+    return $file
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.ConfigRsaKeyCopy' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.ConfigRsaKeyCopy</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.ConfigRsaKeyCopy</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Container</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Action</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>ProviderState</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Read access</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Container</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Action</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>ProviderState</PropertyName></TableColumnItem>
+                            <TableColumnItem><ScriptBlock>$_.Accounts -join &apos;, &apos;</ScriptBlock></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+$accepted = Confirm-Disclaimer -Accepted:$AcceptDisclaimer
+Register-OutputFormat -TypeName 'WindowsAdminScripts.ConfigRsaKeyCopy'
+$LogFolder = $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogFolder)
+$targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
+foreach ($c in @($ComputerName)) { if ($c -and -not $targets.Contains($c)) { $targets.Add($c) } }
+$sources = New-Object -TypeName 'System.Collections.Generic.List[object]'
 #region Worker: runs on the source and on each target ---------------------------------------------------------
 $Worker = {
     param(
@@ -151,7 +319,7 @@ $Worker = {
     $ProviderAttrs = $Options['ProviderAttributes']
     $KeyBlob       = [string]$Options['KeyBlob']
     $KeyHash       = [string]$Options['KeyHash']
-    $GrantAccount  = [string[]]@($Options['GrantAccount'] | Where-Object -FilterScript { $_ })
+    $GrantAccount  = [string[]]@($Options['GrantAccount'] | Where-Object { $_ })
     $AppPoolAccess = [bool]$Options['GrantAppPoolAccess']
     $Exportable    = [bool]$Options['Exportable']
     $Stamp         = [string]$Options['Stamp']
@@ -185,7 +353,7 @@ $Worker = {
     function Get-KeyHash([byte[]]$Bytes) {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $h = $sha.ComputeHash($Bytes) } finally { $sha.Dispose() }
-        (-join ($h | ForEach-Object -Process { $_.ToString('x2') })).Substring(0, 16)
+        (-join ($h | ForEach-Object { $_.ToString('x2') })).Substring(0, 16)
     }
 
     function New-CspParameters([string]$Container, [bool]$Existing) {
@@ -220,7 +388,7 @@ $Worker = {
             $info.KeyHash = Get-KeyHash -Bytes $rsa.ExportCspBlob($false)
             try {
                 $acl = Get-Acl -LiteralPath (Get-KeyFile -Rsa $rsa)
-                $info.Readers = (@($acl.Access | Where-Object -FilterScript { $_.AccessControlType -eq 'Allow' } | ForEach-Object -Process { [string]$_.IdentityReference } | Sort-Object -Unique) -join '; ')
+                $info.Readers = (@($acl.Access | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { [string]$_.IdentityReference } | Sort-Object -Unique) -join '; ')
             }
             catch { $info.Readers = '(could not read)' }
         }
@@ -232,7 +400,6 @@ $Worker = {
         $containerCache[$Container] = $info
         return $info
     }
-
 
     function Grant-KeyAccess([string]$Container, [string[]]$Accounts) {
         # Adds read access for each account and full control for SYSTEM and Administrators. Rules that are already
@@ -250,7 +417,7 @@ $Worker = {
             $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @((New-Object -TypeName Security.Principal.SecurityIdentifier -ArgumentList $sid), $full, $allow)))
         }
         $granted = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($a in ($Accounts | Where-Object -FilterScript { $_ } | Sort-Object -Unique)) {
+        foreach ($a in ($Accounts | Where-Object { $_ } | Sort-Object -Unique)) {
             try {
                 $sid = (New-Object -TypeName Security.Principal.NTAccount -ArgumentList $a).Translate([Security.Principal.SecurityIdentifier])
                 $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @($sid, $read, $allow)))
@@ -450,22 +617,50 @@ $Worker = {
     return $out
 }
 #endregion
-
-#region Main --------------------------------------------------------------------------------------------------
-function Invoke-Worker([string[]]$Targets, [hashtable]$Options) {
-    $local = @($Targets | Where-Object -FilterScript { -not $_ -or $_ -in @('.', 'localhost', $env:COMPUTERNAME) })
-    if ($Targets.Count -eq 1 -and $local.Count -eq 1) { return , @(& $Worker -Options $Options) }
-    $icm = @{ ComputerName = $Targets; ScriptBlock = $Worker; ArgumentList = @(, $Options); ErrorAction = 'SilentlyContinue'; ErrorVariable = 'icmErrors' }
-    if ($Credential) { $icm.Credential = $Credential }
-    if ($UseSSL) { $icm.UseSSL = $true }
-    if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-    $results = @(Invoke-Command @icm)
-    foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-    $answered = @($results | ForEach-Object -Process { $_.PSComputerName })
-    foreach ($t in $Targets) { if ($answered -notcontains $t) { throw "$t did not answer. Nothing was changed." } }
-    return , $results
 }
 
+process {
+    if ($null -eq $InputObject) { return }
+    if ($InputObject -is [string]) { if (-not $targets.Contains($InputObject)) { $targets.Add($InputObject) }; return }
+    $p = $InputObject.PSObject.Properties
+    if ($p['Container'] -and $p['Provider'] -and $p['KeyHash']) {
+        # A provider from Get-ConfigRsaKey: the source of the copy.
+        $sources.Add([pscustomobject]@{ ComputerName = [string]$InputObject.ComputerName; Container = [string]$InputObject.Container; Provider = [string]$InputObject.Provider })
+        return
+    }
+    if ($p['ComputerName'] -and $InputObject.ComputerName) { if (-not $targets.Contains([string]$InputObject.ComputerName)) { $targets.Add([string]$InputObject.ComputerName) }; return }
+    throw "Can't use the piped object: it is not a provider from Get-ConfigRsaKey, a server name or an object with a ComputerName property."
+}
+
+end {
+if (-not $accepted) { return }
+if ($sources.Count -gt 0) {
+    $distinct = @($sources | Select-Object -Property ComputerName, Container -Unique)
+    if ($distinct.Count -gt 1) { throw "Copy one key at a time. The piped providers name $($distinct.Count) keys: $(($distinct | ForEach-Object { "$($_.Container) on $($_.ComputerName)" }) -join ', ')." }
+    if ($KeyFile) { throw 'A piped provider is the source of the copy, so -KeyFile can''t be used with it.' }
+    if ($SourceComputer -and $SourceComputer -ne $sources[0].ComputerName) { throw "The piped provider is on $($sources[0].ComputerName), but -SourceComputer names $SourceComputer." }
+    $SourceComputer = $sources[0].ComputerName
+    if (-not $ContainerName) { $ContainerName = $sources[0].Container }
+    if (-not $ProviderName) { $ProviderName = @($sources | ForEach-Object { $_.Provider } | Select-Object -First 1)[0] }
+}
+$ComputerName = $targets.ToArray()
+if ($ComputerName.Count -eq 0) { throw 'Name the servers to copy the key to with -ComputerName, or pipe their names in.' }
+if (-not $ContainerName -and -not $ProviderName) { throw 'Name the key with -ContainerName, or the provider that uses it with -ProviderName.' }
+if ($KeyFile -and $SourceComputer) { throw 'Copy the key from -SourceComputer or from -KeyFile, not both.' }
+if ($KeyFile -and -not $ContainerName) { throw 'With -KeyFile, name the container to create on the targets with -ContainerName.' }
+if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Run this script from Windows PowerShell 5.1 (powershell.exe). Setting the key permissions needs it.' }
+if ($KeyFile -and $ProviderName) { throw '-ProviderName needs a source server to read the provider settings from, so it does not work with -KeyFile. Register the provider with Set-ConfigRsaKey or by hand.' }
+
+function Invoke-Worker([string[]]$Targets, [hashtable]$Options) {
+    $run = Invoke-RemoteWorker -ComputerName $Targets -Worker $Worker -Options $Options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+    foreach ($m in $run.Missing) { throw "$m did not answer. Nothing was changed." }
+    return , @($run.Results)
+}
+function Get-Output([object[]]$Results) {
+    foreach ($r in $Results) {
+        [pscustomobject]@{ PSTypeName = 'WindowsAdminScripts.ConfigRsaKeyCopy'; ComputerName = $r.ComputerName; Server = $r.Server; Container = $r.Container; Action = $r.Action; ProviderState = $r.ProviderState; Accounts = @($r.Accounts); Error = $r.Error }
+    }
+}
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 
 # ---- Read the key ----
@@ -478,7 +673,7 @@ if ($KeyFile) {
         if ($rsa.PublicOnly) { throw "$KeyFile holds only the public key. Export it again with aspnet_regiis -px <container> <file> -pri." }
         $source = [pscustomobject]@{ Server = $KeyFile; Container = $ContainerName; KeySize = $rsa.KeySize; KeyBlob = [Convert]::ToBase64String($rsa.ExportCspBlob($true)); ProviderAttributes = $null; Error = '' }
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        try { $source | Add-Member -NotePropertyName KeyHash -NotePropertyValue ((-join ($sha.ComputeHash($rsa.ExportCspBlob($false)) | ForEach-Object -Process { $_.ToString('x2') })).Substring(0, 16)) } finally { $sha.Dispose() }
+        try { $source | Add-Member -NotePropertyName KeyHash -NotePropertyValue ((-join ($sha.ComputeHash($rsa.ExportCspBlob($false)) | ForEach-Object { $_.ToString('x2') })).Substring(0, 16)) } finally { $sha.Dispose() }
     }
     finally { $rsa.Dispose(); $xml = $null }
 }
@@ -498,24 +693,25 @@ $baseOptions = @{
 }
 $options = $baseOptions.Clone(); $options.Mode = 'Discover'
 $discovered = Invoke-Worker -Targets $ComputerName -Options $options
-$discovered | Format-Table -AutoSize -Property Server, Action, ProviderState, @{ Name = 'Read access'; Expression = { $_.Accounts -join ', ' } }, Error | Out-String -Width 220 | Write-Host
-foreach ($r in $discovered) { foreach ($w in $r.Warnings) { Write-Warning -Message "$($r.Server): $w" } }
-$errors = @($discovered | Where-Object -FilterScript { $_.Error })
-if ($errors.Count -gt 0) { throw "Nothing was changed. Fix the problems on: $(($errors | ForEach-Object -Process { $_.Server }) -join ', ')." }
+$discovered | Format-Table -AutoSize -Property ComputerName, Action, ProviderState, @{ Name = 'Read access'; Expression = { $_.Accounts -join ', ' } }, Error | Out-String -Width 220 | Write-Host
+foreach ($r in $discovered) { foreach ($w in $r.Warnings) { Write-Warning -Message "$($r.ComputerName): $w" } }
+$errors = @($discovered | Where-Object { $_.Error })
+if ($errors.Count -gt 0) { throw "Nothing was changed. Fix the problems on: $(($errors | ForEach-Object { $_.ComputerName }) -join ', ')." }
 
 if (-not $PSCmdlet.ShouldProcess($ComputerName -join ', ', "Copy the RSA key $ContainerName$(if ($ProviderName) { " and register the provider $ProviderName" })")) {
     $source.KeyBlob = $null
-    if ($PassThru) { $discovered | Select-Object -Property Server, Container, Action, ProviderState, Accounts }
     return
 }
 
 $options = $baseOptions.Clone(); $options.Mode = 'Import'; $options.KeyBlob = $source.KeyBlob
 try { $imported = Invoke-Worker -Targets $ComputerName -Options $options }
 finally { $options.KeyBlob = $null; $source.KeyBlob = $null }
-$imported | Format-Table -AutoSize -Property Server, Action, ProviderState, @{ Name = 'Read access'; Expression = { $_.Accounts -join ', ' } }, Error | Out-String -Width 220 | Write-Host
-foreach ($r in $imported) { foreach ($w in $r.Warnings) { Write-Warning -Message "$($r.Server): $w" } }
+$imported | Format-Table -AutoSize -Property ComputerName, Action, ProviderState, @{ Name = 'Read access'; Expression = { $_.Accounts -join ', ' } }, Error | Out-String -Width 220 | Write-Host
+foreach ($r in $imported) { foreach ($w in $r.Warnings) { Write-Warning -Message "$($r.ComputerName): $w" } }
 if ($KeyFile) { Write-Host -Object "Delete $KeyFile once every server has the key. It holds the private key." -ForegroundColor Yellow }
-if ($PassThru) { $imported | Select-Object -Property Server, Container, Action, ProviderState, Accounts }
-$failed = @($imported | Where-Object -FilterScript { $_.Error })
-if ($failed.Count -gt 0) { throw "The copy did not complete on: $(($failed | ForEach-Object -Process { $_.Server }) -join ', '). Fix the cause and run the same command again." }
-#endregion
+$logFile = Write-ResultLog -Path $LogFolder -BaseName 'CopyConfigRsaKey' -Stamp $stamp -Rows $imported -Property ComputerName, Server, Container, Action, ProviderState, Accounts, Error
+Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
+Get-Output -Results $imported
+$failed = @($imported | Where-Object { $_.Error })
+if ($failed.Count -gt 0) { throw "The copy did not complete on: $(($failed | ForEach-Object { $_.ComputerName }) -join ', '). Fix the cause and run the same command again." }
+}

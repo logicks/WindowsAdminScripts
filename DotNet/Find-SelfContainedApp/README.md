@@ -14,6 +14,10 @@ Single-file apps are read in place. The script reads the bundle header and the `
 
 The script returns one object for each framework an app carries, with `Product` and `Version` properties. Pipe it to [Test-DotNetPatchLevel](../Test-DotNetPatchLevel) to see which security fixes each app is missing.
 
+## Pipeline
+
+Pipe apps from [Get-IisApplication.ps1](../../IIS/Get-IisApplication) or services from [Get-DotNetServiceIdentity.ps1](../Get-DotNetServiceIdentity) to check only their folders. The script finds the self-contained apps on the server each one came from, so a farm needs no `-ComputerName`. Folders piped from `Get-ChildItem` are checked on this machine, or on the servers in `-ComputerName`.
+
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7. PowerShell 7 on Linux and macOS.
@@ -34,4 +38,7 @@ The script returns one object for each framework an app carries, with `Product` 
 
 # Every single-file app, including the ones that use the shared runtime
 .\Find-SelfContainedApp.ps1 -Path 'C:\Program Files' -IncludeFrameworkDependent
+
+# Finds the self-contained apps of every IIS site on two servers and shows the ones whose bundled runtime is missing security patches.
+.\Get-IisApplication.ps1 -ComputerName WEB01, WEB02 | .\Find-SelfContainedApp.ps1 | .\Test-DotNetPatchLevel.ps1 | Where-Object { $_.Status -eq 'SecurityMissing' }
 ```

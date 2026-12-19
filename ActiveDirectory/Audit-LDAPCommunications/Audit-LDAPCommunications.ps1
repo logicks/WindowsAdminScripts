@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/ActiveDirectory/Audit-LDAPCommunications.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Audits LDAP/LDAPS communications from Windows Firewall event logs.
@@ -151,17 +154,17 @@ param (
     [ValidateSet(5152, 5153, 5156, 5157)]
     [int] $EventId = 5156,
 
-    [string] $ExcludedIPPath = (Join-Path $PSScriptRoot 'ExcludeDCIPs.txt'),
+    [string] $ExcludedIPPath = (Join-Path -Path $(if ($PSCommandPath) { $PSScriptRoot } else { (Get-Location).Path }) -ChildPath 'ExcludeDCIPs.txt'),
 
     [Parameter(ParameterSetName = 'ExcludedSubnet')]
-    [string] $ExcludedSubnetPath = (Join-Path $PSScriptRoot 'ExcludeSubnets.txt'),
+    [string] $ExcludedSubnetPath = (Join-Path -Path $(if ($PSCommandPath) { $PSScriptRoot } else { (Get-Location).Path }) -ChildPath 'ExcludeSubnets.txt'),
 
     [Parameter(ParameterSetName = 'IncludedSubnet', Mandatory)]
     [string] $IncludedSubnetPath,
 
     # -Path and -LogName are mutually exclusive; this is enforced in the script body
     # rather than with parameter sets, so that -LogName can be used on its own.
-    [string] $Path = (Join-Path $PSScriptRoot 'ForwardedEvents.evtx'),
+    [string] $Path = (Join-Path -Path $(if ($PSCommandPath) { $PSScriptRoot } else { (Get-Location).Path }) -ChildPath 'ForwardedEvents.evtx'),
 
     [ValidateNotNullOrEmpty()]
     [string] $LogName,
@@ -176,10 +179,17 @@ param (
     [switch] $AcceptDisclaimer
 )
 
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-
-$disclaimer = @"
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
+    $disclaimer = @"
 
 DISCLAIMER:
 This Sample Code is provided for the purpose of illustration only and is not
@@ -189,18 +199,27 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-if (-not $AcceptDisclaimer) {
     Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
     if ($response -notin @('Y', 'Yes')) {
         Write-Host "Script execution cancelled." -ForegroundColor Red
-        return
+        return $false
     }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+#endregion
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+if (-not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)) {
+    return
 }
 
 # Loads the System.Diagnostics.Eventing.Reader types on PowerShell 7, where they are
 # not available until the module that holds Get-WinEvent is imported.
-Import-Module Microsoft.PowerShell.Diagnostics
+Import-Module -Name Microsoft.PowerShell.Diagnostics
 
 #region HelperFunctions
 
@@ -316,7 +335,7 @@ function ConvertTo-SubnetFilter {
         Only the network bytes and prefix length are kept, so a range of any size
         costs the same to store and test; addresses are never enumerated.
     .EXAMPLE
-        ConvertTo-SubnetFilter '192.168.1.0/24'
+        ConvertTo-SubnetFilter -Cidr '192.168.1.0/24'
     #>
     [CmdletBinding()]
     param (
@@ -341,7 +360,7 @@ function ConvertTo-SubnetFilter {
             }
         }
         else {
-            $network      = ConvertTo-Network $entry
+            $network      = ConvertTo-Network -IPAddress $entry
             $address      = $network.IPAddress
             $prefixLength = $network.MaskLength
         }
@@ -408,7 +427,7 @@ function New-SubnetMatcher {
 
     foreach ($subnet in $Subnets) {
         if ($subnet.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
-            $network = ConvertTo-UInt32 $subnet.NetworkBytes
+            $network = ConvertTo-UInt32 -Bytes $subnet.NetworkBytes
             if ($subnet.PrefixLength -eq 32) {
                 [void]$hosts4.Add($network)
             }
@@ -449,7 +468,7 @@ function Test-IPInSubnet {
     $bytes = $address.GetAddressBytes()
 
     if ($address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
-        $value = ConvertTo-UInt32 $bytes
+        $value = ConvertTo-UInt32 -Bytes $bytes
         if ($Matcher.Hosts4.Contains($value)) { return $true }
         $nets  = $Matcher.Nets4
         $masks = $Matcher.Masks4
@@ -583,7 +602,7 @@ function Invoke-LdapAudit {
         [string[]]($fieldNames | ForEach-Object { "Event/EventData/Data[@Name='$_']" }))
 
     if ($IsLiveLog) {
-        Write-Warning "Querying a live event log may be significantly slower than using a pre-exported .evtx file, particularly on busy domain controllers where the log is large and actively being written to."
+        Write-Warning -Message "Querying a live event log may be significantly slower than using a pre-exported .evtx file, particularly on busy domain controllers where the log is large and actively being written to."
         $pathType = [System.Diagnostics.Eventing.Reader.PathType]::LogName
     }
     else {
@@ -661,10 +680,10 @@ function Invoke-LdapAudit {
         $selector.Dispose()
     }
 
-    Write-Verbose "Events matched (after port filter): $eventCount"
+    Write-Verbose -Message "Events matched (after port filter): $eventCount"
 
     if ($skippedCount -gt 0) {
-        Write-Warning "$skippedCount event(s) were skipped because they did not contain $($fieldNames -join ', ') data."
+        Write-Warning -Message "$skippedCount event(s) were skipped because they did not contain $($fieldNames -join ', ') data."
     }
 
     # Apply subnet filter to produce the set of client IPs.
@@ -682,7 +701,7 @@ function Invoke-LdapAudit {
         }
     }
 
-    Write-Verbose "Unique client IPs after subnet filter: $($clientIPs.Count)"
+    Write-Verbose -Message "Unique client IPs after subnet filter: $($clientIPs.Count)"
 
     # Identify active DCs (communicated with at least one client IP)
     $activeDcIPs = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -704,9 +723,9 @@ function Invoke-LdapAudit {
         SubnetFilterMode = $SubnetFilterMode
         LdapsPorts       = $LdapsPorts
         EventsProcessed  = $eventCount
-        ClientIPs        = [string[]]($clientIPs   | Sort-Object { Get-IPSortKey $_ })
+        ClientIPs        = [string[]]($clientIPs   | Sort-Object -Property { Get-IPSortKey -IPAddress $_ })
         ClientIPCount    = $clientIPs.Count
-        InactiveDcs      = [string[]]($inactiveDcs | Sort-Object { Get-IPSortKey $_ })
+        InactiveDcs      = [string[]]($inactiveDcs | Sort-Object -Property { Get-IPSortKey -IPAddress $_ })
         InactiveDcCount  = $inactiveDcs.Count
         ActiveDcCount    = $activeDcIPs.Count
         TotalDcCount     = $DcIpList.Count
@@ -807,7 +826,7 @@ if (-not $dcIpList) {
     throw "No DC IP addresses found in '$ExcludedIPPath'. Add one domain controller IP per line."
 }
 
-Write-Verbose "DC IPs loaded: $($dcIpList.Count) entries from '$ExcludedIPPath'"
+Write-Verbose -Message "DC IPs loaded: $($dcIpList.Count) entries from '$ExcludedIPPath'"
 
 # Parse the subnet file into network descriptors (ranges are not expanded)
 if ($PSCmdlet.ParameterSetName -eq 'IncludedSubnet') {
@@ -821,19 +840,19 @@ else {
     $subnetParam    = 'ExcludedSubnetPath'
 }
 
-Write-Verbose "Subnet mode: $filterMode  ('$subnetFilePath')"
+Write-Verbose -Message "Subnet mode: $filterMode  ('$subnetFilePath')"
 
 $subnets = [System.Collections.Generic.List[object]]::new()
 foreach ($line in (Read-ListFile -FilePath $subnetFilePath -ParameterName $subnetParam)) {
     try {
-        $subnets.Add((ConvertTo-SubnetFilter $line))
+        $subnets.Add((ConvertTo-SubnetFilter -Cidr $line))
     }
     catch {
         throw "Invalid subnet '$line' in '$subnetFilePath': $($_.Exception.Message)"
     }
 }
 
-Write-Verbose "Subnets loaded: $($subnets.Count)"
+Write-Verbose -Message "Subnets loaded: $($subnets.Count)"
 
 # Filter the event ID and the ports in the query itself, so the event log service
 # skips everything else. The service rejects queries with more than about 20 terms,
@@ -847,12 +866,12 @@ if ($uniquePorts.Count -gt 0 -and $uniquePorts.Count -le $maxPortsInQuery) {
 }
 else {
     if ($uniquePorts.Count -gt $maxPortsInQuery) {
-        Write-Verbose "More than $maxPortsInQuery ports given; ports will be checked per event instead of in the query."
+        Write-Verbose -Message "More than $maxPortsInQuery ports given; ports will be checked per event instead of in the query."
     }
     $filterXPath = "*[System[EventID=$EventId]]"
 }
 
-Write-Verbose "Event log query: $filterXPath"
+Write-Verbose -Message "Event log query: $filterXPath"
 
 # Compute (pure data, no formatting)
 $auditParams = @{
@@ -867,7 +886,7 @@ $auditParams = @{
 }
 
 if ($NoQueryFilter) {
-    Write-Verbose 'Reading every event and filtering in the script (-NoQueryFilter).'
+    Write-Verbose -Message 'Reading every event and filtering in the script (-NoQueryFilter).'
     $auditResult = Invoke-LdapAudit @auditParams -FilterXPath '*' -FilterInScript
 }
 else {
@@ -877,13 +896,13 @@ else {
     # looks the same as a log with no matching events. For a file, read it again and
     # filter in the script before reporting that nothing was found.
     if ($auditResult.EventsProcessed -eq 0 -and -not $isLiveLog) {
-        Write-Warning "The filtered query found no events in '$logSource'. Reading every event in the file and filtering in the script instead. This takes longer."
+        Write-Warning -Message "The filtered query found no events in '$logSource'. Reading every event in the file and filtering in the script instead. This takes longer."
         $auditResult = Invoke-LdapAudit @auditParams -FilterXPath '*' -FilterInScript
     }
 }
 
 if ($auditResult.EventsProcessed -eq 0) {
-    Write-Warning "No events matching event ID $EventId on the LDAPS ports were found in '$logSource'."
+    Write-Warning -Message "No events matching event ID $EventId on the LDAPS ports were found in '$logSource'."
 }
 
 # Format and display (suppressed when -PassThru is set)

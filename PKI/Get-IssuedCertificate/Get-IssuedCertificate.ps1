@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/PKI/Get-IssuedCertificate.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Lists certificates from the database of one or more ADCS Certificate Authorities, filtered by template,
@@ -81,8 +84,8 @@
 
 .EXAMPLE
     .\Get-IssuedCertificate.ps1 -CAConfig All -Template WebServer -ExpiresWithinDays 60 |
-        Sort-Object NotAfter |
-        Export-Csv C:\Reports\expiring-web.csv -NoTypeInformation
+        Sort-Object -Property NotAfter |
+        Export-Csv -Path C:\Reports\expiring-web.csv -NoTypeInformation
     Exports the web server certificates on every enterprise CA that expire in the next 60 days.
 
 .EXAMPLE
@@ -91,17 +94,17 @@
 
 .EXAMPLE
     .\Get-IssuedCertificate.ps1 -CAConfig All -CommonName '*.contoso.com' -IncludeCertificate |
-        Format-List CommonName, DnsNames, NotAfter, CertificationAuthority
+        Format-List -Property CommonName, DnsNames, NotAfter, CertificationAuthority
     Finds wildcard certificates and shows the DNS names in each one.
 
 .EXAMPLE
-    .\Get-CATemplateDetails.ps1 -CAConfig All | Where-Object ExportKey |
+    .\Get-CATemplateDetails.ps1 -CAConfig All | Where-Object { $_.ExportKey } |
         .\Get-IssuedCertificate.ps1 -ExpiresWithinDays 90
     Lists the certificates that expire in the next 90 days from templates that allow private key export.
 
 .EXAMPLE
     .\Get-IssuedCertificate.ps1 -CAConfig All -IncludeExpired -IssuedAfter (Get-Date).AddYears(-1) |
-        Group-Object TemplateDisplayName | Sort-Object Count -Descending
+        Group-Object -Property TemplateDisplayName | Sort-Object -Property Count -Descending
     Counts the certificates issued in the last year by template, including ones that have since expired.
 
 .NOTES
@@ -167,9 +170,17 @@ param(
 )
 
 begin {
-    Set-StrictMode -Version Latest
-    $ErrorActionPreference = 'Stop'
 
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
     $disclaimer = @"
 
 DISCLAIMER:
@@ -180,16 +191,84 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    $script:Cancelled = $false
-    if (-not $AcceptDisclaimer) {
-        Write-Host $disclaimer -ForegroundColor Yellow
-        $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
-        if ($response -notin @('Y', 'Yes')) {
-            Write-Host "Script execution cancelled." -ForegroundColor Red
-            $script:Cancelled = $true
-            return
-        }
+    Write-Host $disclaimer -ForegroundColor Yellow
+    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    if ($response -notin @('Y', 'Yes')) {
+        Write-Host "Script execution cancelled." -ForegroundColor Red
+        return $false
     }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
+    }
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.IssuedCertificate' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.IssuedCertificate</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.IssuedCertificate</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>CommonName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>TemplateDisplayName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>NotAfter</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>DaysLeft</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Status</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>CertificationAuthority</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>CommonName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>TemplateDisplayName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>NotAfter</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>DaysLeft</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Status</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>CertificationAuthority</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+    Set-StrictMode -Version Latest
+    $ErrorActionPreference = 'Stop'
+
+    $script:Cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    if ($script:Cancelled) { return }
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.IssuedCertificate'
 
     #region --- Constants ---
 
@@ -302,7 +381,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             return New-TemplateDirectory -Templates $list
         }
         catch {
-            Write-Warning ("Could not read certificate templates from AD, so template display names are not shown and -Template must match the value the CA stores. {0}" -f $_.Exception.Message)
+            Write-Warning -Message ("Could not read certificate templates from AD, so template display names are not shown and -Template must match the value the CA stores. {0}" -f $_.Exception.Message)
             return $null
         }
     }
@@ -359,7 +438,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         if ([string]::IsNullOrEmpty($Stored)) {
             return [PSCustomObject]@{ Name = $NoTemplateKey; DisplayName = $NoTemplateKey; OID = $null }
         }
-        $isOid = Test-IsOid $Stored
+        $isOid = Test-IsOid -Value $Stored
         if ($null -ne $Directory) {
             $t = $null
             if ($isOid -and $Directory.ByOid.ContainsKey($Stored))        { $t = $Directory.ByOid[$Stored] }
@@ -392,7 +471,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 return , $configs.ToArray()
             }
             finally {
-                Remove-ComObject $certConfig
+                Remove-ComObject -Object $certConfig
             }
         }
         if ($CAConfigMap.ContainsKey($Value)) {
@@ -401,7 +480,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 return , @([string]$certConfig.GetConfig($CAConfigMap[$Value]))
             }
             finally {
-                Remove-ComObject $certConfig
+                Remove-ComObject -Object $certConfig
             }
         }
         if ($Value -notmatch '^[^\\]+\\.+$') {
@@ -486,7 +565,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                         }
                     }
                     finally {
-                        Remove-ComObject $column
+                        Remove-ComObject -Object $column
                     }
 
                     $requestId = [int]$values['RequestID']
@@ -495,11 +574,11 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 }
             }
             finally {
-                Remove-ComObject $row
+                Remove-ComObject -Object $row
             }
         }
         finally {
-            Remove-ComObject $caView
+            Remove-ComObject -Object $caView
         }
 
         [PSCustomObject]@{
@@ -582,7 +661,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                     }
                 }
                 catch {
-                    Write-Warning ("Could not read the certificate for request {0} on {1}: {2}" -f $result.RequestID, $ConfigString, $_.Exception.Message)
+                    Write-Warning -Message ("Could not read the certificate for request {0} on {1}: {2}" -f $result.RequestID, $ConfigString, $_.Exception.Message)
                 }
             }
             $result['DnsNames']           = $dnsNames
@@ -610,7 +689,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
     # Certification Authority Tools. Without it the error is a bare "class not registered", so check up front.
     try {
         $probe = New-Object -ComObject CertificateAuthority.View
-        Remove-ComObject $probe
+        Remove-ComObject -Object $probe
     }
     catch {
         throw ("The CertificateAuthority.View COM class is not available on this computer, so the CA database can't be read. Run the script on a CA, or install the Certification Authority Tools from RSAT (on a server: Install-WindowsFeature RSAT-ADCS-Mgmt, on Windows 10 or 11: Add-WindowsCapability -Online -Name Rsat.CertificateServices.Tools~~~~0.0.1.0). {0}" -f $_.Exception.Message)
@@ -618,7 +697,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
     # Template names are only needed from AD when there is something to resolve, but display names are always
     # shown, so the directory is read once up front.
-    Write-Verbose 'Loading certificate template names from Active Directory...'
+    Write-Verbose -Message 'Loading certificate template names from Active Directory...'
     $templateDirectory = Get-TemplateDirectory
 
     $failedCAs   = [System.Collections.Generic.List[string]]::new()
@@ -665,7 +744,7 @@ process {
             }
         }
         catch {
-            Write-Warning ("Skipping CA {0}: {1}" -f $value, $_.Exception.Message)
+            Write-Warning -Message ("Skipping CA {0}: {1}" -f $value, $_.Exception.Message)
             if (-not $failedCAs.Contains($value)) { $failedCAs.Add($value) }
         }
     }
@@ -683,7 +762,7 @@ process {
                 do {
                     $label = if ($key) { "template $key" } else { 'all templates' }
                     Write-Progress -Id 1 -Activity "Querying $configString ($label)" -Status "$read rows read"
-                    Write-Verbose ("{0}: reading {1} after RequestID {2}" -f $configString, $label, $cursor)
+                    Write-Verbose -Message ("{0}: reading {1} after RequestID {2}" -f $configString, $label, $cursor)
 
                     $page = Invoke-CertificatePage -ConfigString $configString -RequestCursor $cursor -TemplateKey $key -Filter $filter
                     $read += $page.Rows.Count
@@ -706,11 +785,11 @@ process {
                     if ($page.Rows.Count -gt 0 -and $page.LastRequestId -le $cursor) { break }
                     $cursor = $page.LastRequestId
                 } while ($page.Rows.Count -eq $PageSize)
-                Write-Verbose ("{0}: {1} rows read for {2}" -f $configString, $read, $label)
+                Write-Verbose -Message ("{0}: {1} rows read for {2}" -f $configString, $read, $label)
             }
         }
         catch {
-            Write-Warning ("Skipping CA {0}: {1}" -f $configString, $_.Exception.Message)
+            Write-Warning -Message ("Skipping CA {0}: {1}" -f $configString, $_.Exception.Message)
             if (-not $failedCAs.Contains($configString)) { $failedCAs.Add($configString) }
         }
     }
@@ -721,9 +800,9 @@ end {
     Write-Progress -Id 1 -Activity 'Querying CAs' -Completed
 
     if ($failedCAs.Count -gt 0) {
-        Write-Warning ("{0} CA(s) could not be queried: {1}" -f $failedCAs.Count, ($failedCAs -join ', '))
+        Write-Warning -Message ("{0} CA(s) could not be queried: {1}" -f $failedCAs.Count, ($failedCAs -join ', '))
     }
     if ($resultCount -eq 0) {
-        Write-Warning 'No matching certificates were found.'
+        Write-Warning -Message 'No matching certificates were found.'
     }
 }

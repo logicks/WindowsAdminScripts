@@ -15,6 +15,10 @@ IIS uses the Windows TLS stack (SCHANNEL), so the protocols and cipher suites a 
 
 SCHANNEL changes need a restart to take effect. The script says when a protocol setting changed after Windows last started.
 
+## Output
+
+The script returns one object per setting checked, with its severity, and writes no files of its own. Filter with `Where-Object` and pipe to `Export-Csv` to keep a report. Server names can be piped in.
+
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7.

@@ -24,6 +24,10 @@ Secrets are checked in every appsettings file, including the ones for other envi
 
 Settings that the app sets in code, in user secrets, in Azure App Configuration or in IIS app pool environment variables aren't seen. Source folders with a project file are skipped, so the script reports on deployed apps only.
 
+## Pipeline
+
+Pipe apps from [Get-IisApplication.ps1](../../IIS/Get-IisApplication) or services from [Get-DotNetServiceIdentity.ps1](../Get-DotNetServiceIdentity) to check only their folders. The script checks the settings on the server each one came from, so a farm needs no `-ComputerName`. Folders piped from `Get-ChildItem` are checked on this machine, or on the servers in `-ComputerName`.
+
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7. PowerShell 7 on Linux and macOS.
@@ -42,4 +46,7 @@ Settings that the app sets in code, in user secrets, in Azure App Configuration 
 
 # Every finding on an IIS farm, saved to CSV
 .\Test-AspNetCoreConfig.ps1 -ComputerName WEB01, WEB02 | Export-Csv -Path aspnetcore.csv -NoTypeInformation
+
+# Checks the Shop site on two servers.
+.\Get-IisApplication.ps1 -ComputerName WEB01, WEB02 -Site Shop | .\Test-AspNetCoreConfig.ps1
 ```

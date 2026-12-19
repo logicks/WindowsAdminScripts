@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/PKI/Get-CAPermissionReport.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Reports who can manage an ADCS CA, approve certificate requests or edit certificate templates.
@@ -101,7 +104,7 @@
     Shows every right that was delegated beyond the built-in admin groups, across all CAs.
 
 .EXAMPLE
-    .\Get-CAPermissionReport.ps1 -CAConfig All | Where-Object Risky
+    .\Get-CAPermissionReport.ps1 -CAConfig All | Where-Object { $_.Risky }
     Shows broad groups such as Authenticated Users that hold a management right.
 
 .EXAMPLE
@@ -117,7 +120,7 @@
     Shows who can edit or enroll in the matching templates.
 
 .EXAMPLE
-    .\Get-CAPermissionReport.ps1 -CAConfig All | Export-Csv C:\Reports\ca-permissions.csv -NoTypeInformation
+    .\Get-CAPermissionReport.ps1 -CAConfig All | Export-Csv -Path C:\Reports\ca-permissions.csv -NoTypeInformation
     Saves the full report to a CSV file.
 
 .NOTES
@@ -165,10 +168,17 @@ param(
 )
 
 begin {
-    Set-StrictMode -Version Latest
-    $ErrorActionPreference = 'Stop'
 
-    $script:Cancelled = $false
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
     $disclaimer = @"
 
 DISCLAIMER:
@@ -179,14 +189,81 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    if (-not $AcceptDisclaimer) {
-        Write-Host $disclaimer -ForegroundColor Yellow
-        $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
-        if ($response -notin @('Y', 'Yes')) {
-            Write-Host "Script execution cancelled." -ForegroundColor Red
-            $script:Cancelled = $true
-        }
+    Write-Host $disclaimer -ForegroundColor Yellow
+    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    if ($response -notin @('Y', 'Yes')) {
+        Write-Host "Script execution cancelled." -ForegroundColor Red
+        return $false
     }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
+    }
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.CAPermission' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.CAPermission</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.CAPermission</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ObjectName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Principal</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>AccessType</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Right</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>AppliesTo</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ObjectName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Principal</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>AccessType</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Right</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>AppliesTo</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+    Set-StrictMode -Version Latest
+    $ErrorActionPreference = 'Stop'
+
+    $script:Cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.CAPermission'
 
     #region --- Constants ---
 
@@ -621,7 +698,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             }
         }
         catch {
-            Write-Verbose "Could not look up GUID ${key}: $($_.Exception.Message)"
+            Write-Verbose -Message "Could not look up GUID ${key}: $($_.Exception.Message)"
         }
         $script:GuidNameCache[$key] = $name
         return $name
@@ -663,14 +740,14 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         $admin = New-Object -ComObject CertificateAuthority.Admin
         try {
             try {
-                $security = ConvertTo-ByteArray ($admin.GetConfigEntry($Config, '', 'Security'))
+                $security = ConvertTo-ByteArray -Value ($admin.GetConfigEntry($Config, '', 'Security'))
                 try {
                     $officer = $null -ne $admin.GetConfigEntry($Config, '', 'OfficerRights')
                 }
                 catch { $officer = $false }
             }
             catch {
-                Write-Verbose "The CA admin interface refused the read on ${Config}: $($_.Exception.Message). Trying the remote registry."
+                Write-Verbose -Message "The CA admin interface refused the read on ${Config}: $($_.Exception.Message). Trying the remote registry."
             }
         }
         finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($admin) }
@@ -683,7 +760,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 $active = [string]$cfg.GetValue('Active')
                 $caKey = $cfg.OpenSubKey($active)
                 if ($null -eq $caKey) { throw "The CA configuration key '$active' was not found on $ComputerName." }
-                $security = ConvertTo-ByteArray ($caKey.GetValue('Security'))
+                $security = ConvertTo-ByteArray -Value ($caKey.GetValue('Security'))
                 $officer  = $null -ne $caKey.GetValue('OfficerRights')
                 $caKey.Close()
                 $cfg.Close()
@@ -744,7 +821,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                     if ($value -eq 'All') {
                         if ($null -eq $enterprise) { $enterprise = @(Get-EnterpriseCAConfigStrings) }
                         $configs = $enterprise
-                        if ($configs.Count -eq 0) { Write-Warning 'No enterprise CAs were found in Active Directory.' }
+                        if ($configs.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
                     }
                     elseif ($script:CAConfigMap.ContainsKey($value)) {
                         $configs = @(Get-CAConfigString -Constant $script:CAConfigMap[$value])
@@ -769,14 +846,14 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                             $h -eq $req.ComputerName -or $h.Split('.')[0] -eq $short
                         })
                         if ($configs.Count -eq 0) {
-                            Write-Warning "No enterprise CA was found on $($req.ComputerName). Add -CAName to name it."
+                            Write-Warning -Message "No enterprise CA was found on $($req.ComputerName). Add -CAName to name it."
                             $script:Skipped.Add([string]$req.ComputerName)
                         }
                     }
                 }
             }
             catch {
-                Write-Warning "Could not find the CA for '$($req.Value)$($req.ComputerName)': $($_.Exception.Message)"
+                Write-Warning -Message "Could not find the CA for '$($req.Value)$($req.ComputerName)': $($_.Exception.Message)"
                 $script:Skipped.Add("$($req.Value)$($req.ComputerName)")
                 continue
             }
@@ -833,7 +910,7 @@ end {
                 -Filter '(objectClass=pKIEnrollmentService)' -ExtraProperties 'displayName', 'dNSHostName', 'certificateTemplates')
         }
         catch {
-            Write-Warning "Could not read Active Directory, so templates and PKI objects are left out: $($_.Exception.Message)"
+            Write-Warning -Message "Could not read Active Directory, so templates and PKI objects are left out: $($_.Exception.Message)"
             $script:Skipped.Add('Active Directory')
             $configContext = $null
         }
@@ -843,7 +920,7 @@ end {
     if ($Target -contains 'CA') {
         $cas = Resolve-CARequest -Requests $script:CARequests.ToArray()
         foreach ($ca in $cas) {
-            Write-Verbose "Reading permissions on $($ca.Config)..."
+            Write-Verbose -Message "Reading permissions on $($ca.Config)..."
             try {
                 $data = Get-CASecurityData -Config $ca.Config -ComputerName $ca.ComputerName
                 foreach ($row in (ConvertTo-CAPermissionRow -SecurityDescriptor $data.Security -CAName $ca.CAName `
@@ -852,7 +929,7 @@ end {
                 }
             }
             catch {
-                Write-Warning "Could not read the permissions on $($ca.Config): $($_.Exception.Message)"
+                Write-Warning -Message "Could not read the permissions on $($ca.Config): $($_.Exception.Message)"
                 $script:Skipped.Add($ca.Config)
                 continue
             }
@@ -867,7 +944,7 @@ end {
                 }
             }
             catch {
-                Write-Warning "Could not list the local Administrators group on $($ca.ComputerName): $($_.Exception.Message)"
+                Write-Warning -Message "Could not list the local Administrators group on $($ca.ComputerName): $($_.Exception.Message)"
             }
         }
     }
@@ -883,7 +960,7 @@ end {
                     $obj = @(Find-AdObject -SearchBase $dn -Scope Base)
                 }
                 catch {
-                    Write-Verbose "Skipping ${dn}: $($_.Exception.Message)"
+                    Write-Verbose -Message "Skipping ${dn}: $($_.Exception.Message)"
                     continue
                 }
                 foreach ($o in $obj) {
@@ -911,7 +988,7 @@ end {
 
             $templates = @(Find-AdObject -SearchBase "CN=Certificate Templates,$pkiBase" -Scope OneLevel `
                 -Filter '(objectClass=pKICertificateTemplate)' -ExtraProperties 'displayName')
-            foreach ($t in ($templates | Sort-Object Name)) {
+            foreach ($t in ($templates | Sort-Object -Property Name)) {
                 $display = if ($t.Properties['displayName'].Count -gt 0) { $t.Properties['displayName'][0] } else { $t.Name }
                 $match = $false
                 foreach ($pattern in $TemplateName) {
@@ -919,7 +996,7 @@ end {
                 }
                 if (-not $match) { continue }
                 if ($null -eq $t.SecurityDescriptor) {
-                    Write-Warning "Could not read the permissions on template $($t.Name)."
+                    Write-Warning -Message "Could not read the permissions on template $($t.Name)."
                     continue
                 }
                 $pub = if ($publishedOn.ContainsKey($t.Name)) { $publishedOn[$t.Name] -join ', ' } else { '' }
@@ -931,7 +1008,7 @@ end {
     }
 
     if ($script:Skipped.Count -gt 0) {
-        Write-Warning "Skipped: $(($script:Skipped | Select-Object -Unique) -join ', ')"
+        Write-Warning -Message "Skipped: $(($script:Skipped | Select-Object -Unique) -join ', ')"
     }
 
     #endregion

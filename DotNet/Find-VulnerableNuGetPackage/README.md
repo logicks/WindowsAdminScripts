@@ -18,6 +18,10 @@ Floating versions such as `1.*` and versions set through MSBuild properties are 
 
 The vulnerability data is read on the machine that runs the script, so the targets don't need internet access. Each advisory comes back as its own object, with the severity, a link to the advisory and the affected version range.
 
+## Pipeline
+
+Pipe apps from [Get-IisApplication.ps1](../../IIS/Get-IisApplication) or services from [Get-DotNetServiceIdentity.ps1](../Get-DotNetServiceIdentity) to check only their folders. The script checks the packages on the server each one came from, so a farm needs no `-ComputerName`. Folders piped from `Get-ChildItem` are checked on this machine, or on the servers in `-ComputerName`.
+
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7. PowerShell 7 on Linux and macOS.
@@ -39,4 +43,7 @@ Get-ChildItem -Path D:\Repos -Directory | .\Find-VulnerableNuGetPackage.ps1 | Ex
 
 # A full package inventory, clean packages included
 .\Find-VulnerableNuGetPackage.ps1 -Path D:\Sites -IncludeClean
+
+# Checks the packages of every IIS app on two servers and shows High and Critical advisories.
+.\Get-IisApplication.ps1 -ComputerName WEB01, WEB02 | .\Find-VulnerableNuGetPackage.ps1 -MinimumSeverity High
 ```

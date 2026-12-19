@@ -19,6 +19,10 @@ The report also shows each pool's .NET runtime version, pipeline mode and whethe
 
 Membership of Administrators is checked for direct members only. An account that is an administrator through a domain group, such as Domain Admins, is not found. The report lists the groups that are in Administrators so you can check them.
 
+## Output
+
+The script returns one object per app pool, with its findings, and writes no files of its own. Filter with `Where-Object` and pipe to `Export-Csv` to keep a report. Server names can be piped in.
+
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7.
@@ -35,5 +39,5 @@ Membership of Administrators is checked for direct members only. An account that
 
 # Show only the pools with High findings on a farm
 $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
-.\Get-AppPoolIdentityReport.ps1 -ComputerName $farm -PassThru | Where-Object Severity -eq 'High'
+.\Get-AppPoolIdentityReport.ps1 -ComputerName $farm | Where-Object { $_.Severity -eq 'High' }
 ```

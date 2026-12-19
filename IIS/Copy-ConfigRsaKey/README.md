@@ -20,6 +20,10 @@ If the key can't be exported, create a new key on every member of the farm with 
 
 The copies are not exportable unless you add `-Exportable`.
 
+## Pipeline and log
+
+Pipe one provider from [Get-ConfigRsaKey.ps1](../Get-ConfigRsaKey) to use it as the source: its server, key container and provider name. Pipe server names to use them as the targets. The script returns one object per target with what it did, and always writes a CSV log to `-LogFolder`. The log holds no keys.
+
 ## Requirements
 
 - Windows PowerShell 5.1. Setting the key permissions needs it.
@@ -39,5 +43,5 @@ The copies are not exportable unless you add `-Exportable`.
 
 # Copy a key from an exported file, then delete the file
 .\Copy-ConfigRsaKey.ps1 -KeyFile 'D:\Secure\farmkey.xml' -ContainerName FarmConfigKey -ComputerName WEB03.contoso.com
-Remove-Item 'D:\Secure\farmkey.xml'
+Remove-Item -Path 'D:\Secure\farmkey.xml'
 ```

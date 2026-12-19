@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/PKI/Get-RdpCertificate.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Checks the certificate behind each Remote Desktop (RDP) listener on one or more servers.
@@ -79,15 +82,15 @@
     Checks the RDP listeners on this server.
 
 .EXAMPLE
-    .\Get-RdpCertificate.ps1 -ComputerName RDS01, RDS02 | Where-Object DaysLeft -lt 60
+    .\Get-RdpCertificate.ps1 -ComputerName RDS01, RDS02 | Where-Object { $_.DaysLeft -lt 60 }
     Lists the listeners on two servers whose certificate expires within 60 days.
 
 .EXAMPLE
-    Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Get-RdpCertificate.ps1 -Network | Where-Object SelfSigned
+    Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Get-RdpCertificate.ps1 -Network | Where-Object { $_.SelfSigned }
     Connects to RDP on every server in the domain and lists the ones that still use a self-signed certificate.
 
 .EXAMPLE
-    .\Get-RdpCertificate.ps1 -ComputerName (Get-Content .\servers.txt) | Export-Csv .\rdp-certificates.csv -NoTypeInformation
+    .\Get-RdpCertificate.ps1 -ComputerName (Get-Content -Path .\servers.txt) | Export-Csv -Path .\rdp-certificates.csv -NoTypeInformation
     Checks a list of servers and saves the results to a CSV file.
 
 .NOTES
@@ -127,11 +130,17 @@ param(
 )
 
 begin {
-    Set-StrictMode -Version 2.0
-    # Errors about single servers are reported with the caller's -ErrorAction, so one bad server doesn't stop the rest.
-    $serverErrorAction = $ErrorActionPreference
-    $ErrorActionPreference = 'Stop'
 
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
     $disclaimer = @"
 
 DISCLAIMER:
@@ -142,15 +151,89 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    $cancelled = $false
-    if (-not $AcceptDisclaimer) {
-        Write-Host $disclaimer -ForegroundColor Yellow
-        $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
-        if ($response -notin @('Y', 'Yes')) {
-            Write-Host "Script execution cancelled." -ForegroundColor Red
-            $cancelled = $true
-        }
+    Write-Host $disclaimer -ForegroundColor Yellow
+    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    if ($response -notin @('Y', 'Yes')) {
+        Write-Host "Script execution cancelled." -ForegroundColor Red
+        return $false
     }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
+    }
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.RdpCertificate' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.RdpCertificate</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.RdpCertificate</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Listener</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Severity</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Subject</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>NotAfter</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>DaysLeft</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Thumbprint</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Findings</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Listener</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Severity</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Subject</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>NotAfter</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>DaysLeft</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Thumbprint</PropertyName></TableColumnItem>
+                            <TableColumnItem><ScriptBlock>@($_.Findings) -join '; '</ScriptBlock></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+    Set-StrictMode -Version 2.0
+    # Errors about single servers are reported with the caller's -ErrorAction, so one bad server doesn't stop the rest.
+    $serverErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Stop'
+
+    $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.RdpCertificate'
 
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
@@ -184,7 +267,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
             # Reads the DNS names from the Subject Alternative Name extension (DER: SEQUENCE of GeneralName, dNSName is [2]).
             $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-            $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
             if ($ext) {
                 $d = $ext.RawData
                 function Read-Length([byte[]]$Data, [ref]$Pos) {
@@ -240,11 +323,11 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             }
             catch { $Row.KeyAlgorithm = $Cert.PublicKey.Oid.FriendlyName }
 
-            $eku = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
+            $eku = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
             if ($eku) {
                 $usages = @(([System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]$eku).EnhancedKeyUsages)
-                $Row.EnhancedKeyUsage = [string[]]@($usages | ForEach-Object -Process { if ($_.FriendlyName) { $_.FriendlyName } else { $_.Value } })
-                if (-not @($usages | Where-Object -FilterScript { $serverAuthOids -contains $_.Value })) {
+                $Row.EnhancedKeyUsage = [string[]]@($usages | ForEach-Object { if ($_.FriendlyName) { $_.FriendlyName } else { $_.Value } })
+                if (-not @($usages | Where-Object { $serverAuthOids -contains $_.Value })) {
                     $Findings.Add(@('High', 'The certificate has no Server Authentication EKU, so Remote Desktop can not use it.'))
                 }
             }
@@ -256,7 +339,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             if ($CheckPrivateKey -and -not $Cert.HasPrivateKey) { $Findings.Add(@('High', 'The certificate has no private key on this server, so the listener can not use it.')) }
             if ($Row.SignatureAlgorithm -match '(?i)sha1|md5') { $Findings.Add(@('Medium', "The certificate is signed with $($Row.SignatureAlgorithm).")) }
             if ($Row.KeyAlgorithm -eq 'RSA' -and $Row.KeySize -lt 2048) { $Findings.Add(@('Medium', "The RSA key is only $($Row.KeySize) bits.")) }
-            $names = @($HostNames | Where-Object -FilterScript { $_ })
+            $names = @($HostNames | Where-Object { $_ })
             if ($names.Count -gt 0 -and -not (Test-NameMatch -HostNames $names -Names $Row.DnsNames)) {
                 $Findings.Add(@('Medium', "The server name $($names -join ' or ') is not in the certificate ($($Row.DnsNames -join ', ')). Clients show a warning."))
             }
@@ -266,7 +349,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 try {
                     $chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
                     if (-not $chain.Build($Cert)) {
-                        $status = @($chain.ChainStatus | ForEach-Object -Process { $_.Status.ToString() } | Where-Object -FilterScript { $_ -notin @('NotTimeValid', 'RevocationStatusUnknown', 'OfflineRevocation') } | Select-Object -Unique)
+                        $status = @($chain.ChainStatus | ForEach-Object { $_.Status.ToString() } | Where-Object { $_ -notin @('NotTimeValid', 'RevocationStatusUnknown', 'OfflineRevocation') } | Select-Object -Unique)
                         if ($status.Count -gt 0) { $Findings.Add(@('Medium', "The certificate chain is not trusted on $([Environment]::MachineName) ($($status -join ', ')).")) }
                     }
                 }
@@ -277,7 +360,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         function Complete-Row([object]$Row, [System.Collections.Generic.List[object]]$Findings) {
             $rank = @{ Info = 1; Low = 2; Medium = 3; High = 4 }
             $Row.Findings = [string[]]@(foreach ($level in @('High', 'Medium', 'Low', 'Info')) { foreach ($x in $Findings) { if ($x[0] -eq $level) { "$($x[0]): $($x[1])" } } })
-            $top = @($Findings | ForEach-Object -Process { $_[0] } | Sort-Object -Property @{ Expression = { $rank[$_] } } -Descending)
+            $top = @($Findings | ForEach-Object { $_[0] } | Sort-Object -Property @{ Expression = { $rank[$_] } } -Descending)
             $Row.Severity = if ($top.Count -gt 0) { $top[0] } else { 'OK' }
             $Row
         }
@@ -316,7 +399,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             }
             catch { $warnings.Add("The Remote Desktop WMI settings could not be read ($($_.Exception.Message)). The certificate came from the registry instead.") }
 
-            $stations = @(Get-ChildItem -LiteralPath "$tsKey\WinStations" -ErrorAction SilentlyContinue | Where-Object -FilterScript { $_.PSChildName -ne 'Console' })
+            $stations = @(Get-ChildItem -LiteralPath "$tsKey\WinStations" -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -ne 'Console' })
             if ($stations.Count -eq 0) { throw 'No Remote Desktop listeners were found in the registry.' }
             foreach ($station in $stations) {
                 $name = $station.PSChildName
@@ -348,7 +431,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 else {
                     $hash = Get-Value -Item $reg -Name 'SSLCertificateSHA1Hash'
                     if ($hash -is [byte[]] -and $hash.Length -gt 0) {
-                        $thumb = (($hash | ForEach-Object -Process { $_.ToString('X2') }) -join '')
+                        $thumb = (($hash | ForEach-Object { $_.ToString('X2') }) -join '')
                         $row.CertificateSource = 'Custom'
                     }
                     else {

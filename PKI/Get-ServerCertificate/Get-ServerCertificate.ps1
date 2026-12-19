@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/PKI/Get-ServerCertificate.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Lists the certificates in the local machine certificate stores on one or more servers, with expiry, key size,
@@ -68,15 +71,15 @@
     Lists the certificates in the My, WebHosting and Remote Desktop stores on this server.
 
 .EXAMPLE
-    .\Get-ServerCertificate.ps1 -ComputerName WEB01, WEB02 -AcceptDisclaimer | Where-Object DaysLeft -lt 60
+    .\Get-ServerCertificate.ps1 -ComputerName WEB01, WEB02 -AcceptDisclaimer | Where-Object { $_.DaysLeft -lt 60 }
     Lists the certificates on two servers that expire within 60 days, or have already expired.
 
 .EXAMPLE
-    Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Get-ServerCertificate.ps1 -AcceptDisclaimer | Where-Object Exportable | Export-Csv .\ExportableKeys.csv -NoTypeInformation
+    Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Get-ServerCertificate.ps1 -AcceptDisclaimer | Where-Object { $_.Exportable } | Export-Csv -Path .\ExportableKeys.csv -NoTypeInformation
     Finds every server certificate in the domain with a private key that can be exported, and saves the list.
 
 .EXAMPLE
-    .\Get-ServerCertificate.ps1 -StoreName Root, CA | Where-Object SignatureAlgorithm -match 'sha1|md5' | Format-Table ComputerName, Store, Subject, SignatureAlgorithm
+    .\Get-ServerCertificate.ps1 -StoreName Root, CA | Where-Object { $_.SignatureAlgorithm -match 'sha1|md5' } | Format-Table -Property ComputerName, Store, Subject, SignatureAlgorithm
     Lists root and intermediate CA certificates that use a SHA-1 or MD5 signature.
 
 .NOTES
@@ -108,11 +111,17 @@ param(
 )
 
 begin {
-    # Keep the caller's -ErrorAction for the per-server errors this script writes.
-    $callerErrorAction = $ErrorActionPreference
-    Set-StrictMode -Version 2.0
-    $ErrorActionPreference = 'Stop'
 
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
     $disclaimer = @"
 
 DISCLAIMER:
@@ -123,15 +132,81 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    $cancelled = $false
-    if (-not $AcceptDisclaimer) {
-        Write-Host $disclaimer -ForegroundColor Yellow
-        $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
-        if ($response -notin @('Y', 'Yes')) {
-            Write-Host "Script execution cancelled." -ForegroundColor Red
-            $cancelled = $true
-        }
+    Write-Host $disclaimer -ForegroundColor Yellow
+    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    if ($response -notin @('Y', 'Yes')) {
+        Write-Host "Script execution cancelled." -ForegroundColor Red
+        return $false
     }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
+    }
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.ServerCertificate' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.ServerCertificate</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.ServerCertificate</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Subject</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>DaysLeft</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Severity</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Subject</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>DaysLeft</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Severity</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+    # Keep the caller's -ErrorAction for the per-server errors this script writes.
+    $callerErrorAction = $ErrorActionPreference
+    Set-StrictMode -Version 2.0
+    $ErrorActionPreference = 'Stop'
+
+    $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.ServerCertificate'
 
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
@@ -159,7 +234,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
             # DNS names from the Subject Alternative Name extension (DER: SEQUENCE of GeneralName, dNSName is [2]).
             $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-            $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
             if ($ext) {
                 try {
                     $d = $ext.RawData
@@ -179,7 +254,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
         function Get-TemplateName([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
             # Version 2 and later templates (1.3.6.1.4.1.311.21.7). Windows shows the name when it can resolve the OID.
-            $v2 = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '1.3.6.1.4.1.311.21.7' } | Select-Object -First 1
+            $v2 = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '1.3.6.1.4.1.311.21.7' } | Select-Object -First 1
             if ($v2) {
                 $text = $v2.Format($false)
                 if ($text -match '^[^=]+=(.*?)\(([\d.]+)\)') {
@@ -208,7 +283,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 return ''
             }
             # Version 1 templates (1.3.6.1.4.1.311.20.2) hold the name as a BMPString or UTF8String.
-            $v1 = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '1.3.6.1.4.1.311.20.2' } | Select-Object -First 1
+            $v1 = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '1.3.6.1.4.1.311.20.2' } | Select-Object -First 1
             if ($v1) {
                 try {
                     $d = $v1.RawData
@@ -280,12 +355,12 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             if (-not $sig) { $sig = [string]$Cert.SignatureAlgorithm.Value }
             $selfSigned = ($Cert.SubjectName.RawData.Length -eq $Cert.IssuerName.RawData.Length) -and ([Convert]::ToBase64String($Cert.SubjectName.RawData) -eq [Convert]::ToBase64String($Cert.IssuerName.RawData))
             $isCA = $false
-            $bc = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.19' } | Select-Object -First 1
+            $bc = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' } | Select-Object -First 1
             if ($bc) { $isCA = [bool]([System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]$bc).CertificateAuthority }
             $eku = @()
-            $ekuExt = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
+            $ekuExt = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
             if ($ekuExt) {
-                $eku = @(([System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]$ekuExt).EnhancedKeyUsages | ForEach-Object -Process {
+                $eku = @(([System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]$ekuExt).EnhancedKeyUsages | ForEach-Object {
                     if ($_.FriendlyName) { $_.FriendlyName } else { $_.Value }
                 })
             }
@@ -313,7 +388,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             if ($pk.Note) { $f.Add(@('Info', $pk.Note)) }
 
             $rank = @{ Info = 1; Low = 2; Medium = 3; High = 4 }
-            $top = @($f | ForEach-Object -Process { $_[0] } | Sort-Object -Property @{ Expression = { $rank[$_] } } -Descending)
+            $top = @($f | ForEach-Object { $_[0] } | Sort-Object -Property @{ Expression = { $rank[$_] } } -Descending)
 
             [pscustomobject]@{
                 Store              = $Store
@@ -338,7 +413,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
                 EnhancedKeyUsage   = [string[]]$eku
                 Template           = (Get-TemplateName -Cert $Cert)
                 Severity           = $(if ($top.Count -gt 0) { $top[0] } else { '' })
-                Findings           = [string[]]@($f | ForEach-Object -Process { "$($_[0]): $($_[1])" })
+                Findings           = [string[]]@($f | ForEach-Object { "$($_[0]): $($_[1])" })
             }
         }
 
@@ -349,7 +424,7 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
             $stores = @($Options.StoreName)
             if ($stores -contains '*') {
-                $stores = @(Get-ChildItem -Path Cert:\LocalMachine | ForEach-Object -Process { $_.Name } | Sort-Object)
+                $stores = @(Get-ChildItem -Path Cert:\LocalMachine | ForEach-Object { $_.Name } | Sort-Object)
             }
             $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
             foreach ($name in $stores) {
@@ -419,8 +494,8 @@ end {
     if ($cancelled) { return }
     $options = @{ StoreName = $StoreName; WarningDays = $WarningDays; WarnMissingStore = $PSBoundParameters.ContainsKey('StoreName') }
 
-    $local = @($targets | Where-Object -FilterScript { $localNames -contains $_ })
-    $remote = @($targets | Where-Object -FilterScript { $localNames -notcontains $_ })
+    $local = @($targets | Where-Object { $localNames -contains $_ })
+    $remote = @($targets | Where-Object { $localNames -notcontains $_ })
 
     if ($targets.Count -eq 0 -or $local.Count -gt 0) {
         Write-Verbose -Message "Reading the certificate stores on $env:COMPUTERNAME."
@@ -448,7 +523,7 @@ end {
                 $target = [string]$child.Location
                 $results = @(Receive-Job -Job $child -Keep -ErrorAction Ignore)
                 foreach ($r in $results) { Write-Result -Result $r -Target $target }
-                $problems = @(@($child.Error) | ForEach-Object -Process { $_.Exception.Message })
+                $problems = @(@($child.Error) | ForEach-Object { $_.Exception.Message })
                 if ($child.State -eq 'Failed' -and $child.JobStateInfo.Reason) { $problems += $child.JobStateInfo.Reason.Message }
                 foreach ($m in @($problems | Select-Object -Unique)) {
                     Write-Error -Message "Remoting error: $m" -TargetObject $target -Category ConnectionError -ErrorAction $callerErrorAction

@@ -1,18 +1,14 @@
 # Set-ConfigRsaKey.ps1
 
-Shows which RSA keys protect the encrypted sections in your ASP.NET configuration, and moves those sections to a new RSA key of the size you pick.
+Moves the encrypted sections in your ASP.NET configuration to a new RSA key of the size you pick.
 
-ASP.NET can encrypt sections such as `connectionStrings` or `machineKey` with protected configuration. The RSA provider keeps its key in a Windows machine key container, which is `NetFrameworkConfigurationKey` unless someone set up their own. When `aspnet_regiis` creates that key without a size, Windows makes it 2048 bits. Older servers may still have 1024-bit keys. An RSA key can't be resized, so moving to a bigger key takes a new key container, a new provider that uses it, and encrypting each section again. This script does all of that, on one server or a whole web farm.
+ASP.NET can encrypt sections such as `connectionStrings` or `machineKey` with protected configuration. The RSA provider keeps its key in a Windows machine key container, which is `NetFrameworkConfigurationKey` unless someone set up their own. When `aspnet_regiis` creates that key without a size, Windows makes it 2048 bits. Older servers may still have 1024-bit keys. `aspnet_regiis -pc -size` doesn't always use the size you give it, so check the result with [Get-ConfigRsaKey.ps1](../Get-ConfigRsaKey). An RSA key can't be resized, so moving to a bigger key takes a new key container, a new provider that uses it, and encrypting each section again. This script does all of that, on one server or a whole web farm.
 
-## Report
+## Finding the keys and sections
 
-`-Report` changes nothing. For each server it lists:
+[Get-ConfigRsaKey.ps1](../Get-ConfigRsaKey) lists each RSA provider with its key container, key size and readers. [Get-ProtectedConfigSection.ps1](../Get-ProtectedConfigSection) lists every encrypted section with the provider and key size that protect it. Both change nothing.
 
-- every protected configuration provider in `machine.config` and the root `web.config`, and which one is the default
-- for each RSA provider, its key container, key size, whether the key can be exported, and which accounts can read it
-- every encrypted section it finds, with the provider and key size that protect it
-
-Keys smaller than 2048 bits are flagged. Add `-PassThru` to get one object per section, which you can save with `Export-Csv`.
+Pipe sections from `Get-ProtectedConfigSection` to this script to move exactly those sections, on the servers they came from. Every server in one run gets the same new key. The script returns one object per section with what it did, and always writes a CSV log to `-LogFolder`.
 
 ## Moving to a new key
 
@@ -34,7 +30,7 @@ Writing `machine.config` or a `web.config` restarts the apps that use it. Plan f
 
 Each provider has its own key container and key size, so one app can use a 1024-bit key while another uses 4096. Use `-Path` to limit a run to one app, and give the key its own names with `-ProviderName` and `-ContainerName`. The defaults are `RsaConfigProvider<size>` and `ConfigRsaKey<size>`, so two apps with the same key size share a key unless you name them.
 
-Run `-Report` afterwards to check which key protects each section.
+Run `Get-ProtectedConfigSection` afterwards to check which key protects each section.
 
 ## When something goes wrong
 
@@ -60,12 +56,9 @@ By default the new key can't be exported. That makes it harder to copy off the s
 ## Examples
 
 ```powershell
-# See what this server uses today
-.\Set-ConfigRsaKey.ps1 -Report
-
-# Report on a farm and save the section list
+# Move every section that uses a key smaller than 2048 bits to one new 3072-bit key on a farm
 $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
-.\Set-ConfigRsaKey.ps1 -ComputerName $farm -Report -PassThru | Export-Csv .\rsa-report.csv -NoTypeInformation
+.\Get-ProtectedConfigSection.ps1 -ComputerName $farm | Where-Object { $_.KeySize -and $_.KeySize -lt 2048 } | .\Set-ConfigRsaKey.ps1 -KeySize 3072
 
 # Preview, then move every RSA section on both members to one new 4096-bit key
 .\Set-ConfigRsaKey.ps1 -ComputerName $farm -KeySize 4096 -WhatIf

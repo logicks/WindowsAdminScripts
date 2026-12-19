@@ -60,10 +60,10 @@ A few things to know:
 .\Get-RdpCertificate.ps1
 
 # Check two servers through remoting and show the ones that expire within 60 days
-.\Get-RdpCertificate.ps1 -ComputerName RDS01, RDS02 -WarningDays 60 | Where-Object DaysLeft -lt 60
+.\Get-RdpCertificate.ps1 -ComputerName RDS01, RDS02 -WarningDays 60 | Where-Object { $_.DaysLeft -lt 60 }
 
 # Sweep every server in the domain over the network and list the ones that still use a self-signed certificate
-Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Get-RdpCertificate.ps1 -Network -AcceptDisclaimer | Where-Object SelfSigned
+Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Get-RdpCertificate.ps1 -Network -AcceptDisclaimer | Where-Object { $_.SelfSigned }
 
 # Check a listener on a non-standard port
 .\Get-RdpCertificate.ps1 -ComputerName RDS01.contoso.com -Network -Port 3390
@@ -72,7 +72,7 @@ Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Get-RdpCertificate
 .\Get-RdpCertificate.ps1 -ComputerName RDS01 | Select-Object -ExpandProperty Findings
 
 # Save the results for a list of servers to a CSV file
-.\Get-RdpCertificate.ps1 -ComputerName (Get-Content .\servers.txt) |
-    Select-Object ComputerName, Listener, Severity, Subject, Issuer, NotAfter, DaysLeft, KeySize, SignatureAlgorithm, @{ Name = 'Findings'; Expression = { $_.Findings -join ' | ' } } |
-    Export-Csv .\rdp-certificates.csv -NoTypeInformation
+.\Get-RdpCertificate.ps1 -ComputerName (Get-Content -Path .\servers.txt) |
+    Select-Object -Property ComputerName, Listener, Severity, Subject, Issuer, NotAfter, DaysLeft, KeySize, SignatureAlgorithm, @{ Name = 'Findings'; Expression = { $_.Findings -join ' | ' } } |
+    Export-Csv -Path .\rdp-certificates.csv -NoTypeInformation
 ```

@@ -16,6 +16,10 @@ A service counts as .NET when it starts `dotnet` with an app `.dll`, when its pr
 
 Membership of Administrators is checked for direct members only. Drop-in files in `<unit>.service.d` are read on Linux, so a `User=` set there counts.
 
+## Pipeline
+
+Each service has a `Folder`, the folder of its app. Pipe the services to [Find-UnsafeDeserializer.ps1](../Find-UnsafeDeserializer), [Find-VulnerableNuGetPackage.ps1](../Find-VulnerableNuGetPackage), [Find-SelfContainedApp.ps1](../Find-SelfContainedApp) or the other folder scans to check those folders on the server each service runs on.
+
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7 on Windows. PowerShell 7 and systemd on Linux.
