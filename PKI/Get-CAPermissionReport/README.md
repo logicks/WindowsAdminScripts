@@ -56,5 +56,5 @@ Members of the local Administrators group are listed as they appear in the group
 ..\Get-CATemplateDetails\Get-CATemplateDetails.ps1 -CAConfig All | .\Get-CAPermissionReport.ps1 -Target CA
 
 # Save the full report
-.\Get-CAPermissionReport.ps1 -CAConfig All | Export-Csv C:\Reports\ca-permissions.csv -NoTypeInformation
+.\Get-CAPermissionReport.ps1 -CAConfig All | Export-Csv -Path C:\Reports\ca-permissions.csv -NoTypeInformation
 ```

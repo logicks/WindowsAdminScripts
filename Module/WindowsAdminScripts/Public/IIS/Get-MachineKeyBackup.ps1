@@ -36,7 +36,7 @@
     Lists the backup runs on both servers.
 
 .EXAMPLE
-    Get-MachineKeyBackup -ComputerName $farm | Sort-Object Run | Select-Object -Last 1 | Restore-MachineKeyBackup -WhatIf
+    Get-MachineKeyBackup -ComputerName $farm | Sort-Object -Property Run | Select-Object -Last 1 | Restore-MachineKeyBackup -WhatIf
     Shows which files the newest run would restore.
 
 .NOTES

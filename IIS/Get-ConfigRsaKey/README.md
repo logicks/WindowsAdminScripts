@@ -32,7 +32,7 @@ Pipe one provider to [Copy-ConfigRsaKey.ps1](../Copy-ConfigRsaKey) to copy its k
 
 # Compare the keys of the members of a farm
 $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
-.\Get-ConfigRsaKey.ps1 -ComputerName $farm | Sort-Object Provider | Format-Table Provider, ComputerName, KeySize, KeyHash
+.\Get-ConfigRsaKey.ps1 -ComputerName $farm | Sort-Object -Property Provider | Format-Table -Property Provider, ComputerName, KeySize, KeyHash
 
 # Copy the key behind one provider from WEB01 to a new member
 .\Get-ConfigRsaKey.ps1 -ComputerName WEB01.contoso.com -Provider RsaConfigProvider4096 | .\Copy-ConfigRsaKey.ps1 -ComputerName WEB03.contoso.com -GrantAppPoolAccess

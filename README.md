@@ -9,9 +9,9 @@ PowerShell scripts for Windows server administration. Scripts are grouped into f
 **All of them as a module.** Download `WindowsAdminScripts-<version>.zip` from the latest [release](https://github.com/logicks/WindowsAdminScripts/releases) and extract it into a folder in your `$env:PSModulePath`, such as `C:\Program Files\WindowsPowerShell\Modules`. Each script is then a command with the same name, parameters and help:
 
 ```powershell
-Import-Module WindowsAdminScripts -DisableNameChecking
+Import-Module -Name WindowsAdminScripts -DisableNameChecking
 Get-Command -Module WindowsAdminScripts
-Get-Help Get-ConfigRsaKey -Examples
+Get-Help -Name Get-ConfigRsaKey -Examples
 Get-ConfigRsaKey
 ```
 

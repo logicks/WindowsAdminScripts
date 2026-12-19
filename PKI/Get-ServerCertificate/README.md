@@ -46,7 +46,7 @@ To see which IIS bindings use a certificate, see [Get-IisBindingCertificate.ps1]
 .\Get-ServerCertificate.ps1
 
 # Show every property of each certificate
-.\Get-ServerCertificate.ps1 | Format-List *
+.\Get-ServerCertificate.ps1 | Format-List -Property *
 
 # Certificates on two servers that expire within 60 days or have expired
 .\Get-ServerCertificate.ps1 -ComputerName WEB01, WEB02 | Where-Object { $_.DaysLeft -lt 60 }
@@ -55,12 +55,12 @@ To see which IIS bindings use a certificate, see [Get-IisBindingCertificate.ps1]
 Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' |
     .\Get-ServerCertificate.ps1 -AcceptDisclaimer |
     Where-Object { $_.Exportable } |
-    Select-Object ComputerName, Store, Subject, Thumbprint, NotAfter, KeyProvider |
-    Export-Csv .\ExportableKeys.csv -NoTypeInformation
+    Select-Object -Property ComputerName, Store, Subject, Thumbprint, NotAfter, KeyProvider |
+    Export-Csv -Path .\ExportableKeys.csv -NoTypeInformation
 
 # Root and intermediate CA certificates with a SHA-1 or MD5 signature
 .\Get-ServerCertificate.ps1 -StoreName Root, CA | Where-Object { $_.SignatureAlgorithm -match 'sha1|md5' } |
-    Format-Table ComputerName, Store, Subject, SignatureAlgorithm
+    Format-Table -Property ComputerName, Store, Subject, SignatureAlgorithm
 
 # Certificates issued from a given template, with their findings, as JSON
 .\Get-ServerCertificate.ps1 -ComputerName WEB01 | Where-Object { $_.Template -eq 'WebServer' } | ConvertTo-Json

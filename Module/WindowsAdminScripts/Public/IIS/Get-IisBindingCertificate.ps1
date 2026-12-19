@@ -70,7 +70,7 @@
     Saves the results for Excel. Use ConvertTo-Json -Depth 4 for a JSON file.
 
 .EXAMPLE
-    Get-IisBindingCertificate -ComputerName $farm | Format-List Site, Binding, Severity, Findings
+    Get-IisBindingCertificate -ComputerName $farm | Format-List -Property Site, Binding, Severity, Findings
     Shows what was found for each binding.
 
 .NOTES

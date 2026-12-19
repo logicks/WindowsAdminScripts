@@ -47,5 +47,5 @@ The console shows a short table with the template, CA, issued count and validity
 .\Get-CATemplateDetails.ps1 -CAConfig All -NotAfterMax (Get-Date).AddDays(90)
 
 # Who can enroll in each template
-.\Get-CATemplateDetails.ps1 -CAConfig All | Format-Table TemplateName, Permissions -Wrap
+.\Get-CATemplateDetails.ps1 -CAConfig All | Format-Table -Property TemplateName, Permissions -Wrap
 ```

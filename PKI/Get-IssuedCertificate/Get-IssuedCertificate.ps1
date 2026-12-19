@@ -84,8 +84,8 @@
 
 .EXAMPLE
     .\Get-IssuedCertificate.ps1 -CAConfig All -Template WebServer -ExpiresWithinDays 60 |
-        Sort-Object NotAfter |
-        Export-Csv C:\Reports\expiring-web.csv -NoTypeInformation
+        Sort-Object -Property NotAfter |
+        Export-Csv -Path C:\Reports\expiring-web.csv -NoTypeInformation
     Exports the web server certificates on every enterprise CA that expire in the next 60 days.
 
 .EXAMPLE
@@ -94,7 +94,7 @@
 
 .EXAMPLE
     .\Get-IssuedCertificate.ps1 -CAConfig All -CommonName '*.contoso.com' -IncludeCertificate |
-        Format-List CommonName, DnsNames, NotAfter, CertificationAuthority
+        Format-List -Property CommonName, DnsNames, NotAfter, CertificationAuthority
     Finds wildcard certificates and shows the DNS names in each one.
 
 .EXAMPLE
@@ -104,7 +104,7 @@
 
 .EXAMPLE
     .\Get-IssuedCertificate.ps1 -CAConfig All -IncludeExpired -IssuedAfter (Get-Date).AddYears(-1) |
-        Group-Object TemplateDisplayName | Sort-Object Count -Descending
+        Group-Object -Property TemplateDisplayName | Sort-Object -Property Count -Descending
     Counts the certificates issued in the last year by template, including ones that have since expired.
 
 .NOTES
@@ -381,7 +381,7 @@ $OutputFormats = @{
             return New-TemplateDirectory -Templates $list
         }
         catch {
-            Write-Warning ("Could not read certificate templates from AD, so template display names are not shown and -Template must match the value the CA stores. {0}" -f $_.Exception.Message)
+            Write-Warning -Message ("Could not read certificate templates from AD, so template display names are not shown and -Template must match the value the CA stores. {0}" -f $_.Exception.Message)
             return $null
         }
     }
@@ -438,7 +438,7 @@ $OutputFormats = @{
         if ([string]::IsNullOrEmpty($Stored)) {
             return [PSCustomObject]@{ Name = $NoTemplateKey; DisplayName = $NoTemplateKey; OID = $null }
         }
-        $isOid = Test-IsOid $Stored
+        $isOid = Test-IsOid -Value $Stored
         if ($null -ne $Directory) {
             $t = $null
             if ($isOid -and $Directory.ByOid.ContainsKey($Stored))        { $t = $Directory.ByOid[$Stored] }
@@ -471,7 +471,7 @@ $OutputFormats = @{
                 return , $configs.ToArray()
             }
             finally {
-                Remove-ComObject $certConfig
+                Remove-ComObject -Object $certConfig
             }
         }
         if ($CAConfigMap.ContainsKey($Value)) {
@@ -480,7 +480,7 @@ $OutputFormats = @{
                 return , @([string]$certConfig.GetConfig($CAConfigMap[$Value]))
             }
             finally {
-                Remove-ComObject $certConfig
+                Remove-ComObject -Object $certConfig
             }
         }
         if ($Value -notmatch '^[^\\]+\\.+$') {
@@ -565,7 +565,7 @@ $OutputFormats = @{
                         }
                     }
                     finally {
-                        Remove-ComObject $column
+                        Remove-ComObject -Object $column
                     }
 
                     $requestId = [int]$values['RequestID']
@@ -574,11 +574,11 @@ $OutputFormats = @{
                 }
             }
             finally {
-                Remove-ComObject $row
+                Remove-ComObject -Object $row
             }
         }
         finally {
-            Remove-ComObject $caView
+            Remove-ComObject -Object $caView
         }
 
         [PSCustomObject]@{
@@ -652,16 +652,16 @@ $OutputFormats = @{
                     $bytes = [Convert]::FromBase64String(([string]$Values['RawCertificate'] -replace '-----[^-]+-----', '' -replace '\s', ''))
                     $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$bytes)
                     $signature = $cert.SignatureAlgorithm.FriendlyName
-                    $san = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+                    $san = $cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
                     if ($null -ne $san) {
                         # Format(false) gives "DNS Name=a, DNS Name=b" on English Windows. Only DNS entries are kept.
                         $dnsNames = @(([string]$san.Format($false)) -split ',\s*' |
-                            Where-Object { $_ -match '^\s*DNS[^=:]*[=:]\s*(.+)$' } |
-                            ForEach-Object { $Matches[1].Trim() })
+                            Where-Object -FilterScript { $_ -match '^\s*DNS[^=:]*[=:]\s*(.+)$' } |
+                            ForEach-Object -Process { $Matches[1].Trim() })
                     }
                 }
                 catch {
-                    Write-Warning ("Could not read the certificate for request {0} on {1}: {2}" -f $result.RequestID, $ConfigString, $_.Exception.Message)
+                    Write-Warning -Message ("Could not read the certificate for request {0} on {1}: {2}" -f $result.RequestID, $ConfigString, $_.Exception.Message)
                 }
             }
             $result['DnsNames']           = $dnsNames
@@ -689,7 +689,7 @@ $OutputFormats = @{
     # Certification Authority Tools. Without it the error is a bare "class not registered", so check up front.
     try {
         $probe = New-Object -ComObject CertificateAuthority.View
-        Remove-ComObject $probe
+        Remove-ComObject -Object $probe
     }
     catch {
         throw ("The CertificateAuthority.View COM class is not available on this computer, so the CA database can't be read. Run the script on a CA, or install the Certification Authority Tools from RSAT (on a server: Install-WindowsFeature RSAT-ADCS-Mgmt, on Windows 10 or 11: Add-WindowsCapability -Online -Name Rsat.CertificateServices.Tools~~~~0.0.1.0). {0}" -f $_.Exception.Message)
@@ -697,7 +697,7 @@ $OutputFormats = @{
 
     # Template names are only needed from AD when there is something to resolve, but display names are always
     # shown, so the directory is read once up front.
-    Write-Verbose 'Loading certificate template names from Active Directory...'
+    Write-Verbose -Message 'Loading certificate template names from Active Directory...'
     $templateDirectory = Get-TemplateDirectory
 
     $failedCAs   = [System.Collections.Generic.List[string]]::new()
@@ -718,7 +718,7 @@ process {
     # Work out the template keys to seek. An empty key means no template filter.
     $templateKeys = [System.Collections.Generic.List[string]]::new()
     $wantNoTemplate = $false
-    $templateValues = @($Template | Where-Object { $_ })
+    $templateValues = @($Template | Where-Object -FilterScript { $_ })
     if ($templateValues.Count -eq 0 -and $PipelineTemplateOID) { $templateValues = @($PipelineTemplateOID) }
     foreach ($value in $templateValues) {
         if ($value -eq $NoTemplateKey) { $wantNoTemplate = $true; continue }
@@ -744,7 +744,7 @@ process {
             }
         }
         catch {
-            Write-Warning ("Skipping CA {0}: {1}" -f $value, $_.Exception.Message)
+            Write-Warning -Message ("Skipping CA {0}: {1}" -f $value, $_.Exception.Message)
             if (-not $failedCAs.Contains($value)) { $failedCAs.Add($value) }
         }
     }
@@ -762,7 +762,7 @@ process {
                 do {
                     $label = if ($key) { "template $key" } else { 'all templates' }
                     Write-Progress -Id 1 -Activity "Querying $configString ($label)" -Status "$read rows read"
-                    Write-Verbose ("{0}: reading {1} after RequestID {2}" -f $configString, $label, $cursor)
+                    Write-Verbose -Message ("{0}: reading {1} after RequestID {2}" -f $configString, $label, $cursor)
 
                     $page = Invoke-CertificatePage -ConfigString $configString -RequestCursor $cursor -TemplateKey $key -Filter $filter
                     $read += $page.Rows.Count
@@ -785,11 +785,11 @@ process {
                     if ($page.Rows.Count -gt 0 -and $page.LastRequestId -le $cursor) { break }
                     $cursor = $page.LastRequestId
                 } while ($page.Rows.Count -eq $PageSize)
-                Write-Verbose ("{0}: {1} rows read for {2}" -f $configString, $read, $label)
+                Write-Verbose -Message ("{0}: {1} rows read for {2}" -f $configString, $read, $label)
             }
         }
         catch {
-            Write-Warning ("Skipping CA {0}: {1}" -f $configString, $_.Exception.Message)
+            Write-Warning -Message ("Skipping CA {0}: {1}" -f $configString, $_.Exception.Message)
             if (-not $failedCAs.Contains($configString)) { $failedCAs.Add($configString) }
         }
     }
@@ -800,9 +800,9 @@ end {
     Write-Progress -Id 1 -Activity 'Querying CAs' -Completed
 
     if ($failedCAs.Count -gt 0) {
-        Write-Warning ("{0} CA(s) could not be queried: {1}" -f $failedCAs.Count, ($failedCAs -join ', '))
+        Write-Warning -Message ("{0} CA(s) could not be queried: {1}" -f $failedCAs.Count, ($failedCAs -join ', '))
     }
     if ($resultCount -eq 0) {
-        Write-Warning 'No matching certificates were found.'
+        Write-Warning -Message 'No matching certificates were found.'
     }
 }

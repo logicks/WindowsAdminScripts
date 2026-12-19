@@ -68,6 +68,6 @@ Some programs keep their certificate setting where the script can't read it. Exc
 Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' |
     .\Find-OrphanedCertificate.ps1 -AcceptDisclaimer |
     Where-Object { $_.Status -in 'Expired', 'Replaced' } |
-    Select-Object ComputerName, Store, Status, Thumbprint, Subject, NotAfter, @{ n = 'Notes'; e = { $_.Notes -join ' ' } } |
-    Export-Csv .\orphaned.csv -NoTypeInformation
+    Select-Object -Property ComputerName, Store, Status, Thumbprint, Subject, NotAfter, @{ Name = 'Notes'; Expression = { $_.Notes -join ' ' } } |
+    Export-Csv -Path .\orphaned.csv -NoTypeInformation
 ```

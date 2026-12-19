@@ -27,7 +27,7 @@ Each element is returned with its server, file and location, whether it has expl
 
 # Check that the members of a farm share the same key for each app
 $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
-.\Get-MachineKey.ps1 -ComputerName $farm | Sort-Object File | Format-Table ComputerName, File, KeyId
+.\Get-MachineKey.ps1 -ComputerName $farm | Sort-Object -Property File | Format-Table -Property ComputerName, File, KeyId
 
 # Rotate the explicit keys of one site on a farm, after a preview
 .\Get-IisApplication.ps1 -ComputerName $farm -Site Shop | .\Get-MachineKey.ps1 | Where-Object { $_.KeyType -eq 'Explicit' } | .\Rotate-MachineKey.ps1 -WebFarm -WhatIf

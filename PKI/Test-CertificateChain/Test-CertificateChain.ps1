@@ -135,9 +135,9 @@
     Lists the certificates in the WebHosting store on both servers that have a serious problem.
 
 .EXAMPLE
-    Get-Content .\sites.txt | .\Test-CertificateChain.ps1 -WarningDays 60 |
-        Select-Object Target, Severity, Subject, NotAfter, @{ Name = 'Findings'; Expression = { $_.Findings -join ' | ' } } |
-        Export-Csv .\chains.csv -NoTypeInformation
+    Get-Content -Path .\sites.txt | .\Test-CertificateChain.ps1 -WarningDays 60 |
+        Select-Object -Property Target, Severity, Subject, NotAfter, @{ Name = 'Findings'; Expression = { $_.Findings -join ' | ' } } |
+        Export-Csv -Path .\chains.csv -NoTypeInformation
     Checks every endpoint listed in sites.txt, one per line, and saves the results to a CSV file.
 
 .NOTES

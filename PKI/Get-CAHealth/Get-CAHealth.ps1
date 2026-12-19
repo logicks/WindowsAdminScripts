@@ -118,7 +118,7 @@
     Checks every CA that Get-CATemplateDetails.ps1 reported on.
 
 .EXAMPLE
-    .\Get-CAHealth.ps1 -CAConfig All | Where-Object { $_.Check -in 'CDP', 'DeltaCDP', 'AIA' } | Format-Table Status, Target, Message -Wrap
+    .\Get-CAHealth.ps1 -CAConfig All | Where-Object { $_.Check -in 'CDP', 'DeltaCDP', 'AIA' } | Format-Table -Property Status, Target, Message -Wrap
     Shows the results for every CDP and AIA location.
 
 .EXAMPLE
@@ -526,7 +526,7 @@ $OutputFormats = @{
                     }
                     $OID_AuthorityKeyId {
                         foreach ($f in (Get-DerChildren -Data $Data -Element $value)) {
-                            if ($f.Tag -eq 0x80) { $crl.AuthorityKeyId = ConvertTo-HexString (Get-DerBytes -Data $Data -Element $f) }
+                            if ($f.Tag -eq 0x80) { $crl.AuthorityKeyId = ConvertTo-HexString -Bytes (Get-DerBytes -Data $Data -Element $f) }
                         }
                     }
                     $OID_NextCrlPublish {
@@ -538,7 +538,7 @@ $OutputFormats = @{
         }
 
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        try { $crl.Hash = ConvertTo-HexString $sha.ComputeHash($Data) }
+        try { $crl.Hash = ConvertTo-HexString -Bytes $sha.ComputeHash($Data) }
         finally { $sha.Dispose() }
         return $crl
     }
@@ -593,7 +593,7 @@ $OutputFormats = @{
             while ($certConfig.Next() -ne -1) { $configs.Add($certConfig.GetField('Config')) }
         }
         finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
-        if ($configs.Count -eq 0) { Write-Warning 'No enterprise CAs were found in Active Directory.' }
+        if ($configs.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
         return , $configs.ToArray()
     }
 
@@ -701,17 +701,17 @@ $OutputFormats = @{
             return 'OK', 'The CRL has no NextUpdate date, so it never expires.'
         }
         if ($Crl.NextUpdate -le $now) {
-            return 'Error', ("The CRL expired on {0}. Clients that check revocation will reject certificates from this CA." -f (Format-Date $Crl.NextUpdate))
+            return 'Error', ("The CRL expired on {0}. Clients that check revocation will reject certificates from this CA." -f (Format-Date -Utc $Crl.NextUpdate))
         }
         if ($null -ne $Crl.NextPublish -and $Crl.NextPublish -le $now) {
-            return 'Warning', ("A new CRL was due on {0} but this one is still the latest. It expires on {1}." -f (Format-Date $Crl.NextPublish), (Format-Date $Crl.NextUpdate))
+            return 'Warning', ("A new CRL was due on {0} but this one is still the latest. It expires on {1}." -f (Format-Date -Utc $Crl.NextPublish), (Format-Date -Utc $Crl.NextUpdate))
         }
         $life = ($Crl.NextUpdate - $Crl.ThisUpdate).TotalSeconds
         $left = ($Crl.NextUpdate - $now).TotalSeconds
         if ($life -gt 0 -and ($left / $life) * 100 -lt $CrlWarningPercent) {
-            return 'Warning', ("The CRL has less than {0} percent of its lifetime left. It expires on {1}." -f $CrlWarningPercent, (Format-Date $Crl.NextUpdate))
+            return 'Warning', ("The CRL has less than {0} percent of its lifetime left. It expires on {1}." -f $CrlWarningPercent, (Format-Date -Utc $Crl.NextUpdate))
         }
-        return 'OK', ("The CRL is valid until {0}." -f (Format-Date $Crl.NextUpdate))
+        return 'OK', ("The CRL is valid until {0}." -f (Format-Date -Utc $Crl.NextUpdate))
     }
 
     function Get-CrlLabel {
@@ -729,7 +729,7 @@ $OutputFormats = @{
         if ($Crl.AuthorityKeyId) { $keyMatches = $CAKeyIds -contains $Crl.AuthorityKeyId }
         else {
             foreach ($s in $CASubjects) {
-                if ((ConvertTo-HexString $s) -eq (ConvertTo-HexString $Crl.Issuer)) { $keyMatches = $true }
+                if ((ConvertTo-HexString -Bytes $s) -eq (ConvertTo-HexString -Bytes $Crl.Issuer)) { $keyMatches = $true }
             }
         }
         $label = Get-CrlLabel -Crl $Crl
@@ -778,7 +778,7 @@ $OutputFormats = @{
                     if ($out.LogDirectory -and (Test-Path -LiteralPath $out.LogDirectory)) {
                         $out.LogBytes = [long](Get-ChildItem -LiteralPath $out.LogDirectory -Filter '*.log' -File | Measure-Object -Property Length -Sum).Sum
                     }
-                    $roots = @($out.DBDirectory, $out.LogDirectory | Where-Object { $_ } | ForEach-Object { [System.IO.Path]::GetPathRoot($_) } | Select-Object -Unique)
+                    $roots = @($out.DBDirectory, $out.LogDirectory | Where-Object -FilterScript { $_ } | ForEach-Object -Process { [System.IO.Path]::GetPathRoot($_) } | Select-Object -Unique)
                     $out.Drives = @(foreach ($r in $roots) {
                         $d = New-Object -TypeName System.IO.DriveInfo -ArgumentList $r
                         @{ Name = $d.Name; Free = $d.AvailableFreeSpace; Size = $d.TotalSize }
@@ -852,7 +852,7 @@ $OutputFormats = @{
             Server = $parts[0]
             Name   = if ($parts.Count -gt 1) { $parts[1] } else { $Config }
         }
-        Write-Verbose "Checking $Config"
+        Write-Verbose -Message "Checking $Config"
 
         if (-not $SkipServerCheck) { Test-CAServer -CA $CA }
 
@@ -875,7 +875,7 @@ $OutputFormats = @{
                 $bytes = Get-CAProperty -Request $request -Config $Config -PropId $CR_PROP_CASIGCERT -Index $i -Type $PROPTYPE_BINARY
                 $cert = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (, $bytes)
                 $state = 3
-                try { $state = [int](Get-CAProperty -Request $request -Config $Config -PropId $CR_PROP_CACERTSTATE -Index $i -Type $PROPTYPE_LONG) } catch { Write-Verbose "Couldn't read the state of CA certificate $i." }
+                try { $state = [int](Get-CAProperty -Request $request -Config $Config -PropId $CR_PROP_CACERTSTATE -Index $i -Type $PROPTYPE_LONG) } catch { Write-Verbose -Message "Couldn't read the state of CA certificate $i." }
                 $certs.Add([pscustomobject]@{ Index = $i; Certificate = $cert; State = $state; KeyId = (Get-SubjectKeyId -Certificate $cert) })
             }
             catch {
@@ -895,30 +895,30 @@ $OutputFormats = @{
             }
             elseif ($c.Index -ne $latest) {
                 if ($notAfter -le $now) {
-                    New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Info' -ExpiresUtc $notAfter -Message ("An older CA certificate that expired on {0}. A newer one replaced it." -f (Format-Date $notAfter))
+                    New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Info' -ExpiresUtc $notAfter -Message ("An older CA certificate that expired on {0}. A newer one replaced it." -f (Format-Date -Utc $notAfter))
                 }
                 else {
-                    New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'OK' -ExpiresUtc $notAfter -Message ("An older CA certificate, valid until {0}. Certificates it signed still need its CRL." -f (Format-Date $notAfter))
+                    New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'OK' -ExpiresUtc $notAfter -Message ("An older CA certificate, valid until {0}. Certificates it signed still need its CRL." -f (Format-Date -Utc $notAfter))
                 }
             }
             elseif ($notAfter -le $now) {
-                New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Error' -ExpiresUtc $notAfter -Message ("The current CA certificate expired on {0}. Renew it now." -f (Format-Date $notAfter))
+                New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Error' -ExpiresUtc $notAfter -Message ("The current CA certificate expired on {0}. Renew it now." -f (Format-Date -Utc $notAfter))
             }
             elseif ($c.State -ne 3) {
                 New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Warning' -ExpiresUtc $notAfter -Message "The CA reports its current certificate as $stateName."
             }
             elseif (($notAfter - $now).TotalDays -lt $CACertificateWarningDays) {
-                New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Warning' -ExpiresUtc $notAfter -Message ("The current CA certificate expires on {0}. Certificates it issues can't be valid past that date, so renew it soon." -f (Format-Date $notAfter))
+                New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Warning' -ExpiresUtc $notAfter -Message ("The current CA certificate expires on {0}. Certificates it issues can't be valid past that date, so renew it soon." -f (Format-Date -Utc $notAfter))
             }
             else {
-                New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'OK' -ExpiresUtc $notAfter -Message ("The current CA certificate is valid until {0}." -f (Format-Date $notAfter))
+                New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'OK' -ExpiresUtc $notAfter -Message ("The current CA certificate is valid until {0}." -f (Format-Date -Utc $notAfter))
             }
         }
 
         # Only keys whose certificate hasn't expired still need a working CRL
-        $live = @($certs | Where-Object { $_.Certificate.NotAfter.ToUniversalTime() -gt $now -and $_.State -ne 2 })
-        $keyIds = @($certs | Where-Object { $_.KeyId } | ForEach-Object { $_.KeyId })
-        $subjects = [byte[][]]@($certs | ForEach-Object { , $_.Certificate.SubjectName.RawData })
+        $live = @($certs | Where-Object -FilterScript { $_.Certificate.NotAfter.ToUniversalTime() -gt $now -and $_.State -ne 2 })
+        $keyIds = @($certs | Where-Object -FilterScript { $_.KeyId } | ForEach-Object -Process { $_.KeyId })
+        $subjects = [byte[][]]@($certs | ForEach-Object -Process { , $_.Certificate.SubjectName.RawData })
 
         # CRLs held by the CA, keyed by key id and base or delta
         $caCrls = @{}
@@ -957,7 +957,7 @@ $OutputFormats = @{
                 New-Result -CA $CA -Check 'CDP' -Target "Certificate $($c.Index)" -Status 'Warning' -Message "Can't read the CDP URLs from the CA: $($_.Exception.Message)"
                 continue
             }
-            $urls = @($cdpText -split "[`r`n`0]+" | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() })
+            $urls = @($cdpText -split "[`r`n`0]+" | Where-Object -FilterScript { $_.Trim() } | ForEach-Object -Process { $_.Trim() })
             if ($urls.Count -eq 0 -and $c.Index -eq $latest) {
                 New-Result -CA $CA -Check 'CDP' -Target "Certificate $($c.Index)" -Status 'Warning' -Message 'The CA puts no CDP URLs in the certificates it issues, so clients have no way to check revocation.'
             }
@@ -1012,7 +1012,7 @@ $OutputFormats = @{
                 New-Result -CA $CA -Check 'AIA' -Target "Certificate $($c.Index)" -Status 'Warning' -Message "Can't read the AIA URLs from the CA: $($_.Exception.Message)"
                 continue
             }
-            $urls = @($aiaText -split "[`r`n`0]+" | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() })
+            $urls = @($aiaText -split "[`r`n`0]+" | Where-Object -FilterScript { $_.Trim() } | ForEach-Object -Process { $_.Trim() })
             if ($urls.Count -eq 0 -and $c.Index -eq $latest) {
                 New-Result -CA $CA -Check 'AIA' -Target "Certificate $($c.Index)" -Status 'Warning' -Message 'The CA puts no AIA URLs in the certificates it issues, so clients that lack the CA certificate cannot build the chain.'
             }
@@ -1037,7 +1037,7 @@ $OutputFormats = @{
                     New-Result -CA $CA -Check 'AIA' -Target $url -Status 'Error' -Message "The file at this location is not a certificate this script can read: $($_.Exception.Message)"
                     continue
                 }
-                $thumbs = @($found | ForEach-Object { $_.Thumbprint })
+                $thumbs = @($found | ForEach-Object -Process { $_.Thumbprint })
                 if ($thumbs -contains $c.Certificate.Thumbprint) {
                     $notAfter = $c.Certificate.NotAfter.ToUniversalTime()
                     New-Result -CA $CA -Check 'AIA' -Target $url -Status 'OK' -ExpiresUtc $notAfter -Message "The location has the CA certificate $($c.Certificate.Thumbprint)."
@@ -1086,7 +1086,7 @@ end {
         }
         foreach ($c in $list) {
             if (-not $c.Contains('\')) {
-                Write-Warning "Skipping '$c'. A CA config string looks like Server\CA Name."
+                Write-Warning -Message "Skipping '$c'. A CA config string looks like Server\CA Name."
                 continue
             }
             if (-not $resolved.Contains($c)) { $resolved.Add($c) }
@@ -1098,7 +1098,7 @@ end {
         $n++
         Write-Progress -Activity 'Checking CA health' -Status "$config ($n of $($resolved.Count))" -PercentComplete (($n - 1) * 100 / $resolved.Count)
         try { Test-CA -Config $config }
-        catch { Write-Warning "Checking $config failed: $($_.Exception.Message)" }
+        catch { Write-Warning -Message "Checking $config failed: $($_.Exception.Message)" }
     }
     Write-Progress -Activity 'Checking CA health' -Completed
 }

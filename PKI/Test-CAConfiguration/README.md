@@ -45,7 +45,7 @@ Web enrollment settings are read from applicationHost.config. Settings made in a
     .\Test-CAConfiguration.ps1 -AcceptDisclaimer
 
 # Show the recommendation for each problem
-.\Test-CAConfiguration.ps1 | Where-Object { $_.Severity -ne 'OK' } | Format-List ComputerName, Check, Setting, Severity, Recommendation
+.\Test-CAConfiguration.ps1 | Where-Object { $_.Severity -ne 'OK' } | Format-List -Property ComputerName, Check, Setting, Severity, Recommendation
 
 # Fail a scheduled run when a CA has a High finding
 .\Test-CAConfiguration.ps1 -ComputerName CA01.contoso.com -FailOnSeverity High -AcceptDisclaimer

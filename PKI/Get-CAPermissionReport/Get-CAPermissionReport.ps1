@@ -120,7 +120,7 @@
     Shows who can edit or enroll in the matching templates.
 
 .EXAMPLE
-    .\Get-CAPermissionReport.ps1 -CAConfig All | Export-Csv C:\Reports\ca-permissions.csv -NoTypeInformation
+    .\Get-CAPermissionReport.ps1 -CAConfig All | Export-Csv -Path C:\Reports\ca-permissions.csv -NoTypeInformation
     Saves the full report to a CSV file.
 
 .NOTES
@@ -656,7 +656,7 @@ $OutputFormats = @{
                 $extra = @{}
                 foreach ($name in $ExtraProperties) {
                     $col = $p[$name]
-                    $extra[$name] = if ($null -eq $col) { [string[]]@() } else { [string[]]@($col | ForEach-Object { [string]$_ }) }
+                    $extra[$name] = if ($null -eq $col) { [string[]]@() } else { [string[]]@($col | ForEach-Object -Process { [string]$_ }) }
                 }
                 $sdCol = $p['nTSecurityDescriptor']
                 [PSCustomObject]@{
@@ -681,7 +681,7 @@ $OutputFormats = @{
 
         $name = $key
         try {
-            $escaped = -join ($Guid.ToByteArray() | ForEach-Object { '\{0:x2}' -f $_ })
+            $escaped = -join ($Guid.ToByteArray() | ForEach-Object -Process { '\{0:x2}' -f $_ })
             $schema = Find-AdObject -SearchBase (Get-SchemaNamingContext) -Scope OneLevel `
                 -Filter "(schemaIDGUID=$escaped)" -ExtraProperties 'lDAPDisplayName'
             $hit = @($schema | Select-Object -First 1)
@@ -698,7 +698,7 @@ $OutputFormats = @{
             }
         }
         catch {
-            Write-Verbose "Could not look up GUID ${key}: $($_.Exception.Message)"
+            Write-Verbose -Message "Could not look up GUID ${key}: $($_.Exception.Message)"
         }
         $script:GuidNameCache[$key] = $name
         return $name
@@ -740,14 +740,14 @@ $OutputFormats = @{
         $admin = New-Object -ComObject CertificateAuthority.Admin
         try {
             try {
-                $security = ConvertTo-ByteArray ($admin.GetConfigEntry($Config, '', 'Security'))
+                $security = ConvertTo-ByteArray -Value ($admin.GetConfigEntry($Config, '', 'Security'))
                 try {
                     $officer = $null -ne $admin.GetConfigEntry($Config, '', 'OfficerRights')
                 }
                 catch { $officer = $false }
             }
             catch {
-                Write-Verbose "The CA admin interface refused the read on ${Config}: $($_.Exception.Message). Trying the remote registry."
+                Write-Verbose -Message "The CA admin interface refused the read on ${Config}: $($_.Exception.Message). Trying the remote registry."
             }
         }
         finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($admin) }
@@ -760,7 +760,7 @@ $OutputFormats = @{
                 $active = [string]$cfg.GetValue('Active')
                 $caKey = $cfg.OpenSubKey($active)
                 if ($null -eq $caKey) { throw "The CA configuration key '$active' was not found on $ComputerName." }
-                $security = ConvertTo-ByteArray ($caKey.GetValue('Security'))
+                $security = ConvertTo-ByteArray -Value ($caKey.GetValue('Security'))
                 $officer  = $null -ne $caKey.GetValue('OfficerRights')
                 $caKey.Close()
                 $cfg.Close()
@@ -821,7 +821,7 @@ $OutputFormats = @{
                     if ($value -eq 'All') {
                         if ($null -eq $enterprise) { $enterprise = @(Get-EnterpriseCAConfigStrings) }
                         $configs = $enterprise
-                        if ($configs.Count -eq 0) { Write-Warning 'No enterprise CAs were found in Active Directory.' }
+                        if ($configs.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
                     }
                     elseif ($script:CAConfigMap.ContainsKey($value)) {
                         $configs = @(Get-CAConfigString -Constant $script:CAConfigMap[$value])
@@ -841,19 +841,19 @@ $OutputFormats = @{
                     else {
                         if ($null -eq $enterprise) { $enterprise = @(Get-EnterpriseCAConfigStrings) }
                         $short = $req.ComputerName.Split('.')[0]
-                        $configs = @($enterprise | Where-Object {
+                        $configs = @($enterprise | Where-Object -FilterScript {
                             $h = $_.Split('\')[0]
                             $h -eq $req.ComputerName -or $h.Split('.')[0] -eq $short
                         })
                         if ($configs.Count -eq 0) {
-                            Write-Warning "No enterprise CA was found on $($req.ComputerName). Add -CAName to name it."
+                            Write-Warning -Message "No enterprise CA was found on $($req.ComputerName). Add -CAName to name it."
                             $script:Skipped.Add([string]$req.ComputerName)
                         }
                     }
                 }
             }
             catch {
-                Write-Warning "Could not find the CA for '$($req.Value)$($req.ComputerName)': $($_.Exception.Message)"
+                Write-Warning -Message "Could not find the CA for '$($req.Value)$($req.ComputerName)': $($_.Exception.Message)"
                 $script:Skipped.Add("$($req.Value)$($req.ComputerName)")
                 continue
             }
@@ -910,7 +910,7 @@ end {
                 -Filter '(objectClass=pKIEnrollmentService)' -ExtraProperties 'displayName', 'dNSHostName', 'certificateTemplates')
         }
         catch {
-            Write-Warning "Could not read Active Directory, so templates and PKI objects are left out: $($_.Exception.Message)"
+            Write-Warning -Message "Could not read Active Directory, so templates and PKI objects are left out: $($_.Exception.Message)"
             $script:Skipped.Add('Active Directory')
             $configContext = $null
         }
@@ -920,7 +920,7 @@ end {
     if ($Target -contains 'CA') {
         $cas = Resolve-CARequest -Requests $script:CARequests.ToArray()
         foreach ($ca in $cas) {
-            Write-Verbose "Reading permissions on $($ca.Config)..."
+            Write-Verbose -Message "Reading permissions on $($ca.Config)..."
             try {
                 $data = Get-CASecurityData -Config $ca.Config -ComputerName $ca.ComputerName
                 foreach ($row in (ConvertTo-CAPermissionRow -SecurityDescriptor $data.Security -CAName $ca.CAName `
@@ -929,7 +929,7 @@ end {
                 }
             }
             catch {
-                Write-Warning "Could not read the permissions on $($ca.Config): $($_.Exception.Message)"
+                Write-Warning -Message "Could not read the permissions on $($ca.Config): $($_.Exception.Message)"
                 $script:Skipped.Add($ca.Config)
                 continue
             }
@@ -944,7 +944,7 @@ end {
                 }
             }
             catch {
-                Write-Warning "Could not list the local Administrators group on $($ca.ComputerName): $($_.Exception.Message)"
+                Write-Warning -Message "Could not list the local Administrators group on $($ca.ComputerName): $($_.Exception.Message)"
             }
         }
     }
@@ -960,7 +960,7 @@ end {
                     $obj = @(Find-AdObject -SearchBase $dn -Scope Base)
                 }
                 catch {
-                    Write-Verbose "Skipping ${dn}: $($_.Exception.Message)"
+                    Write-Verbose -Message "Skipping ${dn}: $($_.Exception.Message)"
                     continue
                 }
                 foreach ($o in $obj) {
@@ -988,7 +988,7 @@ end {
 
             $templates = @(Find-AdObject -SearchBase "CN=Certificate Templates,$pkiBase" -Scope OneLevel `
                 -Filter '(objectClass=pKICertificateTemplate)' -ExtraProperties 'displayName')
-            foreach ($t in ($templates | Sort-Object Name)) {
+            foreach ($t in ($templates | Sort-Object -Property Name)) {
                 $display = if ($t.Properties['displayName'].Count -gt 0) { $t.Properties['displayName'][0] } else { $t.Name }
                 $match = $false
                 foreach ($pattern in $TemplateName) {
@@ -996,7 +996,7 @@ end {
                 }
                 if (-not $match) { continue }
                 if ($null -eq $t.SecurityDescriptor) {
-                    Write-Warning "Could not read the permissions on template $($t.Name)."
+                    Write-Warning -Message "Could not read the permissions on template $($t.Name)."
                     continue
                 }
                 $pub = if ($publishedOn.ContainsKey($t.Name)) { $publishedOn[$t.Name] -join ', ' } else { '' }
@@ -1008,7 +1008,7 @@ end {
     }
 
     if ($script:Skipped.Count -gt 0) {
-        Write-Warning "Skipped: $(($script:Skipped | Select-Object -Unique) -join ', ')"
+        Write-Warning -Message "Skipped: $(($script:Skipped | Select-Object -Unique) -join ', ')"
     }
 
     #endregion

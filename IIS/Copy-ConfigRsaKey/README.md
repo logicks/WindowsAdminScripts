@@ -43,5 +43,5 @@ Pipe one provider from [Get-ConfigRsaKey.ps1](../Get-ConfigRsaKey) to use it as 
 
 # Copy a key from an exported file, then delete the file
 .\Copy-ConfigRsaKey.ps1 -KeyFile 'D:\Secure\farmkey.xml' -ContainerName FarmConfigKey -ComputerName WEB03.contoso.com
-Remove-Item 'D:\Secure\farmkey.xml'
+Remove-Item -Path 'D:\Secure\farmkey.xml'
 ```

@@ -42,7 +42,7 @@
     Lists the RSA providers on this server and the key behind each one.
 
 .EXAMPLE
-    Get-ConfigRsaKey -ComputerName WEB01.contoso.com, WEB02.contoso.com | Sort-Object Provider | Format-Table Provider, ComputerName, KeySize, KeyHash
+    Get-ConfigRsaKey -ComputerName WEB01.contoso.com, WEB02.contoso.com | Sort-Object -Property Provider | Format-Table -Property Provider, ComputerName, KeySize, KeyHash
     Compares the keys of two farm members. Members that share encrypted files need the same KeyHash.
 
 .EXAMPLE

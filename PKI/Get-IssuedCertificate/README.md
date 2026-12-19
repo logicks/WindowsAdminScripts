@@ -60,15 +60,15 @@ The rows from [Get-CATemplateDetails.ps1](../Get-CATemplateDetails) name the CA 
 
 # Web server certificates on every enterprise CA that expire in the next 60 days, exported to CSV
 .\Get-IssuedCertificate.ps1 -CAConfig All -Template WebServer -ExpiresWithinDays 60 |
-    Sort-Object NotAfter |
-    Export-Csv C:\Reports\expiring-web.csv -NoTypeInformation
+    Sort-Object -Property NotAfter |
+    Export-Csv -Path C:\Reports\expiring-web.csv -NoTypeInformation
 
 # Valid certificates that service accounts requested from one CA
 .\Get-IssuedCertificate.ps1 -CAConfig 'CA01.contoso.com\Contoso Issuing CA' -Requester 'CONTOSO\svc-*'
 
 # Wildcard certificates and the DNS names in each one
 .\Get-IssuedCertificate.ps1 -CAConfig All -CommonName '*.contoso.com' -IncludeCertificate |
-    Format-List CommonName, DnsNames, NotAfter, CertificationAuthority
+    Format-List -Property CommonName, DnsNames, NotAfter, CertificationAuthority
 
 # Certificates expiring in 90 days from templates that allow private key export
 .\Get-CATemplateDetails.ps1 -CAConfig All | Where-Object { $_.ExportKey } |
@@ -76,10 +76,10 @@ The rows from [Get-CATemplateDetails.ps1](../Get-CATemplateDetails) name the CA 
 
 # Certificates issued in the last year by template, including ones that have since expired
 .\Get-IssuedCertificate.ps1 -CAConfig All -IncludeExpired -IssuedAfter (Get-Date).AddYears(-1) |
-    Group-Object TemplateDisplayName | Sort-Object Count -Descending
+    Group-Object -Property TemplateDisplayName | Sort-Object -Property Count -Descending
 
 # Revoked certificates and why they were revoked
 .\Get-IssuedCertificate.ps1 -CAConfig All -IncludeRevoked -IncludeExpired |
     Where-Object { $_.Status -eq 'Revoked' } |
-    Format-Table CommonName, RevokedWhen, RevocationReason
+    Format-Table -Property CommonName, RevokedWhen, RevocationReason
 ```

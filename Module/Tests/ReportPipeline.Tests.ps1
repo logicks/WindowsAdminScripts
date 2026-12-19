@@ -59,7 +59,7 @@ Describe 'Report commands' {
         $rows = @('WEB01', 'WEB02' | Test-IisTlsConfig -AcceptDisclaimer)
         $rows.Count | Should -Be 4
         $rows[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.IisTlsSetting'
-        @($rows | Where-Object { $_.Severity -eq 'High' }).Count | Should -Be 2
+        @($rows | Where-Object -FilterScript { $_.Severity -eq 'High' }).Count | Should -Be 2
         Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly
     }
 

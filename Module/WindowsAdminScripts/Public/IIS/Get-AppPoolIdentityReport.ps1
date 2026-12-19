@@ -51,7 +51,7 @@
     Returns only the pools on either server that run as LocalSystem or as an administrator.
 
 .EXAMPLE
-    Get-AppPoolIdentityReport -ComputerName $farm | Where-Object { $_.IdentityType -eq 'SpecificUser' } | Select-Object ComputerName, Pool, Account
+    Get-AppPoolIdentityReport -ComputerName $farm | Where-Object { $_.IdentityType -eq 'SpecificUser' } | Select-Object -Property ComputerName, Pool, Account
     Lists the app pools that run as a named account.
 
 .NOTES

@@ -230,7 +230,7 @@ function Get-InstalledFrameworkVersion {
     foreach ($entry in $map) {
         if ($release -ge $entry.Release) {
             return [PSCustomObject]@{
-                Version = ConvertTo-DotNetVersion $entry.Version
+                Version = ConvertTo-DotNetVersion -Text $entry.Version
                 Display = $entry.Version
                 Release = $release
             }
@@ -246,8 +246,8 @@ function Get-InstalledDotNetRuntimes {
     $roots = @()
     $programFiles = $env:ProgramW6432
     if (-not $programFiles) { $programFiles = $env:ProgramFiles }
-    if ($programFiles) { $roots += Join-Path $programFiles 'dotnet\shared' }
-    if (${env:ProgramFiles(x86)}) { $roots += Join-Path ${env:ProgramFiles(x86)} 'dotnet\shared' }
+    if ($programFiles) { $roots += Join-Path -Path $programFiles -ChildPath 'dotnet\shared' }
+    if (${env:ProgramFiles(x86)}) { $roots += Join-Path -Path ${env:ProgramFiles(x86)} -ChildPath 'dotnet\shared' }
 
     $runtimes = @{}
     foreach ($root in $roots) {
@@ -265,7 +265,7 @@ function Get-InstalledDotNetRuntimes {
 
         # Use the 64-bit install when it exists. Fall back to the x86 one otherwise.
         if ($runtimes.Count -gt 0) {
-            Write-Verbose "Using runtimes under $root"
+            Write-Verbose -Message "Using runtimes under $root"
             break
         }
     }
@@ -284,26 +284,26 @@ function Resolve-FrameworkVersion {
     if (-not $Installed) { return $null }
 
     # The host never picks a version lower than the one requested.
-    $candidates = @($Installed | Where-Object { $_ -ge $Requested })
+    $candidates = @($Installed | Where-Object -FilterScript { $_ -ge $Requested })
     if (-not $candidates) { return $null }
 
-    $sameMajor = @($candidates | Where-Object { $_.Major -eq $Requested.Major })
+    $sameMajor = @($candidates | Where-Object -FilterScript { $_.Major -eq $Requested.Major })
 
     # Lowest minor first, then highest patch (or lowest patch when applyPatches is false).
     $pickMinorThenPatch = {
         param ($set)
         if (-not $set) { return $null }
-        $minor = ($set | Sort-Object Minor | Select-Object -First 1).Minor
-        $sameMinor = $set | Where-Object { $_.Minor -eq $minor } | Sort-Object Build
+        $minor = ($set | Sort-Object -Property Minor | Select-Object -First 1).Minor
+        $sameMinor = $set | Where-Object -FilterScript { $_.Minor -eq $minor } | Sort-Object -Property Build
         if ($ApplyPatches) { $sameMinor | Select-Object -Last 1 } else { $sameMinor | Select-Object -First 1 }
     }
 
     switch ($RollForward) {
         'Disable' {
-            return $candidates | Where-Object { $_ -eq $Requested } | Select-Object -First 1
+            return $candidates | Where-Object -FilterScript { $_ -eq $Requested } | Select-Object -First 1
         }
         'LatestPatch' {
-            return $sameMajor | Where-Object { $_.Minor -eq $Requested.Minor } |
+            return $sameMajor | Where-Object -FilterScript { $_.Minor -eq $Requested.Minor } |
                 Sort-Object | Select-Object -Last 1
         }
         'Minor' {
@@ -311,8 +311,8 @@ function Resolve-FrameworkVersion {
         }
         'Major' {
             if ($sameMajor) { return & $pickMinorThenPatch $sameMajor }
-            $major = ($candidates | Sort-Object Major | Select-Object -First 1).Major
-            return & $pickMinorThenPatch @($candidates | Where-Object { $_.Major -eq $major })
+            $major = ($candidates | Sort-Object -Property Major | Select-Object -First 1).Major
+            return & $pickMinorThenPatch @($candidates | Where-Object -FilterScript { $_.Major -eq $major })
         }
         'LatestMinor' {
             return $sameMajor | Sort-Object | Select-Object -Last 1
@@ -321,8 +321,8 @@ function Resolve-FrameworkVersion {
             return $candidates | Sort-Object | Select-Object -Last 1
         }
         default {
-            Write-Warning "Unknown rollForward value '$RollForward'. Treating it as Disable."
-            return $candidates | Where-Object { $_ -eq $Requested } | Select-Object -First 1
+            Write-Warning -Message "Unknown rollForward value '$RollForward'. Treating it as Disable."
+            return $candidates | Where-Object -FilterScript { $_ -eq $Requested } | Select-Object -First 1
         }
     }
 }
@@ -371,7 +371,7 @@ function Get-DotNetProcesses {
             Write-Host "Installed .NET Framework: $($framework.Display) (Release $($framework.Release))"
         }
         else {
-            Write-Warning "Could not read the .NET Framework 4.x Release value from the registry."
+            Write-Warning -Message "Could not read the .NET Framework 4.x Release value from the registry."
         }
     }
 
@@ -388,7 +388,7 @@ function Get-DotNetProcesses {
         }
         catch {
             $skipped++
-            Write-Verbose "Cannot read modules of $($process.ProcessName) ($($process.Id)): $($_.Exception.Message)"
+            Write-Verbose -Message "Cannot read modules of $($process.ProcessName) ($($process.Id)): $($_.Exception.Message)"
             continue
         }
         if ($modules.Count -eq 0) { continue }
@@ -425,7 +425,7 @@ function Get-DotNetProcesses {
                 }
                 $display = $versionCache[$runtimePath] -replace '\+.*$', ''
             }
-            $version = ConvertTo-DotNetVersion $display
+            $version = ConvertTo-DotNetVersion -Text $display
         }
         else {
             if ($byName['clr.dll']) {
@@ -476,7 +476,7 @@ function Get-DotNetProcesses {
     if ($skipped -gt 0) {
         $hint = ''
         if (-not (Test-IsAdministrator)) { $hint = ' Run the script elevated to include service processes.' }
-        Write-Warning "Skipped $skipped process(es) that could not be opened.$hint"
+        Write-Warning -Message "Skipped $skipped process(es) that could not be opened.$hint"
     }
 
     return $results
@@ -511,13 +511,13 @@ function Test-RuntimeConfig {
         $appDir = [System.IO.Path]::GetDirectoryName($AppPath)
 
         # Self-contained apps list includedFrameworks and ship coreclr.dll next to the exe.
-        $included = @($options.includedFrameworks | Where-Object { $_ })
+        $included = @($options.includedFrameworks | Where-Object -FilterScript { $_ })
         $hasCoreClr = [System.IO.File]::Exists([System.IO.Path]::Combine($appDir, 'coreclr.dll'))
 
         if ($included.Count -gt 0 -or $hasCoreClr) {
             $result.SelfContained = $true
             $bundled = $null
-            $core = $included | Where-Object { $_.name -eq 'Microsoft.NETCore.App' } | Select-Object -First 1
+            $core = $included | Where-Object -FilterScript { $_.name -eq 'Microsoft.NETCore.App' } | Select-Object -First 1
             if ($core) {
                 $bundled = $core.version
             }
@@ -525,9 +525,9 @@ function Test-RuntimeConfig {
                 $bundled = [System.Diagnostics.FileVersionInfo]::GetVersionInfo(
                     [System.IO.Path]::Combine($appDir, 'coreclr.dll')).ProductVersion -replace '\+.*$', ''
             }
-            $result.Frameworks = ($included | ForEach-Object { "$($_.name) $($_.version)" }) -join ', '
+            $result.Frameworks = ($included | ForEach-Object -Process { "$($_.name) $($_.version)" }) -join ', '
             $result.RollForward = 'n/a'
-            $version = ConvertTo-DotNetVersion $bundled
+            $version = ConvertTo-DotNetVersion -Text $bundled
             if ($null -eq $version) {
                 $result.Reason = 'Self-contained app. Could not read the bundled runtime version'
             }
@@ -548,12 +548,12 @@ function Test-RuntimeConfig {
         $references = @()
         if ($options.framework) { $references += $options.framework }
         if ($options.frameworks) { $references += @($options.frameworks) }
-        $references = @($references | Where-Object { $_.name -and $_.version })
+        $references = @($references | Where-Object -FilterScript { $_.name -and $_.version })
         if ($references.Count -eq 0) {
             $result.Reason = 'No framework reference found in the runtimeconfig file'
             return [PSCustomObject]$result
         }
-        $result.Frameworks = ($references | ForEach-Object { "$($_.name) $($_.version)" }) -join ', '
+        $result.Frameworks = ($references | ForEach-Object -Process { "$($_.name) $($_.version)" }) -join ', '
 
         # rollForward wins. Older files use rollForwardOnNoCandidateFx (0, 1 or 2).
         $rollForward = 'Minor'
@@ -572,7 +572,7 @@ function Test-RuntimeConfig {
         $lowest = $null
         $lowestName = $null
         foreach ($reference in $references) {
-            $requested = ConvertTo-DotNetVersion $reference.version
+            $requested = ConvertTo-DotNetVersion -Text $reference.version
             if ($null -eq $requested) {
                 $result.Reason = "Cannot parse version '$($reference.version)' for $($reference.name)"
                 return [PSCustomObject]$result
@@ -617,11 +617,11 @@ function Get-DotNetDirectory {
 
     $installed = Get-InstalledDotNetRuntimes
     if ($installed.Count -eq 0) {
-        Write-Warning "No shared .NET runtimes found on this machine. Framework-dependent apps will be reported as unable to start."
+        Write-Warning -Message "No shared .NET runtimes found on this machine. Framework-dependent apps will be reported as unable to start."
     }
     else {
         foreach ($name in $installed.Keys | Sort-Object) {
-            Write-Verbose "$name : $($installed[$name] -join ', ')"
+            Write-Verbose -Message "$name : $($installed[$name] -join ', ')"
         }
     }
 
@@ -633,7 +633,7 @@ function Get-DotNetDirectory {
 
     # Searching for runtimeconfig files is far faster than checking every exe and dll.
     Get-ChildItem -LiteralPath $Path -Filter '*.runtimeconfig.json' -File -Force -Recurse `
-        -ErrorAction SilentlyContinue -ErrorVariable accessErrors | ForEach-Object {
+        -ErrorAction SilentlyContinue -ErrorVariable accessErrors | ForEach-Object -Process {
 
         $configPath = $_.FullName
         $basePath = $configPath.Substring(0, $configPath.Length - '.runtimeconfig.json'.Length)
@@ -646,7 +646,7 @@ function Get-DotNetDirectory {
             }
         }
         if (-not $appPath) {
-            Write-Verbose "No matching application for $configPath"
+            Write-Verbose -Message "No matching application for $configPath"
             return
         }
 
@@ -654,9 +654,9 @@ function Get-DotNetDirectory {
     }
 
     if ($accessErrors) {
-        Write-Warning "Could not read $(@($accessErrors).Count) folder(s) or file(s). Use -Verbose to list them, or run elevated."
+        Write-Warning -Message "Could not read $(@($accessErrors).Count) folder(s) or file(s). Use -Verbose to list them, or run elevated."
         foreach ($accessError in $accessErrors) {
-            Write-Verbose "Access error: $($accessError.TargetObject)"
+            Write-Verbose -Message "Access error: $($accessError.TargetObject)"
         }
     }
 
@@ -675,16 +675,16 @@ if (-not $TargetVersion) {
         $TargetVersion = '8.0.18'
     }
 }
-$target = ConvertTo-DotNetVersion $TargetVersion
+$target = ConvertTo-DotNetVersion -Text $TargetVersion
 
 if ($PSCmdlet.ParameterSetName -eq 'ProcessScan') {
     if ($RuntimeType -eq 'Framework' -and $target.Major -ge 5) {
-        Write-Warning ".NET Framework versions are 4.x or lower. A target of $TargetVersion flags every Framework process."
+        Write-Warning -Message ".NET Framework versions are 4.x or lower. A target of $TargetVersion flags every Framework process."
     }
 
     $results = @(Get-DotNetProcesses -Target $target -RuntimeType $RuntimeType)
-    $attention = @($results | Where-Object { $_.Status -ne 'OK' } | Sort-Object Status, ProcessName)
-    $flagged = @($attention | Where-Object { $_.Status -eq 'RequiresUpdate' }).Count
+    $attention = @($results | Where-Object -FilterScript { $_.Status -ne 'OK' } | Sort-Object -Property Status, ProcessName)
+    $flagged = @($attention | Where-Object -FilterScript { $_.Status -eq 'RequiresUpdate' }).Count
     $unknown = $attention.Count - $flagged
 
     Write-Host ""
@@ -693,15 +693,15 @@ if ($PSCmdlet.ParameterSetName -eq 'ProcessScan') {
 
     if ($attention.Count -gt 0) {
         $attention |
-            Format-List @{ n = 'Process'; e = { $_.ProcessName } }, @{ n = 'PID'; e = { $_.ProcessId } },
-                @{ n = 'Version'; e = { $_.RuntimeVersion } }, Status, Path, Reason |
+            Format-List -Property @{ Name = 'Process'; Expression = { $_.ProcessName } }, @{ Name = 'PID'; Expression = { $_.ProcessId } },
+                @{ Name = 'Version'; Expression = { $_.RuntimeVersion } }, Status, Path, Reason |
             Out-Host
     }
 }
 else {
     $results = @(Get-DotNetDirectory -Path $Path -Target $target -IncludeDlls:$IncludeDlls)
-    $attention = @($results | Where-Object { $_.Status -ne 'OK' } | Sort-Object Status, Path)
-    $flagged = @($attention | Where-Object { $_.Status -eq 'RequiresUpdate' }).Count
+    $attention = @($results | Where-Object -FilterScript { $_.Status -ne 'OK' } | Sort-Object -Property Status, Path)
+    $flagged = @($attention | Where-Object -FilterScript { $_.Status -eq 'RequiresUpdate' }).Count
     $unknown = $attention.Count - $flagged
 
     Write-Host ""
@@ -710,7 +710,7 @@ else {
 
     if ($attention.Count -gt 0) {
         $attention |
-            Format-List Path, Status, SelfContained, Frameworks, RollForward, ResolvedVersion, Reason |
+            Format-List -Property Path, Status, SelfContained, Frameworks, RollForward, ResolvedVersion, Reason |
             Out-Host
     }
 }

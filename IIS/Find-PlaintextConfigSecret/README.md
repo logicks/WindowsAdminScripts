@@ -37,7 +37,7 @@ Secrets in XML configuration can be encrypted with [Protect-ConfigSection.ps1](.
 
 # Search a farm and save the findings
 $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
-.\Find-PlaintextConfigSecret.ps1 -ComputerName $farm | Export-Csv .\secrets.csv -NoTypeInformation
+.\Find-PlaintextConfigSecret.ps1 -ComputerName $farm | Export-Csv -Path .\secrets.csv -NoTypeInformation
 
 # Search one app in a release pipeline and fail the run if anything is found
 .\Find-PlaintextConfigSecret.ps1 -Path 'D:\Sites\Billing' -FailOnFinding -AcceptDisclaimer

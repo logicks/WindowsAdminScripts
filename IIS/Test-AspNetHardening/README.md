@@ -56,7 +56,7 @@ The script returns one object per finding, with a Fix property that says what to
 
 # Check a farm and save the Medium and High findings
 $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
-.\Test-AspNetHardening.ps1 -ComputerName $farm -MinimumSeverity Medium | Export-Csv .\hardening.csv -NoTypeInformation
+.\Test-AspNetHardening.ps1 -ComputerName $farm -MinimumSeverity Medium | Export-Csv -Path .\hardening.csv -NoTypeInformation
 
 # Check one app in a release pipeline and fail on any High finding
 .\Test-AspNetHardening.ps1 -Path 'D:\Sites\Billing' -FailOnSeverity High -AcceptDisclaimer

@@ -58,8 +58,8 @@ Get-ADDomainController -Filter { Site -eq 'London' } | .\Get-LdapsCertificate.ps
 .\Get-LdapsCertificate.ps1 -ComputerName DC01.contoso.com, DC02.contoso.com -CheckRevocation
 
 # Export the results for the forest, soonest expiry first
-.\Get-LdapsCertificate.ps1 -Forest | Sort-Object DaysLeft | Export-Csv -Path .\ldaps.csv -NoTypeInformation
+.\Get-LdapsCertificate.ps1 -Forest | Sort-Object -Property DaysLeft | Export-Csv -Path .\ldaps.csv -NoTypeInformation
 
 # Show the findings for each domain controller that has a problem
-.\Get-LdapsCertificate.ps1 | Where-Object { $_.Severity -ne 'OK' } | Format-List ComputerName, Port, Severity, Findings
+.\Get-LdapsCertificate.ps1 | Where-Object { $_.Severity -ne 'OK' } | Format-List -Property ComputerName, Port, Severity, Findings
 ```

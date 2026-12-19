@@ -98,7 +98,7 @@
 
 .EXAMPLE
     .\Get-CATemplateDetails.ps1 -CAConfig All -ExcludeDeleted |
-        Sort-Object Issued -Descending |
+        Sort-Object -Property Issued -Descending |
         Select-Object -First 20
     Queries all CAs, excludes deleted templates, and shows the 20 most-issued templates.
 
@@ -107,11 +107,11 @@
     Lists templates that are published on a CA but have no valid certificates.
 
 .EXAMPLE
-    .\Get-CATemplateDetails.ps1 -CAConfig All | Sort-Object ValidityPeriodRaw -Descending
+    .\Get-CATemplateDetails.ps1 -CAConfig All | Sort-Object -Property ValidityPeriodRaw -Descending
     Sorts templates by validity period longest-first using the raw [TimeSpan] property.
 
 .EXAMPLE
-    .\Get-CATemplateDetails.ps1 -CAConfig All | Format-Table TemplateName, Permissions -Wrap
+    .\Get-CATemplateDetails.ps1 -CAConfig All | Format-Table -Property TemplateName, Permissions -Wrap
     Shows which security principals have access to each template and their AD rights.
 
 .NOTES
@@ -406,8 +406,8 @@ function ConvertFrom-TemplatePermissions {
     # Allow entries first, then Deny entries, each grouped by principal
     $parts = [System.Collections.Generic.List[string]]::new()
     foreach ($type in 'Allow', 'Deny') {
-        $typed = @($rules | Where-Object { $_.AccessControlType -eq $type })
-        foreach ($group in ($typed | Group-Object { $_.IdentityReference.Value })) {
+        $typed = @($rules | Where-Object -FilterScript { $_.AccessControlType -eq $type })
+        foreach ($group in ($typed | Group-Object -Property { $_.IdentityReference.Value })) {
             $identity = Resolve-SidName -Sid $group.Name
             $rights = [System.Collections.Generic.List[string]]::new()
 
@@ -606,10 +606,10 @@ function Get-CertificateTemplatesFromAD {
                 EKUs                       = ConvertFrom-EkuList -OidList $ekuOids
                 EnrollmentFlagList         = $enrollmentFlags
                 PrivateKeyFlagList         = $privateKeyFlags
-                EnrollmentFlags            = Join-FlagNames $enrollmentFlags
-                NameFlags                  = Join-FlagNames $nameFlags
-                PrivateKeyFlags            = Join-FlagNames $privateKeyFlags
-                GeneralFlags               = Join-FlagNames $generalFlags
+                EnrollmentFlags            = Join-FlagNames -Names $enrollmentFlags
+                NameFlags                  = Join-FlagNames -Names $nameFlags
+                PrivateKeyFlags            = Join-FlagNames -Names $privateKeyFlags
+                GeneralFlags               = Join-FlagNames -Names $generalFlags
                 Supersedes                 = (Get-AdValues -Properties $props -Name 'msPKI-Supersede-Templates') -join '; '
                 Permissions                = ConvertFrom-TemplatePermissions -SecurityDescriptor (Get-AdValue -Properties $props -Name 'nTSecurityDescriptor')
             }
@@ -660,15 +660,15 @@ function Find-EnrollmentService {
     param([object[]]$Services, [string]$ComputerName, [string]$CAName)
 
     $shortHost = $ComputerName.Split('.')[0]
-    $sameHost = @($Services | Where-Object {
+    $sameHost = @($Services | Where-Object -FilterScript {
         $_.DnsHostName -and ($_.DnsHostName -eq $ComputerName -or $_.DnsHostName.Split('.')[0] -eq $shortHost)
     })
 
     foreach ($candidates in @($sameHost, $Services)) {
-        $match = @($candidates | Where-Object { $_.DisplayName -eq $CAName })
+        $match = @($candidates | Where-Object -FilterScript { $_.DisplayName -eq $CAName })
         if ($match.Count -eq 1) { return $match[0] }
     }
-    $match = @($sameHost | Where-Object { $_.Cn -eq $CAName })
+    $match = @($sameHost | Where-Object -FilterScript { $_.Cn -eq $CAName })
     if ($match.Count -eq 1) { return $match[0] }
     if ($sameHost.Count -eq 1) { return $sameHost[0] }
     return $null
@@ -684,7 +684,7 @@ function Get-EnterpriseCAConfigStrings {
         }
 
         if ($configs.Count -eq 0) {
-            Write-Warning 'No CAs found in the enterprise. Falling back to the default CA.'
+            Write-Warning -Message 'No CAs found in the enterprise. Falling back to the default CA.'
             $configs.Add($certConfigObj.GetConfig($CAConfigMap['Default']))
         }
     }
@@ -882,28 +882,28 @@ function New-OutputRow {
 Update-TypeData -TypeName $OutputTypeName -DefaultDisplayPropertySet TemplateDisplayName, CertificationAuthority, Issued, ValidityPeriod -Force
 
 # Step 1: Load template lookup tables from AD
-Write-Verbose 'Loading certificate templates from Active Directory...'
+Write-Verbose -Message 'Loading certificate templates from Active Directory...'
 $configContext = Get-ConfigurationNamingContext
 $oidLookup, $cnLookup = Get-CertificateTemplatesFromAD -ConfigContext $configContext
 
 $enrollmentServices = @()
 if ($IncludeUnused) {
-    Write-Verbose 'Loading published templates for each CA from Active Directory...'
+    Write-Verbose -Message 'Loading published templates for each CA from Active Directory...'
     $enrollmentServices = @(Get-EnrollmentServicesFromAD -ConfigContext $configContext)
 }
 
 # Step 2: Resolve CA config strings
 if ($CAConfig -eq 'All') {
-    Write-Verbose 'Enumerating all enterprise CAs...'
+    Write-Verbose -Message 'Enumerating all enterprise CAs...'
     $caConfigStrings = Get-EnterpriseCAConfigStrings
 }
 elseif ($CAConfig -eq 'Prompt') {
     if (-not (Get-Command -Name Out-GridView -ErrorAction SilentlyContinue)) {
         throw 'CAConfig Prompt needs Out-GridView, which is not available in this session (for example on Server Core). Use -CAConfig All or Default instead.'
     }
-    Write-Verbose 'Enumerating enterprise CAs for selection...'
+    Write-Verbose -Message 'Enumerating enterprise CAs for selection...'
     $allConfigs = Get-EnterpriseCAConfigStrings
-    $caItems = $allConfigs | ForEach-Object {
+    $caItems = $allConfigs | ForEach-Object -Process {
         $parts = $_.Split('\')
         [PSCustomObject]@{
             ConfigString = $_
@@ -915,7 +915,7 @@ elseif ($CAConfig -eq 'Prompt') {
     if ($selected.Count -eq 0) {
         throw 'No Certificate Authority was selected. Exiting.'
     }
-    $caConfigStrings = @($selected | ForEach-Object { $_.ConfigString })
+    $caConfigStrings = @($selected | ForEach-Object -Process { $_.ConfigString })
 }
 else {
     $caConfigStrings = @(Get-SingleCAConfigString -Constant $CAConfigMap[$CAConfig])
@@ -941,7 +941,7 @@ foreach ($configString in $caConfigStrings) {
     try {
         do {
             Write-Progress -Id 1 -Activity $activity -Status "$totalRows certificates read"
-            Write-Verbose ("{0}: reading page after RequestID {1}" -f $configString, $pageCursor)
+            Write-Verbose -Message ("{0}: reading page after RequestID {1}" -f $configString, $pageCursor)
 
             $page = Invoke-CaViewPage -ConfigString $configString -CountTable $counts `
                 -RequestCursor $pageCursor -PageSize $PageSize `
@@ -953,7 +953,7 @@ foreach ($configString in $caConfigStrings) {
             $pageCursor = $page.LastRequestId
         } while ($page.RowsRead -eq $PageSize)
 
-        Write-Verbose ("{0}: {1} valid certificates" -f $configString, $totalRows)
+        Write-Verbose -Message ("{0}: {1} valid certificates" -f $configString, $totalRows)
         $caResults.Add([PSCustomObject]@{
             ConfigString = $configString
             CAName       = $caName
@@ -962,7 +962,7 @@ foreach ($configString in $caConfigStrings) {
         })
     }
     catch {
-        Write-Warning ("Skipping CA {0}: {1}" -f $configString, $_.Exception.Message)
+        Write-Warning -Message ("Skipping CA {0}: {1}" -f $configString, $_.Exception.Message)
         $failedCAs.Add($configString)
     }
 }
@@ -983,7 +983,7 @@ foreach ($ca in $caResults) {
     if ($IncludeUnused) {
         $service = Find-EnrollmentService -Services $enrollmentServices -ComputerName $ca.ComputerName -CAName $ca.CAName
         if ($null -eq $service) {
-            Write-Warning ("Could not find {0} in AD Enrollment Services, so its unused templates are not listed." -f $ca.ConfigString)
+            Write-Warning -Message ("Could not find {0} in AD Enrollment Services, so its unused templates are not listed." -f $ca.ConfigString)
             continue
         }
         foreach ($name in $service.Templates) {
@@ -998,20 +998,20 @@ foreach ($ca in $caResults) {
 $output = @($output | Sort-Object -Property CertificationAuthority, @{ Expression = 'Issued'; Descending = $true }, TemplateDisplayName)
 
 if ($failedCAs.Count -gt 0) {
-    Write-Warning ("{0} of {1} CA(s) could not be queried: {2}" -f $failedCAs.Count, @($caConfigStrings).Count, ($failedCAs -join ', '))
+    Write-Warning -Message ("{0} of {1} CA(s) could not be queried: {2}" -f $failedCAs.Count, @($caConfigStrings).Count, ($failedCAs -join ', '))
 }
 if ($output.Count -eq 0) {
-    Write-Warning 'No matching certificates were found.'
+    Write-Warning -Message 'No matching certificates were found.'
 }
 
 # Step 5: Export and/or emit to pipeline
 if ($ExportPath) {
     $ext      = [System.IO.Path]::GetExtension($ExportPath).ToLower()
     $fullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ExportPath)
-    Write-Verbose "Exporting results to: $fullPath"
+    Write-Verbose -Message "Exporting results to: $fullPath"
 
     # Write UTF-8 with a BOM in both PowerShell 5.1 and 7, so Excel reads it correctly
-    $utf8Bom = New-Object System.Text.UTF8Encoding $true
+    $utf8Bom = New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $true
     switch ($ext) {
         '.csv'  {
             # PowerShell 7 leaves out type information by default and warns about -NoTypeInformation

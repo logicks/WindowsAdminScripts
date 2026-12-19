@@ -90,7 +90,7 @@
     Connects to RDP on every server in the domain and lists the ones that still use a self-signed certificate.
 
 .EXAMPLE
-    .\Get-RdpCertificate.ps1 -ComputerName (Get-Content .\servers.txt) | Export-Csv .\rdp-certificates.csv -NoTypeInformation
+    .\Get-RdpCertificate.ps1 -ComputerName (Get-Content -Path .\servers.txt) | Export-Csv -Path .\rdp-certificates.csv -NoTypeInformation
     Checks a list of servers and saves the results to a CSV file.
 
 .NOTES

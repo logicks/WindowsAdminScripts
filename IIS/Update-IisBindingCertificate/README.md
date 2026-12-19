@@ -34,7 +34,7 @@ Pipe bindings from [Get-IisBindingCertificate.ps1](../Get-IisBindingCertificate)
 
 ```powershell
 # Find the thumbprint in use, then preview the change on this server
-.\Get-IisBindingCertificate.ps1 | Select-Object Site, Binding, Thumbprint
+.\Get-IisBindingCertificate.ps1 | Select-Object -Property Site, Binding, Thumbprint
 .\Update-IisBindingCertificate.ps1 -OldThumbprint 4850EF5E0E203308991B524D3557DA8BE60BB5AB -NewThumbprint C328D89B74A84D5584483FF1A1E89BC328465D4E -WhatIf
 
 # Import the renewed certificate on a farm and move every binding to it

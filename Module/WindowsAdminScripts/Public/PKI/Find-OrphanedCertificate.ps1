@@ -67,7 +67,7 @@
     Lists every certificate on both servers and what uses it.
 
 .EXAMPLE
-    Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Find-OrphanedCertificate.ps1 -AcceptDisclaimer | Where-Object { $_.Status -in 'Expired', 'Replaced' } | Export-Csv .\orphaned.csv -NoTypeInformation
+    Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Find-OrphanedCertificate.ps1 -AcceptDisclaimer | Where-Object { $_.Status -in 'Expired', 'Replaced' } | Export-Csv -Path .\orphaned.csv -NoTypeInformation
     Finds expired and replaced certificates on every server in the domain and saves them to a CSV file.
 
 .NOTES

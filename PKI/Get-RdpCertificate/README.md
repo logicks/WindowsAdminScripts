@@ -72,7 +72,7 @@ Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Get-RdpCertificate
 .\Get-RdpCertificate.ps1 -ComputerName RDS01 | Select-Object -ExpandProperty Findings
 
 # Save the results for a list of servers to a CSV file
-.\Get-RdpCertificate.ps1 -ComputerName (Get-Content .\servers.txt) |
-    Select-Object ComputerName, Listener, Severity, Subject, Issuer, NotAfter, DaysLeft, KeySize, SignatureAlgorithm, @{ Name = 'Findings'; Expression = { $_.Findings -join ' | ' } } |
-    Export-Csv .\rdp-certificates.csv -NoTypeInformation
+.\Get-RdpCertificate.ps1 -ComputerName (Get-Content -Path .\servers.txt) |
+    Select-Object -Property ComputerName, Listener, Severity, Subject, Issuer, NotAfter, DaysLeft, KeySize, SignatureAlgorithm, @{ Name = 'Findings'; Expression = { $_.Findings -join ' | ' } } |
+    Export-Csv -Path .\rdp-certificates.csv -NoTypeInformation
 ```

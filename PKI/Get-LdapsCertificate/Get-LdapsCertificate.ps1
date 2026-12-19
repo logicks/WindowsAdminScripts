@@ -71,7 +71,7 @@
     Checks the domain controllers in one site, using the ActiveDirectory module to pick them.
 
 .EXAMPLE
-    .\Get-LdapsCertificate.ps1 -Forest | Sort-Object DaysLeft | Export-Csv -Path .\ldaps.csv -NoTypeInformation
+    .\Get-LdapsCertificate.ps1 -Forest | Sort-Object -Property DaysLeft | Export-Csv -Path .\ldaps.csv -NoTypeInformation
     Exports the results for every domain controller, soonest expiry first.
 
 .NOTES
