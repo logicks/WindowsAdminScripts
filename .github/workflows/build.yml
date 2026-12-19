@@ -22,16 +22,16 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          Import-Module .\Module\WindowsAdminScripts\WindowsAdminScripts.psd1 -DisableNameChecking
-          $expected = (Import-PowerShellDataFile .\Module\WindowsAdminScripts\WindowsAdminScripts.psd1).FunctionsToExport
-          $found = @(Get-Command -Module WindowsAdminScripts | ForEach-Object Name)
+          Import-Module -Name .\Module\WindowsAdminScripts\WindowsAdminScripts.psd1 -DisableNameChecking
+          $expected = (Import-PowerShellDataFile -Path .\Module\WindowsAdminScripts\WindowsAdminScripts.psd1).FunctionsToExport
+          $found = @(Get-Command -Module WindowsAdminScripts | ForEach-Object { $_.Name })
           if (Compare-Object $expected $found) { throw "Exported commands ($($found -join ', ')) don't match the manifest ($($expected -join ', '))." }
           if (Get-Command -Name Confirm-Disclaimer -ErrorAction SilentlyContinue) { throw 'A private helper is visible outside the module.' }
 
       - name: Module imports (PowerShell 7)
         shell: pwsh
         run: |
-          Import-Module ./Module/WindowsAdminScripts/WindowsAdminScripts.psd1 -DisableNameChecking -ErrorAction Stop
+          Import-Module -Name ./Module/WindowsAdminScripts/WindowsAdminScripts.psd1 -DisableNameChecking -ErrorAction Stop
           Get-Command -Module WindowsAdminScripts | Format-Table -Property Name
 
       - name: Pester tests (Windows PowerShell 5.1)

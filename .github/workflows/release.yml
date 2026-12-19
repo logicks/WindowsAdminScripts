@@ -19,14 +19,14 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           .\Module\build.ps1 -Check
-          $version = (Import-PowerShellDataFile .\Module\WindowsAdminScripts\WindowsAdminScripts.psd1).ModuleVersion
+          $version = (Import-PowerShellDataFile -Path .\Module\WindowsAdminScripts\WindowsAdminScripts.psd1).ModuleVersion
           if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "The tag $env:GITHUB_REF_NAME doesn't match ModuleVersion $version in the manifest." }
 
       - name: Package the module and the standalone scripts
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = (Import-PowerShellDataFile .\Module\WindowsAdminScripts\WindowsAdminScripts.psd1).ModuleVersion
+          $version = (Import-PowerShellDataFile -Path .\Module\WindowsAdminScripts\WindowsAdminScripts.psd1).ModuleVersion
           New-Item -ItemType Directory -Path out\WindowsAdminScripts\$version -Force | Out-Null
           Copy-Item -Path .\Module\WindowsAdminScripts\* -Destination out\WindowsAdminScripts\$version -Recurse
           Copy-Item -Path .\LICENSE -Destination out\WindowsAdminScripts\$version
@@ -41,5 +41,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $files = @(Get-ChildItem -Path out -File | ForEach-Object FullName)
+          $files = @(Get-ChildItem -Path out -File | ForEach-Object { $_.FullName })
           gh release create $env:GITHUB_REF_NAME @files --title $env:GITHUB_REF_NAME --generate-notes
