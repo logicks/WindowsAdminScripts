@@ -22,6 +22,10 @@ Revocation is not checked, so the script works on servers with no internet acces
 
 To replace a certificate on every binding that uses it, see [Update-IisBindingCertificate.ps1](../Update-IisBindingCertificate).
 
+## Output
+
+The script returns one object per binding, with its certificate and findings, and writes no files of its own. Pipe apps from [Get-IisApplication.ps1](../Get-IisApplication) to check only those sites. Pipe the bindings to [Update-IisBindingCertificate.ps1](../Update-IisBindingCertificate) to replace the certificate on exactly those bindings.
+
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7.
@@ -38,8 +42,8 @@ To replace a certificate on every binding that uses it, see [Update-IisBindingCe
 
 # List the bindings on a farm whose certificates expire within 60 days
 $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
-.\Get-IisBindingCertificate.ps1 -ComputerName $farm -WarningDays 60 -PassThru | Where-Object DaysLeft -lt 60
+.\Get-IisBindingCertificate.ps1 -ComputerName $farm -WarningDays 60 | Where-Object DaysLeft -lt 60
 
 # Get the thumbprints in use on a server
-.\Get-IisBindingCertificate.ps1 -ComputerName WEB01.contoso.com -PassThru | Select-Object -ExpandProperty Thumbprint -Unique
+.\Get-IisBindingCertificate.ps1 -ComputerName WEB01.contoso.com | Select-Object -ExpandProperty Thumbprint -Unique
 ```

@@ -14,6 +14,10 @@ The keys themselves are never shown or logged. Each key is shown by a short ID, 
 
 Keys set to `AutoGenerate` are made by Windows for each server and can't be on the list.
 
+## Pipeline
+
+The script returns one object per element, with `Disclosed` and `Result`, and writes no files of its own. Pipe elements from [Get-MachineKey.ps1](../Get-MachineKey) to check them without reading the servers again, and pipe the disclosed ones to [Rotate-MachineKey.ps1](../Rotate-MachineKey) to rotate only those.
+
 ## If a key is on the list
 
 Treat the server as possibly compromised. Check it for signs of compromise first, then replace the key with [Rotate-MachineKey.ps1](../Rotate-MachineKey). Rotating the key alone does not remove a backdoor an attacker may already have left.
@@ -35,6 +39,9 @@ Treat the server as possibly compromised. Check it for signs of compromise first
 # Check a farm and fail the run if a disclosed key is found
 $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
 .\Test-MachineKeyExposure.ps1 -ComputerName $farm -FailOnExposure -AcceptDisclaimer
+
+# Rotate only the disclosed keys on a farm, after a preview
+.\Get-MachineKey.ps1 -ComputerName $farm | .\Test-MachineKeyExposure.ps1 | Where-Object Disclosed | .\Rotate-MachineKey.ps1 -WebFarm -WhatIf
 
 # Check one folder with a hash list that was copied to the server by hand
 .\Test-MachineKeyExposure.ps1 -HashListPath 'D:\Tools\MachineKeys.csv' -Path 'D:\Sites'

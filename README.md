@@ -11,11 +11,23 @@ PowerShell scripts for Windows server administration. Scripts are grouped into f
 ```powershell
 Import-Module WindowsAdminScripts -DisableNameChecking
 Get-Command -Module WindowsAdminScripts
-Get-Help Set-ConfigRsaKey -Examples
-Set-ConfigRsaKey -Report
+Get-Help Get-ConfigRsaKey -Examples
+Get-ConfigRsaKey
 ```
 
 `-DisableNameChecking` hides the warning about `Rotate` and `Audit`, which aren't approved PowerShell verbs. The commands work the same without it. You can also import the module straight from a clone with `Import-Module .\Module\WindowsAdminScripts`.
+
+## Pipeline
+
+The IIS scripts return objects and work together in a pipeline, as module commands or as standalone scripts. A script that lists things, such as Get-IisApplication.ps1, Get-MachineKey.ps1 or Find-PlaintextConfigSecret.ps1, can be piped to a script that changes them, which then works on exactly those items on the servers they came from. Check that the selection is right with `-WhatIf` first:
+
+```powershell
+$farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
+Get-IisApplication -ComputerName $farm -Site Shop | Find-PlaintextConfigSecret | Where-Object CanProtect | Protect-ConfigSection -WhatIf
+Get-MachineKey -ComputerName $farm | Test-MachineKeyExposure | Where-Object Disclosed | Rotate-MachineKey -WebFarm -WhatIf
+```
+
+Scripts that only read and report write no files. Pipe their output to `Export-Csv` or `ConvertTo-Json` to keep it. Scripts that change things always write a CSV log of what they did to `-LogFolder`.
 
 ## Running at scale
 
@@ -52,10 +64,16 @@ Many of them change server configuration, sometimes on several servers at once. 
 | IIS | [Copy-ConfigRsaKey.ps1](IIS/Copy-ConfigRsaKey) | Copies an RSA protected configuration key from one server, or from an exported key file, to other members of a web farm. |
 | IIS | [Find-PlaintextConfigSecret.ps1](IIS/Find-PlaintextConfigSecret) | Finds passwords, keys and other secrets stored in plain text in ASP.NET and IIS configuration files. |
 | IIS | [Get-AppPoolIdentityReport.ps1](IIS/Get-AppPoolIdentityReport) | Lists the account each IIS app pool runs as and flags pools that run as LocalSystem, an administrator or a shared account. |
+| IIS | [Get-ConfigRsaKey.ps1](IIS/Get-ConfigRsaKey) | Lists the RSA protected configuration providers on one or more servers, with the key size and readers of each key. |
+| IIS | [Get-IisApplication.ps1](IIS/Get-IisApplication) | Lists the IIS sites and applications with their folders, app pools and web.config files, to pipe to the other IIS scripts. |
 | IIS | [Get-IisBindingCertificate.ps1](IIS/Get-IisBindingCertificate) | Lists the certificate behind every IIS HTTPS binding and flags certificates that are expiring, weak or missing. |
+| IIS | [Get-MachineKey.ps1](IIS/Get-MachineKey) | Lists the ASP.NET machine keys on one or more servers by key id, without showing the keys. |
+| IIS | [Get-MachineKeyBackup.ps1](IIS/Get-MachineKeyBackup) | Lists the backups that Rotate-MachineKey.ps1 made on one or more servers. |
+| IIS | [Get-ProtectedConfigSection.ps1](IIS/Get-ProtectedConfigSection) | Lists the encrypted ASP.NET configuration sections with the provider and key size that protect each one. |
 | IIS | [Protect-ConfigSection.ps1](IIS/Protect-ConfigSection) | Encrypts sections of ASP.NET configuration, such as connection strings, on one or more servers, and can decrypt them again. |
+| IIS | [Restore-MachineKeyBackup.ps1](IIS/Restore-MachineKeyBackup) | Puts back the configuration files from one machine key rotation, so the old keys come back. |
 | IIS | [Rotate-MachineKey.ps1](IIS/Rotate-MachineKey) | Replaces ASP.NET machine keys on one or more IIS servers, including web farms. |
-| IIS | [Set-ConfigRsaKey.ps1](IIS/Set-ConfigRsaKey) | Reports the RSA key size behind encrypted ASP.NET configuration and moves those sections to a new key of the size you choose. |
+| IIS | [Set-ConfigRsaKey.ps1](IIS/Set-ConfigRsaKey) | Moves encrypted ASP.NET configuration sections to a new RSA key of the size you choose, on one server or a web farm. |
 | IIS | [Test-AspNetHardening.ps1](IIS/Test-AspNetHardening) | Checks ASP.NET and IIS configuration for settings that weaken security, such as debug mode, detailed errors or a disabled ViewState MAC. |
 | IIS | [Test-IisTlsConfig.ps1](IIS/Test-IisTlsConfig) | Checks the TLS protocols, cipher suites and .NET Framework TLS settings that IIS and ASP.NET apps use. |
 | IIS | [Test-MachineKeyExposure.ps1](IIS/Test-MachineKeyExposure) | Checks ASP.NET machine keys against the list of publicly disclosed keys that Microsoft published. |
@@ -83,11 +101,29 @@ IIS/
     Get-AppPoolIdentityReport/
         Get-AppPoolIdentityReport.ps1
         README.md
+    Get-ConfigRsaKey/
+        Get-ConfigRsaKey.ps1
+        README.md
+    Get-IisApplication/
+        Get-IisApplication.ps1
+        README.md
     Get-IisBindingCertificate/
         Get-IisBindingCertificate.ps1
         README.md
+    Get-MachineKey/
+        Get-MachineKey.ps1
+        README.md
+    Get-MachineKeyBackup/
+        Get-MachineKeyBackup.ps1
+        README.md
+    Get-ProtectedConfigSection/
+        Get-ProtectedConfigSection.ps1
+        README.md
     Protect-ConfigSection/
         Protect-ConfigSection.ps1
+        README.md
+    Restore-MachineKeyBackup/
+        Restore-MachineKeyBackup.ps1
         README.md
     Rotate-MachineKey/
         Rotate-MachineKey.ps1
@@ -133,7 +169,7 @@ The module is the source for every script. The .ps1 files in the category folder
 2. Run `.\Module\build.ps1`. It writes each standalone script to `<Category>/<Name>/<Name>.ps1` with each `#@include` line replaced by its file and the private functions the script calls copied in. The module does the same includes when it loads.
 3. Commit both the module file and the generated script.
 
-To add a script, put it in `Public/<Category>/`, add its name to `FunctionsToExport` in the manifest, run the build, and add a README in the new `<Category>/<Name>/` folder. Add a new category folder when a script doesn't fit an existing one.
+To add a script, put it in `Public/<Category>/` and add its name to `FunctionsToExport` in the manifest. If it returns objects with a `PSTypeName`, add a table view for that type in `Formats/` and list it in `FormatsToProcess`. Then run the build, and add a README in the new `<Category>/<Name>/` folder. Add a new category folder when a script doesn't fit an existing one.
 
 Each file in `Public` is written as a script, not a function: comment-based help, then the param block, then the body. The module turns it into a command, and the build turns it into a standalone script, so both have the same help and parameters.
 

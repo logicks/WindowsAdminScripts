@@ -37,6 +37,10 @@ When `machine.config` has `<deployment retail="true">`, ASP.NET ignores the debu
 
 Sections encrypted with protected configuration can't be read and are listed as not checked.
 
+## Output
+
+The script returns one object per finding, with a Fix property that says what to change, and writes no files of its own. Pipe it to `Export-Csv` to keep a report. Pipe apps from [Get-IisApplication.ps1](../Get-IisApplication) to check only those apps. Server wide settings that apply to them, for example in `applicationHost.config`, are still reported.
+
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7.
@@ -52,7 +56,7 @@ Sections encrypted with protected configuration can't be read and are listed as 
 
 # Check a farm and save the Medium and High findings
 $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
-.\Test-AspNetHardening.ps1 -ComputerName $farm -MinimumSeverity Medium -PassThru | Export-Csv .\hardening.csv -NoTypeInformation
+.\Test-AspNetHardening.ps1 -ComputerName $farm -MinimumSeverity Medium | Export-Csv .\hardening.csv -NoTypeInformation
 
 # Check one app in a release pipeline and fail on any High finding
 .\Test-AspNetHardening.ps1 -Path 'D:\Sites\Billing' -FailOnSeverity High -AcceptDisclaimer

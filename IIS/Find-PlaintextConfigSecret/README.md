@@ -16,7 +16,9 @@ It skips sections that are already encrypted, and values that are clearly placeh
 
 ## Output
 
-Each finding names the server, the file, where in the file the secret is, what kind it is and how long the value is. The value itself is never shown or logged, so the report and the CSV log are safe to share.
+Each finding names the server, the file, where in the file the secret is, what kind it is and how long the value is. The value itself is never shown, so the output is safe to save and share. The script returns one object per finding and writes no files of its own. Pipe it to `Export-Csv` to keep a report.
+
+Each finding also names the configuration section that holds it, and whether that section can be encrypted with protected configuration. Pipe the findings to [Protect-ConfigSection.ps1](../Protect-ConfigSection) to encrypt exactly those sections, in the files and on the servers where they were found. Pipe apps from [Get-IisApplication.ps1](../Get-IisApplication) to search only those apps.
 
 Secrets in XML configuration can be encrypted with [Protect-ConfigSection.ps1](../Protect-ConfigSection). Machine keys that are in plain text should also be checked with [Test-MachineKeyExposure.ps1](../Test-MachineKeyExposure).
 
@@ -35,11 +37,14 @@ Secrets in XML configuration can be encrypted with [Protect-ConfigSection.ps1](.
 
 # Search a farm and save the findings
 $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
-.\Find-PlaintextConfigSecret.ps1 -ComputerName $farm -PassThru | Export-Csv .\secrets.csv -NoTypeInformation
+.\Find-PlaintextConfigSecret.ps1 -ComputerName $farm | Export-Csv .\secrets.csv -NoTypeInformation
 
 # Search one app in a release pipeline and fail the run if anything is found
 .\Find-PlaintextConfigSecret.ps1 -Path 'D:\Sites\Billing' -FailOnFinding -AcceptDisclaimer
 
 # Search XML configuration only
 .\Find-PlaintextConfigSecret.ps1 -ExcludeJson
+
+# With the module: encrypt every section that holds a secret on a farm, after a preview
+Find-PlaintextConfigSecret -ComputerName $farm | Where-Object CanProtect | Protect-ConfigSection -GrantAppPoolAccess -WhatIf
 ```

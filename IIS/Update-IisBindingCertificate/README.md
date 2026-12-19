@@ -17,6 +17,10 @@ Bindings that use the Centralized Certificate Store are not changed. Replace the
 
 Changing a binding's certificate doesn't restart the app pools, and open connections finish with the old certificate.
 
+## Output
+
+Pipe bindings from [Get-IisBindingCertificate.ps1](../Get-IisBindingCertificate) to replace the certificate on exactly those bindings, on the servers they came from. Bindings that were not piped keep their certificate. The script returns one object per binding with what it did, and always writes a CSV log to `-LogFolder`.
+
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7.
@@ -30,7 +34,7 @@ Changing a binding's certificate doesn't restart the app pools, and open connect
 
 ```powershell
 # Find the thumbprint in use, then preview the change on this server
-.\Get-IisBindingCertificate.ps1 -PassThru | Select-Object Site, Binding, Thumbprint
+.\Get-IisBindingCertificate.ps1 | Select-Object Site, Binding, Thumbprint
 .\Update-IisBindingCertificate.ps1 -OldThumbprint 4850EF5E0E203308991B524D3557DA8BE60BB5AB -NewThumbprint C328D89B74A84D5584483FF1A1E89BC328465D4E -WhatIf
 
 # Import the renewed certificate on a farm and move every binding to it
