@@ -6,16 +6,16 @@ PowerShell scripts for Windows server administration. Scripts are grouped into f
 
 **One script.** If you only need one script, download its .ps1 from its folder, for example [IIS/Set-ConfigRsaKey](IIS/Set-ConfigRsaKey). It runs on its own, with nothing to install. Each [release](https://github.com/logicks/WindowsAdminScripts/releases) also has every script attached as its own file.
 
-**All of them as a module.** Download `WindowsAdminScripts-<version>.zip` from the latest [release](https://github.com/logicks/WindowsAdminScripts/releases) and extract it into a folder in your `$env:PSModulePath`, such as `C:\Program Files\WindowsPowerShell\Modules`. Each script is then a command with the same name, parameters and help:
+**All of them as a module.** The scripts are also one module, ServerGuard, for IIS, PKI, .NET and Active Directory. Download `ServerGuard-<version>.zip` from the latest [release](https://github.com/logicks/WindowsAdminScripts/releases) and extract it into a folder in your `$env:PSModulePath`, such as `C:\Program Files\WindowsPowerShell\Modules`. Each script is then a command with the same name, parameters and help:
 
 ```powershell
-Import-Module -Name WindowsAdminScripts -DisableNameChecking
-Get-Command -Module WindowsAdminScripts
+Import-Module -Name ServerGuard -DisableNameChecking
+Get-Command -Module ServerGuard
 Get-Help -Name Get-ConfigRsaKey -Examples
 Get-ConfigRsaKey
 ```
 
-`-DisableNameChecking` hides the warning about `Rotate` and `Audit`, which aren't approved PowerShell verbs. The commands work the same without it. You can also import the module straight from a clone with `Import-Module .\Module\WindowsAdminScripts`.
+`-DisableNameChecking` hides the warning about `Rotate` and `Audit`, which aren't approved PowerShell verbs. The commands work the same without it. You can also import the module straight from a clone with `Import-Module -Name .\Module\ServerGuard`.
 
 ## Pipeline
 
@@ -237,9 +237,9 @@ PKI/
         README.md
 Module/
     build.ps1
-    WindowsAdminScripts/
-        WindowsAdminScripts.psd1
-        WindowsAdminScripts.psm1
+    ServerGuard/
+        ServerGuard.psd1
+        ServerGuard.psm1
         Private/
             Include/
         Public/
@@ -253,7 +253,7 @@ Module/
 
 The module is the source for every script. The .ps1 files in the category folders are generated from it, and each one starts with a note saying so. Don't edit them by hand.
 
-1. Change the script in `Module/WindowsAdminScripts/Public/<Category>/<Name>.ps1`. Code that more than one script uses goes in `Module/WindowsAdminScripts/Private` as a function. Code that runs inside a remoting script block can't call a module function, so it goes in `Private/Include/<name>.ps1` instead, and the script pulls it in with a `#@include <name>` line where the code belongs.
+1. Change the script in `Module/ServerGuard/Public/<Category>/<Name>.ps1`. Code that more than one script uses goes in `Module/ServerGuard/Private` as a function. Code that runs inside a remoting script block can't call a module function, so it goes in `Private/Include/<name>.ps1` instead, and the script pulls it in with a `#@include <name>` line where the code belongs.
 2. Run `.\Module\build.ps1`. It writes each standalone script to `<Category>/<Name>/<Name>.ps1` with each `#@include` line replaced by its file and the private functions the script calls copied in. The module does the same includes when it loads.
 3. Commit both the module file and the generated script.
 

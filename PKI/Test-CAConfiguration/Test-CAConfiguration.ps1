@@ -1,4 +1,4 @@
-# This file is generated from Module/WindowsAdminScripts/Public/PKI/Test-CAConfiguration.ps1 by Module/build.ps1.
+# This file is generated from Module/ServerGuard/Public/PKI/Test-CAConfiguration.ps1 by Module/build.ps1.
 # Don't edit it here. Make the change in the module and run the build again.
 
 <#
@@ -107,7 +107,7 @@ param(
 
 begin {
 
-#region Shared helpers (from Module/WindowsAdminScripts/Private)
+#region Shared helpers (from Module/ServerGuard/Private)
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
     # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
@@ -154,7 +154,7 @@ function Register-OutputFormat {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
-        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
@@ -163,13 +163,13 @@ function Register-OutputFormat {
 }
 
 $OutputFormats = @{
-    'WindowsAdminScripts.CAConfigurationFinding' = @'
+    'ServerGuard.CAConfigurationFinding' = @'
 <?xml version="1.0" encoding="utf-8"?>
 <Configuration>
     <ViewDefinitions>
         <View>
-            <Name>WindowsAdminScripts.CAConfigurationFinding</Name>
-            <ViewSelectedBy><TypeName>WindowsAdminScripts.CAConfigurationFinding</TypeName></ViewSelectedBy>
+            <Name>ServerGuard.CAConfigurationFinding</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.CAConfigurationFinding</TypeName></ViewSelectedBy>
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
@@ -202,11 +202,11 @@ $OutputFormats = @{
     $cancelled = $false
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
-    Register-OutputFormat -TypeName 'WindowsAdminScripts.CAConfigurationFinding'
+    Register-OutputFormat -TypeName 'ServerGuard.CAConfigurationFinding'
 
     $severityRank = @{ OK = 0; Info = 1; Low = 2; Medium = 3; High = 4 }
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    $typeName = 'WindowsAdminScripts.CAConfigurationFinding'
+    $typeName = 'ServerGuard.CAConfigurationFinding'
     Update-TypeData -TypeName $typeName -DefaultDisplayPropertySet ComputerName, CAName, Check, Setting, Severity -Force
 
     #region Worker: runs on each CA server (locally or through Invoke-Command) ----------------------------------

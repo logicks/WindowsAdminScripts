@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>ServerGuard.DotNetCrash</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.DotNetCrash</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Application</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Exception</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Count</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>LastSeen</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>RuntimeVersion</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Application</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Exception</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Count</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>LastSeen</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>RuntimeVersion</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>

@@ -1,4 +1,4 @@
-# This file is generated from Module/WindowsAdminScripts/Public/PKI/Get-ServerCertificate.ps1 by Module/build.ps1.
+# This file is generated from Module/ServerGuard/Public/PKI/Get-ServerCertificate.ps1 by Module/build.ps1.
 # Don't edit it here. Make the change in the module and run the build again.
 
 <#
@@ -112,7 +112,7 @@ param(
 
 begin {
 
-#region Shared helpers (from Module/WindowsAdminScripts/Private)
+#region Shared helpers (from Module/ServerGuard/Private)
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
     # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
@@ -159,7 +159,7 @@ function Register-OutputFormat {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
-        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
@@ -168,13 +168,13 @@ function Register-OutputFormat {
 }
 
 $OutputFormats = @{
-    'WindowsAdminScripts.ServerCertificate' = @'
+    'ServerGuard.ServerCertificate' = @'
 <?xml version="1.0" encoding="utf-8"?>
 <Configuration>
     <ViewDefinitions>
         <View>
-            <Name>WindowsAdminScripts.ServerCertificate</Name>
-            <ViewSelectedBy><TypeName>WindowsAdminScripts.ServerCertificate</TypeName></ViewSelectedBy>
+            <Name>ServerGuard.ServerCertificate</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.ServerCertificate</TypeName></ViewSelectedBy>
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
@@ -206,7 +206,7 @@ $OutputFormats = @{
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
-    Register-OutputFormat -TypeName 'WindowsAdminScripts.ServerCertificate'
+    Register-OutputFormat -TypeName 'ServerGuard.ServerCertificate'
 
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
@@ -462,7 +462,7 @@ $OutputFormats = @{
             return
         }
         foreach ($c in @($Result.Certificates)) {
-            $o = [ordered]@{ PSTypeName = 'WindowsAdminScripts.ServerCertificate' }
+            $o = [ordered]@{ PSTypeName = 'ServerGuard.ServerCertificate' }
             foreach ($p in $properties) {
                 if ($p -eq 'ComputerName') { $o[$p] = $Result.Server }
                 elseif ($p -in @('DnsNames', 'EnhancedKeyUsage', 'Findings')) { $o[$p] = [string[]]@($c.$p) }

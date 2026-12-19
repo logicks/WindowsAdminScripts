@@ -1,4 +1,4 @@
-# This file is generated from Module/WindowsAdminScripts/Public/DotNet/Get-DotNetCrashReport.ps1 by Module/build.ps1.
+# This file is generated from Module/ServerGuard/Public/DotNet/Get-DotNetCrashReport.ps1 by Module/build.ps1.
 # Don't edit it here. Make the change in the module and run the build again.
 
 <#
@@ -98,7 +98,7 @@ param(
 
 begin {
 
-#region Shared helpers (from Module/WindowsAdminScripts/Private)
+#region Shared helpers (from Module/ServerGuard/Private)
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
     # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
@@ -195,7 +195,7 @@ function Register-OutputFormat {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
-        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
@@ -204,13 +204,13 @@ function Register-OutputFormat {
 }
 
 $OutputFormats = @{
-    'WindowsAdminScripts.DotNetCrash' = @'
+    'ServerGuard.DotNetCrash' = @'
 <?xml version="1.0" encoding="utf-8"?>
 <Configuration>
     <ViewDefinitions>
         <View>
-            <Name>WindowsAdminScripts.DotNetCrash</Name>
-            <ViewSelectedBy><TypeName>WindowsAdminScripts.DotNetCrash</TypeName></ViewSelectedBy>
+            <Name>ServerGuard.DotNetCrash</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.DotNetCrash</TypeName></ViewSelectedBy>
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
@@ -244,7 +244,7 @@ $OutputFormats = @{
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
-    Register-OutputFormat -TypeName 'WindowsAdminScripts.DotNetCrash'
+    Register-OutputFormat -TypeName 'ServerGuard.DotNetCrash'
 
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
@@ -370,7 +370,7 @@ end {
         $sorted = @($g.Group | Sort-Object -Property Time)
         $last = $sorted[-1]
         [pscustomobject]@{
-            PSTypeName = 'WindowsAdminScripts.DotNetCrash'
+            PSTypeName = 'ServerGuard.DotNetCrash'
             ComputerName   = $last.ComputerName
             Source         = $last.Source
             Application    = $last.Application

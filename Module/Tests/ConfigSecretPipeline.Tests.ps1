@@ -2,7 +2,7 @@
 # is replaced with canned results, so the tests run anywhere without IIS or admin rights.
 
 BeforeAll {
-    Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath '..\WindowsAdminScripts\WindowsAdminScripts.psd1') -Force -DisableNameChecking
+    Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath '..\ServerGuard\ServerGuard.psd1') -Force -DisableNameChecking
 
     $script:fakeWorker = {
         param($ComputerName, $Options)
@@ -31,18 +31,18 @@ BeforeAll {
 }
 
 AfterAll {
-    Remove-Module -Name WindowsAdminScripts -Force -ErrorAction SilentlyContinue
+    Remove-Module -Name ServerGuard -Force -ErrorAction SilentlyContinue
 }
 
 Describe 'Find-PlaintextConfigSecret' {
     BeforeEach {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
     }
 
     It 'returns typed findings with the section and whether it can be protected' {
         $found = @(Find-PlaintextConfigSecret -ComputerName WEB01 -AcceptDisclaimer)
         $found.Count | Should -Be 3
-        $found[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.ConfigSecret'
+        $found[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.ConfigSecret'
         $found[0].ComputerName | Should -Be 'WEB01'
         @($found | Where-Object { $_.CanProtect }).Count | Should -Be 2
     }
@@ -53,7 +53,7 @@ Describe 'Find-PlaintextConfigSecret' {
             [pscustomobject]@{ ComputerName = 'WEB02'; PhysicalPath = 'C:\inetpub\Shop' }
         )
         $null = $apps | Find-PlaintextConfigSecret -AcceptDisclaimer
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { @($ComputerName).Count -eq 2 -and @($Options.Path) -contains 'C:\inetpub\Shop' }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { @($ComputerName).Count -eq 2 -and @($Options.Path) -contains 'C:\inetpub\Shop' }
     }
 
     It 'writes no files and ends with an error with -FailOnFinding' {
@@ -66,18 +66,18 @@ Describe 'Find-PlaintextConfigSecret' {
 
 Describe 'Protect-ConfigSection' {
     BeforeEach {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
     }
 
     It 'encrypts exactly the sections of the piped findings, and skips the JSON one with a warning' {
         $rows = @(Find-PlaintextConfigSecret -ComputerName WEB01, WEB02 -AcceptDisclaimer | Protect-ConfigSection -LogFolder $TestDrive -Confirm:$false -WarningVariable w -WarningAction SilentlyContinue 6>$null)
         @($w | Where-Object { "$_" -like '*appsettings.json*' }).Count | Should -Be 2
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
             $Options.Mode -eq 'Apply' -and @($ComputerName).Count -eq 2 -and @($Options.Only).Count -eq 2 -and
             @($Options.Only) -contains 'C:\inetpub\Shop\web.config|appSettings' -and @($Options.Path) -eq @('C:\inetpub\Shop\web.config')
         }
         $rows.Count | Should -Be 4
-        $rows[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.ConfigSectionChange'
+        $rows[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.ConfigSectionChange'
         @($rows | Where-Object { $_.Action -eq 'Encrypted' }).Count | Should -Be 4
         @(Get-ChildItem -Path $TestDrive -Filter 'ProtectConfigSection-*.csv').Count | Should -Be 1
     }
@@ -85,10 +85,10 @@ Describe 'Protect-ConfigSection' {
     It 'uses -Section for apps piped from Get-IisApplication' {
         $apps = [pscustomobject]@{ ComputerName = 'WEB01'; PhysicalPath = 'C:\inetpub\Shop'; WebConfig = 'C:\inetpub\Shop\web.config' }
         $null = $apps | Protect-ConfigSection -Section appSettings -WhatIf -AcceptDisclaimer 6>$null
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
             $Options.Mode -eq 'Discover' -and @($Options.Path) -eq @('C:\inetpub\Shop\web.config') -and @($Options.Section) -eq @('appSettings') -and @($Options.Only).Count -eq 0
         }
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 0 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 0 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' }
     }
 
     It 'still works with parameters only' {

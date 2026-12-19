@@ -19,19 +19,19 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           .\Module\build.ps1 -Check
-          $version = (Import-PowerShellDataFile -Path .\Module\WindowsAdminScripts\WindowsAdminScripts.psd1).ModuleVersion
+          $version = (Import-PowerShellDataFile -Path .\Module\ServerGuard\ServerGuard.psd1).ModuleVersion
           if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "The tag $env:GITHUB_REF_NAME doesn't match ModuleVersion $version in the manifest." }
 
       - name: Package the module and the standalone scripts
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = (Import-PowerShellDataFile -Path .\Module\WindowsAdminScripts\WindowsAdminScripts.psd1).ModuleVersion
-          New-Item -ItemType Directory -Path out\WindowsAdminScripts\$version -Force | Out-Null
-          Copy-Item -Path .\Module\WindowsAdminScripts\* -Destination out\WindowsAdminScripts\$version -Recurse
-          Copy-Item -Path .\LICENSE -Destination out\WindowsAdminScripts\$version
-          Compress-Archive -Path out\WindowsAdminScripts -DestinationPath "out\WindowsAdminScripts-$version.zip"
-          foreach ($f in Get-ChildItem -Path .\Module\WindowsAdminScripts\Public -Filter *.ps1 -Recurse) {
+          $version = (Import-PowerShellDataFile -Path .\Module\ServerGuard\ServerGuard.psd1).ModuleVersion
+          New-Item -ItemType Directory -Path out\ServerGuard\$version -Force | Out-Null
+          Copy-Item -Path .\Module\ServerGuard\* -Destination out\ServerGuard\$version -Recurse
+          Copy-Item -Path .\LICENSE -Destination out\ServerGuard\$version
+          Compress-Archive -Path out\ServerGuard -DestinationPath "out\ServerGuard-$version.zip"
+          foreach ($f in Get-ChildItem -Path .\Module\ServerGuard\Public -Filter *.ps1 -Recurse) {
               $category = Split-Path -Path $f.DirectoryName -Leaf
               Copy-Item -Path ".\$category\$($f.BaseName)\$($f.BaseName).ps1" -Destination out\
           }

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>ServerGuard.DotNetSelfContainedApp</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.DotNetSelfContainedApp</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Kind</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>AppName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Product</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Version</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Path</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Kind</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>AppName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Product</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Version</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Path</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>

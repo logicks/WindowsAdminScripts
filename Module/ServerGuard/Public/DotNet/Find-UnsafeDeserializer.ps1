@@ -1,0 +1,291 @@
+<#
+.SYNOPSIS
+    Finds .NET assemblies that use serializers known to allow remote code execution, such as BinaryFormatter.
+
+.DESCRIPTION
+    Some .NET serializers create any type named in the data they read. If an attacker can send that data, they can
+    often run code on the server. Microsoft marks these serializers as dangerous and has removed BinaryFormatter from
+    .NET 9. This script reads the metadata of every assembly under the folders you give and reports the ones that
+    reference these types. It never loads or runs the assemblies. Nothing is changed.
+
+    What it looks for:
+      Critical  BinaryFormatter, SoapFormatter, NetDataContractSerializer, LosFormatter, ObjectStateFormatter,
+                BinaryMessageFormatter. The assembly calls Deserialize on it.
+      High      The same types, referenced without a Deserialize call that can be seen in metadata.
+      High      JavaScriptSerializer with SimpleTypeResolver.
+      Medium    Json.NET TypeNameHandling, XamlReader, ActivitySurrogateSelector and DataSet or DataTable
+                ReadXml. These are only unsafe with some settings or with untrusted input, so check how they are
+                used.
+
+    On PowerShell 7 the script reads the metadata tables with System.Reflection.Metadata, so it sees each type
+    reference and each Deserialize call exactly. Windows PowerShell 5.1 has no metadata reader, so there the script
+    searches the metadata for the type names instead. Those results have Method TextScan and do not show whether
+    Deserialize is called.
+
+    A finding means the assembly can use the type. It does not prove that untrusted data reaches it. Use the
+    results to decide which code to review.
+
+.PARAMETER Path
+    Folders or files to search on each target. Accepts pipeline input. Default on Windows: C:\inetpub, Program
+    Files and Program Files (x86). Default on Linux: /opt, /srv, /var/www and /usr/local.
+
+.PARAMETER Exclude
+    Folder names to skip anywhere in the tree. Default: .git, node_modules, obj, ref.
+
+.PARAMETER IncludeFrameworkAssemblies
+    Also scan assemblies whose name starts with System. or Microsoft. Off by default, because the .NET libraries
+    themselves reference these types.
+
+.PARAMETER ComputerName
+    Windows machines to search through PowerShell remoting (WinRM). The paths are paths on those machines.
+
+.PARAMETER HostName
+    Linux, macOS or Windows machines to search through PowerShell remoting over SSH. Needs PowerShell 7.
+
+.PARAMETER UserName
+    User name for -HostName connections.
+
+.PARAMETER KeyFilePath
+    SSH private key for -HostName connections.
+
+.PARAMETER Credential
+    Account for -ComputerName connections.
+
+.PARAMETER UseSSL
+    Connect to WinRM over HTTPS.
+
+.PARAMETER ConfigurationName
+    Optional WinRM endpoint (session configuration).
+
+.PARAMETER AcceptDisclaimer
+    Skips the disclaimer prompt so the script can run unattended.
+
+.EXAMPLE
+    .\Find-UnsafeDeserializer.ps1 -Path D:\Sites
+    Lists the assemblies under D:\Sites that use a dangerous serializer.
+
+.EXAMPLE
+    .\Find-UnsafeDeserializer.ps1 -ComputerName WEB01, WEB02 | Where-Object { $_.Severity -eq 'Critical' }
+    Shows only the assemblies that call Deserialize on a dangerous serializer, on two IIS servers.
+
+.EXAMPLE
+    .\Get-DotNetServiceIdentity.ps1 -ComputerName APP01 | Where-Object { $_.Folder } | .\Find-UnsafeDeserializer.ps1
+    Checks the folder of every .NET service on APP01.
+
+.NOTES
+    Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
+    and test it thoroughly in a non-production environment first.
+#>
+[CmdletBinding()]
+param(
+    [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
+    [Alias('FullName', 'PhysicalPath', 'Folder')]
+    [string[]]$Path,
+
+    [string[]]$Exclude = @('.git', 'node_modules', 'obj', 'ref'),
+
+    [switch]$IncludeFrameworkAssemblies,
+
+    [Parameter(ValueFromPipelineByPropertyName = $true)]
+    [string[]]$ComputerName,
+
+    [string[]]$HostName,
+
+    [string]$UserName,
+
+    [string]$KeyFilePath,
+
+    [System.Management.Automation.PSCredential]$Credential,
+
+    [switch]$UseSSL,
+
+    [string]$ConfigurationName,
+
+    [switch]$AcceptDisclaimer
+)
+
+begin {
+    Set-StrictMode -Version 2.0
+    $ErrorActionPreference = 'Stop'
+
+    $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'ServerGuard.DotNetUnsafeDeserializer'
+
+    $groups = [ordered]@{}
+
+    # Runs the worker once for each set of servers, with the paths that were piped in for those servers.
+    # Apps from Get-IisApplication and services from Get-DotNetServiceIdentity are scanned on the server they came from.
+    function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
+        foreach ($key in $groups.Keys) {
+            $groupOptions = $Options.Clone()
+            $groupOptions.Path = @($groups[$key] | Select-Object -Unique)
+            $remoting = @{
+                ComputerName = @($key -split ',' | Where-Object { $_ }); Credential = $Credential; UseSSL = $UseSSL
+                ConfigurationName = $ConfigurationName; HostName = $HostName; UserName = $UserName; KeyFilePath = $KeyFilePath
+            }
+            Invoke-TargetScript -ScriptBlock $Block -Options $groupOptions @remoting
+        }
+    }
+
+    #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
+    $Worker = {
+        param([hashtable]$Options)
+        Set-StrictMode -Version 2.0
+        $ErrorActionPreference = 'Stop'
+
+        $computer = [Environment]::MachineName
+        $onWindows = [Environment]::OSVersion.Platform -eq 'Win32NT'
+        $roots = @($Options.Path)
+        if ($roots.Count -eq 0) {
+            if ($onWindows) { $roots = @((Join-Path -Path $env:SystemDrive -ChildPath 'inetpub'), $env:ProgramFiles, ${env:ProgramFiles(x86)}) }
+            else { $roots = @('/opt', '/srv', '/var/www', '/usr/local') }
+        }
+        $roots = @($roots | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+        $exclude = @($Options.Exclude)
+
+        # Namespace, type, severity, member that makes it worse, and why it matters.
+        $rules = @(
+            @('System.Runtime.Serialization.Formatters.Binary', 'BinaryFormatter', 'High', 'Deserialize|UnsafeDeserialize|UnsafeDeserializeMethodResponse', 'BinaryFormatter can run code from the data it reads. Replace it with System.Text.Json or another safe serializer.'),
+            @('System.Runtime.Serialization.Formatters.Soap', 'SoapFormatter', 'High', 'Deserialize', 'SoapFormatter can run code from the data it reads. Replace it.'),
+            @('System.Runtime.Serialization', 'NetDataContractSerializer', 'High', 'Deserialize|ReadObject', 'NetDataContractSerializer trusts type names in the data. Use DataContractSerializer with known types.'),
+            @('System.Web.UI', 'LosFormatter', 'High', 'Deserialize', 'LosFormatter can run code from the data it reads. Never use it on data from users.'),
+            @('System.Web.UI', 'ObjectStateFormatter', 'High', 'Deserialize', 'ObjectStateFormatter can run code from the data it reads. Never use it on data from users.'),
+            @('System.Messaging', 'BinaryMessageFormatter', 'High', 'Read', 'BinaryMessageFormatter uses BinaryFormatter. Use XmlMessageFormatter with known types.'),
+            @('System.Web.Script.Serialization', 'SimpleTypeResolver', 'High', '', 'JavaScriptSerializer with SimpleTypeResolver trusts type names in the data. Remove the type resolver.'),
+            @('Newtonsoft.Json', 'TypeNameHandling', 'Medium', '', 'Json.NET is unsafe when TypeNameHandling is not None and the data is untrusted. Check the setting, or use a SerializationBinder that allows only known types.'),
+            @('System.Windows.Markup', 'XamlReader', 'Medium', 'Load|Parse', 'XamlReader can create any type. Never load XAML from untrusted input.'),
+            @('System.Workflow.ComponentModel.Serialization', 'ActivitySurrogateSelector', 'Medium', '', 'ActivitySurrogateSelector is a known gadget for BinaryFormatter exploits.'),
+            @('System.Data', 'DataSet', 'Medium', 'ReadXml|ReadXmlSchema', 'DataSet.ReadXml on untrusted data can create unexpected types. See the DataSet and DataTable security guidance.'),
+            @('System.Data', 'DataTable', 'Medium', 'ReadXml|ReadXmlSchema', 'DataTable.ReadXml on untrusted data can create unexpected types. See the DataSet and DataTable security guidance.')
+        )
+
+        $useSrm = $false
+        try { $null = [System.Reflection.Metadata.MetadataReader]; $null = [System.Reflection.PortableExecutable.PEReader]; $useSrm = $true } catch { }
+        $latin1 = [Text.Encoding]::GetEncoding(28591)
+
+        function Test-Metadata([IO.FileInfo]$File) {
+            $fs = [IO.File]::Open($File.FullName, 'Open', 'Read', 'ReadWrite')
+            try {
+                $pe = New-Object -TypeName System.Reflection.PortableExecutable.PEReader -ArgumentList $fs
+                try {
+                    if (-not $pe.HasMetadata) { return }
+                    $md = [System.Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
+                    if ($md.IsAssembly) { $asm = $md.GetString($md.GetAssemblyDefinition().Name) } else { $asm = $File.BaseName }
+                    $refs = @{}
+                    foreach ($h in $md.TypeReferences) {
+                        $tr = $md.GetTypeReference($h)
+                        $key = $md.GetString($tr.Namespace) + '.' + $md.GetString($tr.Name)
+                        $refs[[System.Reflection.Metadata.Ecma335.MetadataTokens]::GetToken([System.Reflection.Metadata.EntityHandle]$h)] = $key
+                    }
+                    $calls = @{}
+                    foreach ($h in $md.MemberReferences) {
+                        $mr = $md.GetMemberReference($h)
+                        if ($mr.Parent.Kind -ne [System.Reflection.Metadata.HandleKind]::TypeReference) { continue }
+                        $tok = [System.Reflection.Metadata.Ecma335.MetadataTokens]::GetToken($mr.Parent)
+                        if (-not $refs.ContainsKey($tok)) { continue }
+                        $t = $refs[$tok]
+                        if (-not $calls.ContainsKey($t)) { $calls[$t] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
+                        $calls[$t].Add($md.GetString($mr.Name))
+                    }
+                    $names = @($refs.Values)
+                    foreach ($r in $rules) {
+                        $full = "$($r[0]).$($r[1])"
+                        if ($names -notcontains $full) { continue }
+                        $members = @()
+                        if ($calls.ContainsKey($full)) { $members = @($calls[$full] | Select-Object -Unique) }
+                        $severity = $r[2]
+                        $called = $null
+                        if ($r[3]) {
+                            $called = [bool]($members | Where-Object { $_ -match "^($($r[3]))$" })
+                            # DataSet and DataTable are everywhere. Only ReadXml on them is worth a look.
+                            if (-not $called -and $r[1] -in @('DataSet', 'DataTable')) { continue }
+                            if ($called -and $severity -eq 'High') { $severity = 'Critical' }
+                        }
+                        [pscustomobject]@{
+                            ComputerName = $computer
+                            Path = $File.FullName
+                            Assembly = $asm
+                            Type = $full
+                            Severity = $severity
+                            CallsDeserialize = $called
+                            MembersUsed = ($members -join ', ')
+                            Method = 'Metadata'
+                            Detail = $r[4]
+                        }
+                    }
+                }
+                finally { $pe.Dispose() }
+            }
+            finally { $fs.Dispose() }
+        }
+
+        function Test-Text([IO.FileInfo]$File) {
+            if ($File.Length -gt 200MB) { return }
+            $bytes = [IO.File]::ReadAllBytes($File.FullName)
+            if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { return }
+            $text = $latin1.GetString($bytes)
+            if ($text.IndexOf('BSJB', [StringComparison]::Ordinal) -lt 0) { return }    # no CLI metadata
+            foreach ($r in $rules) {
+                if ($r[1] -in @('DataSet', 'DataTable')) { continue }
+                # Names in the #Strings heap end with a zero byte. Compilers may share the end of one string with another, so
+                # the type name may follow a zero byte or the "_" of a set_ or get_ name.
+                if ($text.IndexOf("`0$($r[1])`0", [StringComparison]::Ordinal) -lt 0 -and $text.IndexOf("_$($r[1])`0", [StringComparison]::Ordinal) -lt 0) { continue }
+                if ($text.IndexOf("$($r[0])`0", [StringComparison]::Ordinal) -lt 0) { continue }
+                [pscustomobject]@{
+                    ComputerName = $computer
+                    Path = $File.FullName
+                    Assembly = $File.BaseName
+                    Type = "$($r[0]).$($r[1])"
+                    Severity = $r[2]
+                    CallsDeserialize = $null
+                    MembersUsed = ''
+                    Method = 'TextScan'
+                    Detail = $r[4]
+                }
+            }
+        }
+
+        $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
+        foreach ($r in $roots) { $stack.Push($r) }
+        while ($stack.Count -gt 0) {
+            $item = $stack.Pop()
+            $entries = @()
+            if (Test-Path -LiteralPath $item -PathType Leaf) { $entries = @(Get-Item -LiteralPath $item -Force) }
+            else {
+                try { $entries = @(Get-ChildItem -LiteralPath $item -Force -ErrorAction Stop) }
+                catch { Write-Verbose -Message "Skipped $item ($($_.Exception.Message))"; continue }
+            }
+            foreach ($e in $entries) {
+                if ($e.PSIsContainer) {
+                    if ($e.Name -in $exclude) { continue }
+                    if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                    $stack.Push($e.FullName)
+                    continue
+                }
+                if ($e.Extension -notin @('.dll', '.exe')) { continue }
+                if (-not $Options.IncludeFrameworkAssemblies -and $e.Name -match '^(System|Microsoft|mscorlib|netstandard)\.') { continue }
+                try {
+                    if ($useSrm) { Test-Metadata -File $e } else { Test-Text -File $e }
+                }
+                catch { Write-Verbose -Message "Could not read $($e.FullName) ($($_.Exception.GetBaseException().Message))" }
+            }
+        }
+    }
+    #endregion
+}
+
+process {
+    if ($cancelled) { return }
+    # Paths are kept per server, so piped apps and services are scanned where they are.
+    $key = @($ComputerName | Where-Object { $_ }) -join ','
+    if (-not $groups.Contains($key)) { $groups[$key] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
+    foreach ($p in @($Path)) { if ($p) { $groups[$key].Add($p) } }
+}
+
+end {
+    if ($cancelled) { return }
+    if (-not $ComputerName -and -not $HostName -and $PSVersionTable.PSVersion.Major -lt 6) {
+        Write-Warning -Message 'Windows PowerShell has no metadata reader, so the scan searches for type names only. Run it in PowerShell 7 for exact results.'
+    }
+    Invoke-Worker -Block $Worker -Options @{ Exclude = $Exclude; IncludeFrameworkAssemblies = [bool]$IncludeFrameworkAssemblies } | Add-OutputType -TypeName 'ServerGuard.DotNetUnsafeDeserializer'
+}
