@@ -2,7 +2,7 @@
 # results for each worker mode, so the tests run anywhere without IIS or admin rights.
 
 BeforeAll {
-    Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath '..\WindowsAdminScripts\WindowsAdminScripts.psd1') -Force -DisableNameChecking
+    Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath '..\ServerGuard\ServerGuard.psd1') -Force -DisableNameChecking
 
     $script:disclosedHash = ('ab' * 32)
     # A stand-in for Microsoft's list: 120 random hashes and one that matches a key below.
@@ -51,18 +51,18 @@ BeforeAll {
 }
 
 AfterAll {
-    Remove-Module -Name WindowsAdminScripts -Force -ErrorAction SilentlyContinue
+    Remove-Module -Name ServerGuard -Force -ErrorAction SilentlyContinue
 }
 
 Describe 'Get-MachineKey' {
     BeforeEach {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
     }
 
     It 'returns one typed object per element, with hashes but no keys' {
         $keys = @(Get-MachineKey -ComputerName WEB01 -AcceptDisclaimer)
         $keys.Count | Should -Be 3
-        $keys[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.MachineKey'
+        $keys[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.MachineKey'
         $keys[0].PSObject.Properties.Name | Should -Not -Contain 'ValidationKey'
         @($keys | Where-Object { $_.KeyId -eq 'aaaaaaaaaaaa' })[0].ValidationKeyHash | Should -Be $disclosedHash
         @($keys | Where-Object { $_.KeyId -eq 'aaaaaaaaaaaa' })[0].Note | Should -BeNullOrEmpty
@@ -74,7 +74,7 @@ Describe 'Get-MachineKey' {
             [pscustomobject]@{ ComputerName = 'WEB02'; Site = 'Shop'; PhysicalPath = 'C:\inetpub\Shop' }
         )
         $null = $apps | Get-MachineKey -AcceptDisclaimer
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
             @($ComputerName).Count -eq 2 -and @($Options.Path) -contains 'C:\inetpub\Shop' -and $Options.Mode -eq 'Discover'
         }
     }
@@ -82,13 +82,13 @@ Describe 'Get-MachineKey' {
 
 Describe 'Test-MachineKeyExposure' {
     BeforeEach {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
     }
 
     It 'checks piped elements without reading the servers again' {
         $keys = @(Get-MachineKey -ComputerName WEB01 -AcceptDisclaimer)
         $result = @($keys | Test-MachineKeyExposure -HashListPath $hashList -WarningAction SilentlyContinue)
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly
         $result.Count | Should -Be 3
         $disclosed = @($result | Where-Object { $_.Disclosed })
         $disclosed.Count | Should -Be 1
@@ -100,7 +100,7 @@ Describe 'Test-MachineKeyExposure' {
     It 'reads the servers itself when given server names' {
         $result = @(Test-MachineKeyExposure -ComputerName WEB01 -HashListPath $hashList -WarningAction SilentlyContinue)
         $result.Count | Should -Be 3
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Discover' }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Discover' }
     }
 
     It 'ends with an error with -FailOnExposure' {
@@ -110,32 +110,32 @@ Describe 'Test-MachineKeyExposure' {
 
 Describe 'Rotate-MachineKey' {
     BeforeEach {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
     }
 
     It 'rotates only the disclosed keys piped in, as one web farm' {
         $piped = @(Get-MachineKey -ComputerName WEB01, WEB02 -AcceptDisclaimer | Test-MachineKeyExposure -HashListPath $hashList -WarningAction SilentlyContinue | Where-Object { $_.Disclosed })
         $piped.Count | Should -Be 2
         $rows = @($piped | Rotate-MachineKey -WebFarm -LogFolder $TestDrive -Confirm:$false 6>$null -WarningAction SilentlyContinue)
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
             $Options.Mode -eq 'Discover' -and @($ComputerName).Count -eq 2 -and @($Options.Only).Count -eq 2 -and @($Options.Only) -contains 'WEB01|C:\inetpub\Shop\web.config|aaaaaaaaaaaa'
         }
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' -and @($ComputerName).Count -eq 2 }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' -and @($ComputerName).Count -eq 2 }
         $rows.Count | Should -Be 2
         @($rows | Where-Object { $_.Action -eq 'Rotated' }).Count | Should -Be 2
-        $rows[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.MachineKeyRotation'
+        $rows[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.MachineKeyRotation'
         $rows[0].Run | Should -Match '^\d{8}-\d{6}$'
     }
 
     It 'changes nothing with -WhatIf' {
         $null = Get-MachineKey -ComputerName WEB01 -AcceptDisclaimer | Rotate-MachineKey -WhatIf 6>$null
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 0 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 0 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' }
     }
 
     It 'still works with parameters only' {
         $rows = @(Rotate-MachineKey -ComputerName WEB01 -LogFolder $TestDrive -Confirm:$false -AcceptDisclaimer 6>$null)
         @($rows | Where-Object { $_.Action -eq 'Rotated' }).Count | Should -Be 2
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' -and @($Options.Only).Count -eq 0 }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' -and @($Options.Only).Count -eq 0 }
     }
 
     It 'writes a CSV audit log' {
@@ -153,19 +153,19 @@ Describe 'Rotate-MachineKey' {
         $piped = [pscustomobject]@{ ComputerName = 'WEB01'; Server = 'WEB01'; File = 'C:\inetpub\Shop\web.config'; KeyId = ''; Location = '' }
         $null = $piped | Rotate-MachineKey -Confirm:$false -AcceptDisclaimer -WarningVariable w -WarningAction SilentlyContinue 6>$null
         @($w).Count | Should -BeGreaterThan 0
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 0 -Exactly
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 0 -Exactly
     }
 }
 
 Describe 'Get-MachineKeyBackup and Restore-MachineKeyBackup' {
     BeforeEach {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
     }
 
     It 'lists the runs, filtered by name' {
         $runs = @(Get-MachineKeyBackup -ComputerName WEB01, WEB02 -Run '202612*' -AcceptDisclaimer)
         $runs.Count | Should -Be 4
-        $runs[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.MachineKeyBackup'
+        $runs[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.MachineKeyBackup'
         @(Get-MachineKeyBackup -ComputerName WEB01 -Run '20261210-*' -AcceptDisclaimer).Count | Should -Be 1
     }
 
@@ -173,7 +173,7 @@ Describe 'Get-MachineKeyBackup and Restore-MachineKeyBackup' {
         $rows = @(Get-MachineKeyBackup -ComputerName WEB01, WEB02 -Run '20261201-100000' -AcceptDisclaimer | Restore-MachineKeyBackup -LogFolder $TestDrive -Confirm:$false -WarningAction SilentlyContinue 6>$null)
         $rows.Count | Should -Be 2
         @($rows | Where-Object { $_.Action -eq 'Restored' }).Count | Should -Be 2
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Revert' -and $Options.RevertStamp -eq '20261201-100000' -and @($ComputerName).Count -eq 2 }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Revert' -and $Options.RevertStamp -eq '20261201-100000' -and @($ComputerName).Count -eq 2 }
     }
 
     It 'refuses to restore two different runs at once' {
@@ -182,7 +182,7 @@ Describe 'Get-MachineKeyBackup and Restore-MachineKeyBackup' {
 
     It 'uses the newest run every server has for Latest, and changes nothing with -WhatIf' {
         $null = Restore-MachineKeyBackup -ComputerName WEB01, WEB02 -WhatIf -AcceptDisclaimer -WarningAction SilentlyContinue 6>$null
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'RevertCheck' -and $Options.RevertStamp -eq '20261210-100000' }
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 0 -Exactly -ParameterFilter { $Options.Mode -eq 'Revert' }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'RevertCheck' -and $Options.RevertStamp -eq '20261210-100000' }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 0 -Exactly -ParameterFilter { $Options.Mode -eq 'Revert' }
     }
 }

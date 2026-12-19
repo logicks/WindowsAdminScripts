@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>ServerGuard.MachineKeyRotation</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.MachineKeyRotation</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Action</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>KeyId</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Location</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Run</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>File</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Action</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>KeyId</PropertyName></TableColumnItem>
+                            <TableColumnItem><ScriptBlock>$l = $_.Location; if ($l -eq &apos;(file root)&apos;) { $l = &apos;&apos; }; if ($_.Encrypted) { ($l + &apos; (encrypted)&apos;).Trim() } else { $l }</ScriptBlock></TableColumnItem>
+                            <TableColumnItem><PropertyName>Run</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>File</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>

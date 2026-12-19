@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-    Builds the standalone scripts from the WindowsAdminScripts module.
+    Builds the standalone scripts from the ServerGuard module.
 
 .DESCRIPTION
-    The module under Module\WindowsAdminScripts is the source for every script in this repository. Each file in
+    The module under Module\ServerGuard is the source for every script in this repository. Each file in
     Public\<Category>\<Name>.ps1 is written as a script: comment-based help, a param block and the body. The module
     turns each one into a command.
 
@@ -43,7 +43,7 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$moduleRoot = Join-Path -Path $PSScriptRoot -ChildPath 'WindowsAdminScripts'
+$moduleRoot = Join-Path -Path $PSScriptRoot -ChildPath 'ServerGuard'
 $repoRoot = Split-Path -Path $PSScriptRoot -Parent
 $newLine = "`r`n"
 . (Join-Path -Path $moduleRoot -ChildPath 'Private\Expand-Include.ps1')
@@ -95,19 +95,19 @@ function Get-NeededHelpers([System.Collections.Generic.HashSet[string]]$Calls) {
 
 # ---- Manifest check ----
 $publicFiles = @(Get-ChildItem -Path (Join-Path -Path $moduleRoot -ChildPath 'Public') -Filter '*.ps1' -File -Recurse | Sort-Object -Property BaseName)
-$manifest = Import-PowerShellDataFile -Path (Join-Path -Path $moduleRoot -ChildPath 'WindowsAdminScripts.psd1')
+$manifest = Import-PowerShellDataFile -Path (Join-Path -Path $moduleRoot -ChildPath 'ServerGuard.psd1')
 $listed = @($manifest.FunctionsToExport | Sort-Object)
 $found = @($publicFiles | ForEach-Object { $_.BaseName })
 $problems = New-Object -TypeName 'System.Collections.Generic.List[string]'
 if (Compare-Object -ReferenceObject $listed -DifferenceObject $found) {
-    $problems.Add("FunctionsToExport in WindowsAdminScripts.psd1 ($($listed -join ', ')) doesn't match the files in Public ($($found -join ', ')).")
+    $problems.Add("FunctionsToExport in ServerGuard.psd1 ($($listed -join ', ')) doesn't match the files in Public ($($found -join ', ')).")
 }
 $formatFiles = @(Get-ChildItem -Path (Join-Path -Path $moduleRoot -ChildPath 'Formats') -Filter '*.Format.ps1xml' -File -ErrorAction SilentlyContinue | Sort-Object -Property Name)
 $formats = @{}
 foreach ($f in $formatFiles) { $formats[$f.Name -replace '\.Format\.ps1xml$', ''] = (ConvertTo-Crlf -Text ([IO.File]::ReadAllText($f.FullName))).Trim() }
 $listedFormats = @($manifest['FormatsToProcess'] | Where-Object { $_ } | ForEach-Object { Split-Path -Path $_ -Leaf } | Sort-Object)
 if (Compare-Object -ReferenceObject $listedFormats -DifferenceObject @($formatFiles | ForEach-Object { $_.Name })) {
-    $problems.Add("FormatsToProcess in WindowsAdminScripts.psd1 doesn't match the files in Formats.")
+    $problems.Add("FormatsToProcess in ServerGuard.psd1 doesn't match the files in Formats.")
 }
 
 # ---- Standalone scripts ----
@@ -129,7 +129,7 @@ foreach ($file in $publicFiles) {
     $needed = @(Get-NeededHelpers -Calls (Get-CalledNames -Ast $ast))
     $inline = ''
     if ($needed.Count -gt 0) {
-        $inline = $newLine + $newLine + '#region Shared helpers (from Module/WindowsAdminScripts/Private)' + $newLine
+        $inline = $newLine + $newLine + '#region Shared helpers (from Module/ServerGuard/Private)' + $newLine
         $inline += (($needed | ForEach-Object { $helpers[$_].Text }) -join ($newLine + $newLine)) + $newLine
         if ($needed -contains 'Register-OutputFormat') {
             # The table views for the types this script outputs.
@@ -144,7 +144,7 @@ foreach ($file in $publicFiles) {
         $inline += '#endregion'
     }
 
-    $header = "# This file is generated from Module/WindowsAdminScripts/Public/$category/$name.ps1 by Module/build.ps1." + $newLine +
+    $header = "# This file is generated from Module/ServerGuard/Public/$category/$name.ps1 by Module/build.ps1." + $newLine +
               "# Don't edit it here. Make the change in the module and run the build again." + $newLine + $newLine
     $output = $header + $source.Substring(0, $insertAt) + $inline + $source.Substring($insertAt)
 

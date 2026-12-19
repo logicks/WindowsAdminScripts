@@ -1,4 +1,4 @@
-# This file is generated from Module/WindowsAdminScripts/Public/IIS/Test-AspNetHardening.ps1 by Module/build.ps1.
+# This file is generated from Module/ServerGuard/Public/IIS/Test-AspNetHardening.ps1 by Module/build.ps1.
 # Don't edit it here. Make the change in the module and run the build again.
 
 <#
@@ -123,7 +123,7 @@ param(
 
 begin {
 
-#region Shared helpers (from Module/WindowsAdminScripts/Private)
+#region Shared helpers (from Module/ServerGuard/Private)
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
     # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
@@ -218,7 +218,7 @@ function Register-OutputFormat {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
-        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
@@ -227,13 +227,13 @@ function Register-OutputFormat {
 }
 
 $OutputFormats = @{
-    'WindowsAdminScripts.AspNetHardeningFinding' = @'
+    'ServerGuard.AspNetHardeningFinding' = @'
 <?xml version="1.0" encoding="utf-8"?>
 <Configuration>
     <ViewDefinitions>
         <View>
-            <Name>WindowsAdminScripts.AspNetHardeningFinding</Name>
-            <ViewSelectedBy><TypeName>WindowsAdminScripts.AspNetHardeningFinding</TypeName></ViewSelectedBy>
+            <Name>ServerGuard.AspNetHardeningFinding</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.AspNetHardeningFinding</TypeName></ViewSelectedBy>
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
@@ -269,7 +269,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $accepted = Confirm-Disclaimer -Accepted:$AcceptDisclaimer
-Register-OutputFormat -TypeName 'WindowsAdminScripts.AspNetHardeningFinding'
+Register-OutputFormat -TypeName 'ServerGuard.AspNetHardeningFinding'
 # Computer name -> the paths piped in for it. An empty list means automatic discovery.
 $targets = [ordered]@{}
 $severityRank = @{ Info = 0; Low = 1; Medium = 2; High = 3 }
@@ -645,7 +645,7 @@ end {
             foreach ($x in @($r.Findings | Where-Object { $severityRank[$_.Severity] -ge $severityRank[$MinimumSeverity] -or ($_.Severity -eq 'Info' -and $MinimumSeverity -eq 'Low') } |
                     Sort-Object -Property @{ Expression = { -$severityRank[$_.Severity] } }, Finding, File)) {
                 $output.Add([pscustomobject]@{
-                    PSTypeName = 'WindowsAdminScripts.AspNetHardeningFinding'
+                    PSTypeName = 'ServerGuard.AspNetHardeningFinding'
                     ComputerName = $r.ComputerName; Server = $x.Server; Severity = $x.Severity; Finding = $x.Finding; File = $x.File; Where = $x.Where; Value = $x.Value; Fix = $x.Fix
                 })
             }

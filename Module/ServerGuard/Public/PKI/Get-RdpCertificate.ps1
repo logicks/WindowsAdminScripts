@@ -1,0 +1,552 @@
+<#
+.SYNOPSIS
+    Checks the certificate behind each Remote Desktop (RDP) listener on one or more servers.
+
+.DESCRIPTION
+    For each RDP listener, this script finds the certificate the listener uses for TLS and checks it. It returns
+    one object per listener. Nothing is changed.
+
+    There are two ways to check a server:
+
+      Configuration  The default. The script runs on each server, locally or through PowerShell remoting, and
+                     reads the listener settings from WMI and the registry. It shows where the certificate came
+                     from (the default self-signed certificate, a Group Policy certificate template, or a
+                     certificate set by hand), and the certificate is read from the local machine store.
+
+      Network        With -Network, the script connects to the RDP port of each server from this machine and
+                     reads the certificate the listener sends, the same way a Remote Desktop client does. It
+                     needs no remoting and no admin rights on the target. It also shows which security layers and
+                     which TLS version the listener accepts.
+
+    What it flags:
+      High    The certificate has expired, is not valid yet, can't be found in the store, or has no private key.
+      High    The certificate has no Server Authentication EKU, so the listener can't use it.
+      High    The listener only uses the RDP Security Layer, so TLS and the certificate aren't used at all.
+      Medium  The certificate expires within -WarningDays days.
+      Medium  The certificate is self-signed, so clients can't check who they are connecting to.
+      Medium  The certificate is signed with SHA-1 or MD5, or has an RSA key under 2048 bits.
+      Medium  The certificate chain can't be built to a trusted root.
+      Medium  The server name is not in the certificate.
+      Medium  Group Policy sets a certificate template, but the listener doesn't use a certificate from it.
+      Low     The listener still accepts the RDP Security Layer for clients that don't ask for TLS.
+      Low     Network Level Authentication (NLA) is not required.
+      Info    Remote Desktop is turned off on the server.
+
+    Revocation is not checked, so the script works on servers with no internet access.
+
+.PARAMETER ComputerName
+    Servers to check. Accepts pipeline input, including objects with a DNSHostName property such as the output
+    of Get-ADComputer. Without it the local server is checked.
+
+    In Configuration mode the servers are reached through PowerShell remoting. With -Network the script connects
+    to the RDP port on each one.
+
+.PARAMETER Network
+    Connect to the RDP port of each server and check the certificate the listener sends, instead of reading the
+    configuration through remoting.
+
+.PARAMETER Port
+    The RDP port to connect to with -Network. Default: 3389.
+
+.PARAMETER TimeoutSeconds
+    How long to wait for each server to answer with -Network. Default: 10.
+
+.PARAMETER WarningDays
+    Flag certificates that expire within this many days. Default: 30.
+
+.PARAMETER Credential
+    Optional. Account with local administrator rights on every target server, for remoting.
+
+.PARAMETER UseSSL
+    Connect to WinRM over HTTPS.
+
+.PARAMETER ConfigurationName
+    Optional remoting endpoint (session configuration). Default: microsoft.powershell.
+
+.PARAMETER AcceptDisclaimer
+    Skips the disclaimer prompt so the script can run unattended.
+
+.OUTPUTS
+    One object per RDP listener with these properties:
+    ComputerName, Listener, Port, Mode, CertificateSource, Template, SecurityLayer, NlaRequired, TlsVersion,
+    Thumbprint, Subject, Issuer, SelfSigned, NotBefore, NotAfter, DaysLeft, KeyAlgorithm, KeySize,
+    SignatureAlgorithm, DnsNames, EnhancedKeyUsage, Severity and Findings.
+
+    Severity is the highest severity among the findings, or OK when there are none.
+
+.EXAMPLE
+    .\Get-RdpCertificate.ps1
+    Checks the RDP listeners on this server.
+
+.EXAMPLE
+    .\Get-RdpCertificate.ps1 -ComputerName RDS01, RDS02 | Where-Object { $_.DaysLeft -lt 60 }
+    Lists the listeners on two servers whose certificate expires within 60 days.
+
+.EXAMPLE
+    Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Get-RdpCertificate.ps1 -Network | Where-Object { $_.SelfSigned }
+    Connects to RDP on every server in the domain and lists the ones that still use a self-signed certificate.
+
+.EXAMPLE
+    .\Get-RdpCertificate.ps1 -ComputerName (Get-Content -Path .\servers.txt) | Export-Csv -Path .\rdp-certificates.csv -NoTypeInformation
+    Checks a list of servers and saves the results to a CSV file.
+
+.NOTES
+    Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
+    and test it thoroughly in a non-production environment first.
+#>
+[CmdletBinding(DefaultParameterSetName = 'Configuration')]
+param(
+    [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
+    [Alias('CN', 'DNSHostName', 'Server')]
+    [string[]]$ComputerName,
+
+    [Parameter(Mandatory = $true, ParameterSetName = 'Network')]
+    [switch]$Network,
+
+    [Parameter(ParameterSetName = 'Network')]
+    [ValidateRange(1, 65535)]
+    [int]$Port = 3389,
+
+    [Parameter(ParameterSetName = 'Network')]
+    [ValidateRange(1, 300)]
+    [int]$TimeoutSeconds = 10,
+
+    [ValidateRange(1, 3650)]
+    [int]$WarningDays = 30,
+
+    [Parameter(ParameterSetName = 'Configuration')]
+    [System.Management.Automation.PSCredential]$Credential,
+
+    [Parameter(ParameterSetName = 'Configuration')]
+    [switch]$UseSSL,
+
+    [Parameter(ParameterSetName = 'Configuration')]
+    [string]$ConfigurationName,
+
+    [switch]$AcceptDisclaimer
+)
+
+begin {
+    Set-StrictMode -Version 2.0
+    # Errors about single servers are reported with the caller's -ErrorAction, so one bad server doesn't stop the rest.
+    $serverErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Stop'
+
+    $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'ServerGuard.RdpCertificate'
+
+    $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
+
+    #region Worker: runs on each target server (Configuration) or on this machine (Network) -----------------------
+    $Worker = {
+        param(
+            [Parameter(Mandatory = $true)]
+            [hashtable]$Options
+        )
+        Set-StrictMode -Version 2.0
+        $ErrorActionPreference = 'Stop'
+
+        $WarningDays = [int]$Options['WarningDays']
+        $out = [pscustomobject]@{ ComputerName = $env:COMPUTERNAME; Listeners = @(); Warnings = @(); Errors = @() }
+        $warnings = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        $errors = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        $listeners = New-Object -TypeName 'System.Collections.Generic.List[object]'
+
+        $serverAuthOids = @('1.3.6.1.5.5.7.3.1', '1.3.6.1.4.1.311.54.1.2')    # Server Authentication, Remote Desktop Authentication
+
+        function New-ListenerRow([string]$Computer, [string]$Listener, [object]$Port, [string]$Mode) {
+            [pscustomobject]@{
+                ComputerName = $Computer; Listener = $Listener; Port = $Port; Mode = $Mode
+                CertificateSource = ''; Template = ''; SecurityLayer = ''; NlaRequired = $null; TlsVersion = ''
+                Thumbprint = ''; Subject = ''; Issuer = ''; SelfSigned = $null; NotBefore = $null; NotAfter = $null; DaysLeft = $null
+                KeyAlgorithm = ''; KeySize = 0; SignatureAlgorithm = ''; DnsNames = @(); EnhancedKeyUsage = @()
+                Severity = 'OK'; Findings = @()
+            }
+        }
+
+        function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
+            # Reads the DNS names from the Subject Alternative Name extension (DER: SEQUENCE of GeneralName, dNSName is [2]).
+            $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
+            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+            if ($ext) {
+                $d = $ext.RawData
+                function Read-Length([byte[]]$Data, [ref]$Pos) {
+                    $l = [int]$Data[$Pos.Value]; $Pos.Value++
+                    if ($l -band 0x80) { $n = $l -band 0x7F; $l = 0; for ($k = 0; $k -lt $n; $k++) { $l = ($l -shl 8) -bor $Data[$Pos.Value]; $Pos.Value++ } }
+                    return $l
+                }
+                $pos = 1
+                $end = (Read-Length -Data $d -Pos ([ref]$pos)) + $pos
+                while ($pos -lt $end -and $pos -lt $d.Length) {
+                    $tag = $d[$pos]; $pos++
+                    $len = Read-Length -Data $d -Pos ([ref]$pos)
+                    if ($tag -eq 0x82) { $names.Add([Text.Encoding]::ASCII.GetString($d, $pos, $len)) }
+                    $pos += $len
+                }
+            }
+            $cn = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+            if ($cn -and -not ($names -contains $cn)) { $names.Add($cn) }
+            return , $names.ToArray()
+        }
+
+        function Test-NameMatch([string[]]$HostNames, [string[]]$Names) {
+            foreach ($h in $HostNames) {
+                foreach ($n in $Names) {
+                    if ($n -ieq $h) { return $true }
+                    if ($n -like '`*.*') {
+                        $suffix = $n.Substring(1)
+                        if ($h.Length -gt $suffix.Length -and $h.EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) -and $h.Substring(0, $h.Length - $suffix.Length) -notmatch '\.') { return $true }
+                    }
+                }
+            }
+            return $false
+        }
+
+        function Add-CertificateFindings([object]$Row, [System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert, [string[]]$HostNames, [bool]$CheckPrivateKey, [System.Collections.Generic.List[object]]$Findings) {
+            $now = Get-Date
+            $Row.Thumbprint = $Cert.Thumbprint
+            $Row.Subject = $Cert.Subject
+            $Row.Issuer = $Cert.Issuer
+            $Row.NotBefore = $Cert.NotBefore
+            $Row.NotAfter = $Cert.NotAfter
+            $Row.DaysLeft = [int][Math]::Floor(($Cert.NotAfter - $now).TotalDays)
+            $Row.SignatureAlgorithm = $Cert.SignatureAlgorithm.FriendlyName
+            if (-not $Row.SignatureAlgorithm) { $Row.SignatureAlgorithm = $Cert.SignatureAlgorithm.Value }
+            $Row.DnsNames = [string[]](Get-DnsNames -Cert $Cert)
+            $Row.SelfSigned = ($Cert.Subject -eq $Cert.Issuer)
+            $alg = $Cert.PublicKey.Oid.Value
+            try {
+                $keySize = [System.Security.Cryptography.AsymmetricAlgorithm].GetProperty('KeySize')
+                if ($alg -eq '1.2.840.113549.1.1.1') { $Row.KeyAlgorithm = 'RSA'; $Row.KeySize = $keySize.GetValue([System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Cert)) }
+                elseif ($alg -eq '1.2.840.10045.2.1') { $Row.KeyAlgorithm = 'ECDSA'; $Row.KeySize = $keySize.GetValue([System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($Cert)) }
+                else { $Row.KeyAlgorithm = $Cert.PublicKey.Oid.FriendlyName }
+            }
+            catch { $Row.KeyAlgorithm = $Cert.PublicKey.Oid.FriendlyName }
+
+            $eku = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
+            if ($eku) {
+                $usages = @(([System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]$eku).EnhancedKeyUsages)
+                $Row.EnhancedKeyUsage = [string[]]@($usages | ForEach-Object { if ($_.FriendlyName) { $_.FriendlyName } else { $_.Value } })
+                if (-not @($usages | Where-Object { $serverAuthOids -contains $_.Value })) {
+                    $Findings.Add(@('High', 'The certificate has no Server Authentication EKU, so Remote Desktop can not use it.'))
+                }
+            }
+            else { $Row.EnhancedKeyUsage = [string[]]@('None (any purpose)') }
+
+            if ($Cert.NotAfter -lt $now) { $Findings.Add(@('High', "The certificate expired on $($Cert.NotAfter.ToString('yyyy-MM-dd')).")) }
+            elseif ($Row.DaysLeft -le $WarningDays) { $Findings.Add(@('Medium', "The certificate expires in $($Row.DaysLeft) days, on $($Cert.NotAfter.ToString('yyyy-MM-dd')).")) }
+            if ($Cert.NotBefore -gt $now) { $Findings.Add(@('High', "The certificate is not valid until $($Cert.NotBefore.ToString('yyyy-MM-dd')).")) }
+            if ($CheckPrivateKey -and -not $Cert.HasPrivateKey) { $Findings.Add(@('High', 'The certificate has no private key on this server, so the listener can not use it.')) }
+            if ($Row.SignatureAlgorithm -match '(?i)sha1|md5') { $Findings.Add(@('Medium', "The certificate is signed with $($Row.SignatureAlgorithm).")) }
+            if ($Row.KeyAlgorithm -eq 'RSA' -and $Row.KeySize -lt 2048) { $Findings.Add(@('Medium', "The RSA key is only $($Row.KeySize) bits.")) }
+            $names = @($HostNames | Where-Object { $_ })
+            if ($names.Count -gt 0 -and -not (Test-NameMatch -HostNames $names -Names $Row.DnsNames)) {
+                $Findings.Add(@('Medium', "The server name $($names -join ' or ') is not in the certificate ($($Row.DnsNames -join ', ')). Clients show a warning."))
+            }
+            if ($Row.SelfSigned) { $Findings.Add(@('Medium', 'The certificate is self-signed, so clients can not check who they connect to. Users learn to click through the warning.')) }
+            else {
+                $chain = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Chain
+                try {
+                    $chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+                    if (-not $chain.Build($Cert)) {
+                        $status = @($chain.ChainStatus | ForEach-Object { $_.Status.ToString() } | Where-Object { $_ -notin @('NotTimeValid', 'RevocationStatusUnknown', 'OfflineRevocation') } | Select-Object -Unique)
+                        if ($status.Count -gt 0) { $Findings.Add(@('Medium', "The certificate chain is not trusted on $([Environment]::MachineName) ($($status -join ', ')).")) }
+                    }
+                }
+                finally { $chain.Reset() }
+            }
+        }
+
+        function Complete-Row([object]$Row, [System.Collections.Generic.List[object]]$Findings) {
+            $rank = @{ Info = 1; Low = 2; Medium = 3; High = 4 }
+            $Row.Findings = [string[]]@(foreach ($level in @('High', 'Medium', 'Low', 'Info')) { foreach ($x in $Findings) { if ($x[0] -eq $level) { "$($x[0]): $($x[1])" } } })
+            $top = @($Findings | ForEach-Object { $_[0] } | Sort-Object -Property @{ Expression = { $rank[$_] } } -Descending)
+            $Row.Severity = if ($top.Count -gt 0) { $top[0] } else { 'OK' }
+            $Row
+        }
+
+        # ---- Configuration: read the listeners on this server ----
+        function Get-StoreCertificate([string]$Thumbprint, [string[]]$Stores) {
+            foreach ($s in $Stores) {
+                $c = Get-Item -LiteralPath "Cert:\LocalMachine\$s\$Thumbprint" -ErrorAction SilentlyContinue
+                if ($c) { return [pscustomobject]@{ Certificate = $c; Store = $s } }
+            }
+            return $null
+        }
+
+        function Get-ConfiguredListeners {
+            $tsKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
+            $policyKey = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+            $ts = Get-ItemProperty -LiteralPath $tsKey -ErrorAction SilentlyContinue
+            $policy = Get-ItemProperty -LiteralPath $policyKey -ErrorAction SilentlyContinue
+            # The comma keeps a REG_BINARY value in one piece instead of unrolling it into separate bytes.
+            function Get-Value([object]$Item, [string]$Name) { if ($Item -and $Item.PSObject.Properties[$Name]) { return , $Item.$Name } return $null }
+
+            $denied = Get-Value -Item $policy -Name 'fDenyTSConnections'
+            if ($null -eq $denied) { $denied = Get-Value -Item $ts -Name 'fDenyTSConnections' }
+            $template = [string](Get-Value -Item $policy -Name 'CertTemplateName')
+
+            # Names to check the certificate against: the computer name and its DNS name.
+            $props = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+            $hostNames = @($props.HostName)
+            if ($props.DomainName) { $hostNames = @("$($props.HostName).$($props.DomainName)") + $hostNames }
+
+            # The certificate in use per listener, from WMI. SSLCertificateSHA1HashType: 1 self-signed, 2 Group Policy, 3 custom.
+            $wmi = @{}
+            try {
+                $settings = @(Get-CimInstance -Namespace 'root/cimv2/TerminalServices' -ClassName 'Win32_TSGeneralSetting' -ErrorAction Stop)
+                foreach ($s in $settings) { $wmi[[string]$s.TerminalName] = $s }
+            }
+            catch { $warnings.Add("The Remote Desktop WMI settings could not be read ($($_.Exception.Message)). The certificate came from the registry instead.") }
+
+            $stations = @(Get-ChildItem -LiteralPath "$tsKey\WinStations" -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -ne 'Console' })
+            if ($stations.Count -eq 0) { throw 'No Remote Desktop listeners were found in the registry.' }
+            foreach ($station in $stations) {
+                $name = $station.PSChildName
+                $reg = Get-ItemProperty -LiteralPath $station.PSPath
+                $port = Get-Value -Item $reg -Name 'PortNumber'
+                if ($null -eq $port) { continue }
+                $row = New-ListenerRow -Computer $env:COMPUTERNAME -Listener $name -Port ([int]$port) -Mode 'Configuration'
+                $f = New-Object -TypeName 'System.Collections.Generic.List[object]'
+                $row.Template = $template
+                if ($denied -eq 1) { $f.Add(@('Info', 'Remote Desktop is turned off on this server, so the listener does not accept connections.')) }
+
+                # Security layer and NLA: Group Policy wins over the listener setting.
+                $layer = Get-Value -Item $policy -Name 'SecurityLayer'
+                if ($null -eq $layer) { $layer = Get-Value -Item $reg -Name 'SecurityLayer' }
+                $row.SecurityLayer = switch ($layer) { 0 { 'RDP' } 1 { 'Negotiate' } 2 { 'TLS' } $null { 'Negotiate' } default { "Unknown ($layer)" } }
+                $nla = Get-Value -Item $policy -Name 'UserAuthentication'
+                if ($null -eq $nla) { $nla = Get-Value -Item $reg -Name 'UserAuthentication' }
+                $row.NlaRequired = ($nla -eq 1)
+                if ($row.SecurityLayer -eq 'RDP') { $f.Add(@('High', 'The listener uses the RDP Security Layer, so TLS and the certificate are not used. Clients can not check the server.')) }
+                elseif ($row.SecurityLayer -eq 'Negotiate') { $f.Add(@('Low', 'The listener still accepts the RDP Security Layer from clients that do not ask for TLS.')) }
+                if (-not $row.NlaRequired) { $f.Add(@('Low', 'Network Level Authentication (NLA) is not required.')) }
+
+                $thumb = ''
+                $setting = if ($wmi.ContainsKey($name)) { $wmi[$name] } else { $null }
+                if ($setting) {
+                    $thumb = ([string]$setting.SSLCertificateSHA1Hash).ToUpperInvariant()
+                    $row.CertificateSource = switch ([int]$setting.SSLCertificateSHA1HashType) { 1 { 'SelfSigned' } 2 { 'GroupPolicy' } 3 { 'Custom' } default { 'NotValid' } }
+                }
+                else {
+                    $hash = Get-Value -Item $reg -Name 'SSLCertificateSHA1Hash'
+                    if ($hash -is [byte[]] -and $hash.Length -gt 0) {
+                        $thumb = (($hash | ForEach-Object { $_.ToString('X2') }) -join '')
+                        $row.CertificateSource = 'Custom'
+                    }
+                    else {
+                        $rd = @(Get-ChildItem -LiteralPath 'Cert:\LocalMachine\Remote Desktop' -ErrorAction SilentlyContinue | Sort-Object -Property NotAfter -Descending)
+                        if ($rd.Count -gt 0) { $thumb = $rd[0].Thumbprint; $row.CertificateSource = 'SelfSigned' }
+                    }
+                }
+                $thumb = $thumb -replace '[^0-9A-F]', ''
+
+                if (-not $thumb) { $f.Add(@('High', 'No certificate is set for this listener and no self-signed Remote Desktop certificate was found.')) }
+                else {
+                    $found = Get-StoreCertificate -Thumbprint $thumb -Stores @('My', 'Remote Desktop')
+                    if (-not $found) {
+                        $row.Thumbprint = $thumb
+                        $f.Add(@('High', "The certificate $thumb is not in the LocalMachine My or Remote Desktop store."))
+                    }
+                    else { Add-CertificateFindings -Row $row -Cert $found.Certificate -HostNames $hostNames -CheckPrivateKey $true -Findings $f }
+                }
+                if ($template -and $row.CertificateSource -ne 'GroupPolicy') {
+                    $f.Add(@('Medium', "Group Policy asks for a certificate from the template '$template', but the listener does not use one. Check autoenrollment on this server."))
+                }
+                $listeners.Add((Complete-Row -Row $row -Findings $f))
+            }
+        }
+
+        # ---- Network: connect to the RDP port like a client ----
+        function Read-Exactly([System.IO.Stream]$Stream, [int]$Count) {
+            $buffer = New-Object -TypeName byte[] -ArgumentList $Count
+            $read = 0
+            while ($read -lt $Count) {
+                $n = $Stream.Read($buffer, $read, $Count - $read)
+                if ($n -le 0) { throw 'The server closed the connection.' }
+                $read += $n
+            }
+            return , $buffer
+        }
+
+        function Connect-Rdp([string]$HostName, [int]$Port, [int]$TimeoutMs) {
+            $client = New-Object -TypeName System.Net.Sockets.TcpClient
+            $task = $client.ConnectAsync($HostName, $Port)
+            try {
+                if (-not $task.Wait($TimeoutMs)) { throw "No answer on port $Port within $($TimeoutMs / 1000) seconds. The port may be closed, refused or blocked by a firewall." }
+            }
+            catch [System.AggregateException] { throw $_.Exception.GetBaseException() }
+            $stream = $client.GetStream()
+            $stream.ReadTimeout = $TimeoutMs
+            $stream.WriteTimeout = $TimeoutMs
+            return [pscustomobject]@{ Client = $client; Stream = $stream }
+        }
+
+        function Send-NegotiationRequest([System.IO.Stream]$Stream, [int]$Protocols) {
+            # TPKT header, X.224 Connection Request, then RDP_NEG_REQ with the requested protocols
+            # (0 RDP Security, 1 TLS, 2 CredSSP). See MS-RDPBCGR 2.2.1.1.
+            [byte[]]$request = 0x03, 0x00, 0x00, 0x13, 0x0E, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x08, 0x00, [byte]($Protocols -band 0xFF), 0x00, 0x00, 0x00
+            $Stream.Write($request, 0, $request.Length)
+            $Stream.Flush()
+            $header = Read-Exactly -Stream $Stream -Count 4
+            if ($header[0] -ne 3) { throw 'The server did not answer with an RDP connection confirm. Is this an RDP port?' }
+            $length = ([int]$header[2] -shl 8) -bor $header[3]
+            if ($length -lt 11 -or $length -gt 1024) { throw 'The server sent a connection confirm of an unexpected size.' }
+            $body = Read-Exactly -Stream $Stream -Count ($length - 4)
+            if (($body[1] -band 0xF0) -ne 0xD0) { throw 'The server did not answer with an RDP connection confirm. Is this an RDP port?' }
+            # No negotiation data means an old server that only speaks the RDP Security Layer.
+            if ($body.Length -lt 15) { return [pscustomobject]@{ Accepted = $true; Protocol = 0; Failure = 0 } }
+            $value = [BitConverter]::ToInt32($body, 11)
+            if ($body[7] -eq 0x02) { return [pscustomobject]@{ Accepted = $true; Protocol = $value; Failure = 0 } }
+            if ($body[7] -eq 0x03) { return [pscustomobject]@{ Accepted = $false; Protocol = -1; Failure = $value } }
+            throw "The server sent an unknown negotiation answer ($($body[7]))."
+        }
+
+        function Test-RdpProtocol([string]$HostName, [int]$Port, [int]$TimeoutMs, [int]$Protocols) {
+            $c = Connect-Rdp -HostName $HostName -Port $Port -TimeoutMs $TimeoutMs
+            try { return Send-NegotiationRequest -Stream $c.Stream -Protocols $Protocols }
+            finally { $c.Stream.Dispose(); $c.Client.Dispose() }
+        }
+
+        function Get-RdpTlsCertificate([string]$HostName, [int]$Port, [int]$TimeoutMs) {
+            $c = Connect-Rdp -HostName $HostName -Port $Port -TimeoutMs $TimeoutMs
+            $ssl = $null
+            try {
+                $answer = Send-NegotiationRequest -Stream $c.Stream -Protocols 3
+                if (-not $answer.Accepted -or $answer.Protocol -eq 0) { return $null }
+                $callback = [System.Net.Security.RemoteCertificateValidationCallback] { param($s, $cert, $chain, $errors) $true }
+                $ssl = New-Object -TypeName System.Net.Security.SslStream -ArgumentList @($c.Stream, $false, $callback)
+                $protocols = [System.Security.Authentication.SslProtocols]::Tls12
+                foreach ($p in @('Tls13', 'Tls11', 'Tls')) {
+                    if ([enum]::GetNames([System.Security.Authentication.SslProtocols]) -contains $p) { $protocols = $protocols -bor [System.Security.Authentication.SslProtocols]$p }
+                }
+                $ssl.AuthenticateAsClient($HostName, $null, $protocols, $false)
+                $cert = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList @(, $ssl.RemoteCertificate)
+                $version = switch -Regex ($ssl.SslProtocol.ToString()) { '^Tls13$' { 'TLS 1.3' } '^Tls12$' { 'TLS 1.2' } '^Tls11$' { 'TLS 1.1' } '^Tls$' { 'TLS 1.0' } default { $_ } }
+                return [pscustomobject]@{ Certificate = $cert; TlsVersion = $version }
+            }
+            finally {
+                if ($ssl) { $ssl.Dispose() }
+                $c.Stream.Dispose(); $c.Client.Dispose()
+            }
+        }
+
+        function Get-NetworkListener([string]$Target, [int]$Port, [int]$TimeoutMs) {
+            $row = New-ListenerRow -Computer $Target -Listener "${Target}:$Port" -Port $Port -Mode 'Network'
+            $f = New-Object -TypeName 'System.Collections.Generic.List[object]'
+            $failure = @{ 1 = 'TLS required'; 2 = 'TLS not allowed'; 3 = 'no certificate on the server'; 4 = 'inconsistent flags'; 5 = 'NLA required'; 6 = 'TLS with user authentication required' }
+
+            # Which security layers does the listener accept? Ask for each on its own connection.
+            $rdpOnly = Test-RdpProtocol -HostName $Target -Port $Port -TimeoutMs $TimeoutMs -Protocols 0
+            $tls = Test-RdpProtocol -HostName $Target -Port $Port -TimeoutMs $TimeoutMs -Protocols 1
+            $rdpAllowed = $rdpOnly.Accepted -and $rdpOnly.Protocol -eq 0
+            # A server that does not allow TLS either refuses it or answers with the RDP Security Layer (protocol 0).
+            $tlsAllowed = ($tls.Accepted -and $tls.Protocol -ne 0) -or $tls.Failure -eq 5
+            $row.NlaRequired = (-not $tls.Accepted -and $tls.Failure -eq 5) -or (-not $rdpOnly.Accepted -and $rdpOnly.Failure -eq 5)
+            if (-not $row.NlaRequired -and -not $tls.Accepted -and -not $rdpOnly.Accepted) { $row.NlaRequired = $null }
+
+            if (-not $tlsAllowed -and -not $rdpAllowed) {
+                $reason = if ($failure.ContainsKey([int]$tls.Failure)) { $failure[[int]$tls.Failure] } else { "code $($tls.Failure)" }
+                throw "The listener refused both TLS and the RDP Security Layer ($reason)."
+            }
+            $row.SecurityLayer = if (-not $tlsAllowed) { 'RDP' } elseif ($rdpAllowed) { 'Negotiate' } else { 'TLS' }
+            if ($row.SecurityLayer -eq 'RDP') {
+                $f.Add(@('High', 'The listener only uses the RDP Security Layer, so TLS and the certificate are not used. Clients can not check the server.'))
+                return (Complete-Row -Row $row -Findings $f)
+            }
+            if ($row.SecurityLayer -eq 'Negotiate') { $f.Add(@('Low', 'The listener still accepts the RDP Security Layer from clients that do not ask for TLS.')) }
+            if ($row.NlaRequired -eq $false) { $f.Add(@('Low', 'Network Level Authentication (NLA) is not required.')) }
+
+            $tlsResult = Get-RdpTlsCertificate -HostName $Target -Port $Port -TimeoutMs $TimeoutMs
+            if (-not $tlsResult) { throw 'The listener accepted TLS on its own but not when CredSSP was offered as well.' }
+            $row.TlsVersion = $tlsResult.TlsVersion
+            $names = if ($Target -as [System.Net.IPAddress]) { @() } else { @($Target) }
+            Add-CertificateFindings -Row $row -Cert $tlsResult.Certificate -HostNames $names -CheckPrivateKey $false -Findings $f
+            return (Complete-Row -Row $row -Findings $f)
+        }
+
+        if ($Options['Mode'] -eq 'Network') {
+            foreach ($t in @($Options['Targets'])) {
+                try { $listeners.Add((Get-NetworkListener -Target $t -Port ([int]$Options['Port']) -TimeoutMs (1000 * [int]$Options['TimeoutSeconds']))) }
+                catch {
+                    $msg = $_.Exception.GetBaseException().Message
+                    $errors.Add("${t}: $msg")
+                }
+            }
+        }
+        else {
+            $isAdmin = $true
+            try {
+                $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+                $isAdmin = (New-Object -TypeName System.Security.Principal.WindowsPrincipal -ArgumentList @(, $identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            }
+            catch { $isAdmin = $true }
+            if (-not $isAdmin) { $errors.Add("The session is not running with administrator rights on $env:COMPUTERNAME.") }
+            else {
+                try { Get-ConfiguredListeners }
+                catch { $errors.Add($_.Exception.Message) }
+            }
+        }
+        $out.Listeners = $listeners.ToArray()
+        $out.Warnings = @($warnings | Select-Object -Unique)
+        $out.Errors = $errors.ToArray()
+        return $out
+    }
+    #endregion
+}
+
+process {
+    if ($cancelled) { return }
+    foreach ($c in @($ComputerName)) { if ($c) { $targets.Add($c.Trim()) } }
+}
+
+end {
+    if ($cancelled) { return }
+    $list = @($targets | Select-Object -Unique)
+
+    $columns = @('ComputerName', 'Listener', 'Port', 'Mode', 'CertificateSource', 'Template', 'SecurityLayer', 'NlaRequired', 'TlsVersion',
+        'Thumbprint', 'Subject', 'Issuer', 'SelfSigned', 'NotBefore', 'NotAfter', 'DaysLeft', 'KeyAlgorithm', 'KeySize', 'SignatureAlgorithm',
+        'DnsNames', 'EnhancedKeyUsage', 'Severity', 'Findings')
+    $display = New-Object -TypeName System.Management.Automation.PSPropertySet -ArgumentList @('DefaultDisplayPropertySet', [string[]]@('ComputerName', 'Listener', 'Severity', 'Subject', 'NotAfter', 'DaysLeft', 'Thumbprint', 'Findings'))
+    $standard = [System.Management.Automation.PSMemberInfo[]]@($display)
+
+    if ($Network) {
+        if ($list.Count -eq 0) { $list = @('localhost') }
+        $results = @(& $Worker -Options @{ Mode = 'Network'; Targets = $list; Port = $Port; TimeoutSeconds = $TimeoutSeconds; WarningDays = $WarningDays })
+    }
+    elseif ($list.Count -eq 0) {
+        $results = @(& $Worker -Options @{ Mode = 'Configuration'; WarningDays = $WarningDays })
+    }
+    else {
+        $icm = @{
+            ComputerName  = $list
+            ScriptBlock   = $Worker
+            ArgumentList  = @(, @{ Mode = 'Configuration'; WarningDays = $WarningDays })
+            ErrorAction   = 'SilentlyContinue'
+            ErrorVariable = 'icmErrors'
+        }
+        if ($Credential) { $icm.Credential = $Credential }
+        if ($UseSSL) { $icm.UseSSL = $true }
+        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
+        $results = @(Invoke-Command @icm)
+        foreach ($e in $icmErrors) {
+            $target = if ($e.TargetObject) { $e.TargetObject } else { 'remoting' }
+            Write-Error -Message "${target}: $($e.Exception.Message)" -ErrorAction $serverErrorAction
+        }
+    }
+
+    foreach ($r in $results) {
+        $source = if ($r.PSObject.Properties['PSComputerName'] -and $r.PSComputerName) { $r.PSComputerName } else { $r.ComputerName }
+        foreach ($w in @($r.Warnings)) { Write-Warning -Message "${source}: $w" }
+        foreach ($e in @($r.Errors)) {
+            $text = if ($Network) { $e } else { "${source}: $e" }
+            Write-Error -Message $text -ErrorAction $serverErrorAction
+        }
+        foreach ($l in @($r.Listeners)) {
+            $o = $l | Select-Object -Property $columns
+            $o.PSObject.TypeNames.Insert(0, 'ServerGuard.RdpCertificate')
+            Add-Member -InputObject $o -MemberType MemberSet -Name PSStandardMembers -Value $standard -Force
+            $o
+        }
+    }
+}

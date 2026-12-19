@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>ServerGuard.IisBindingUpdate</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.IisBindingUpdate</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Site</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Binding</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Action</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Before</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Now</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Site</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Binding</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Action</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Before</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Now</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>

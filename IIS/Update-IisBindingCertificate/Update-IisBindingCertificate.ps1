@@ -1,4 +1,4 @@
-# This file is generated from Module/WindowsAdminScripts/Public/IIS/Update-IisBindingCertificate.ps1 by Module/build.ps1.
+# This file is generated from Module/ServerGuard/Public/IIS/Update-IisBindingCertificate.ps1 by Module/build.ps1.
 # Don't edit it here. Make the change in the module and run the build again.
 
 <#
@@ -145,7 +145,7 @@ param(
 
 begin {
 
-#region Shared helpers (from Module/WindowsAdminScripts/Private)
+#region Shared helpers (from Module/ServerGuard/Private)
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
     # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
@@ -240,7 +240,7 @@ function Register-OutputFormat {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
-        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
@@ -276,13 +276,13 @@ function Write-ResultLog {
 }
 
 $OutputFormats = @{
-    'WindowsAdminScripts.IisBindingUpdate' = @'
+    'ServerGuard.IisBindingUpdate' = @'
 <?xml version="1.0" encoding="utf-8"?>
 <Configuration>
     <ViewDefinitions>
         <View>
-            <Name>WindowsAdminScripts.IisBindingUpdate</Name>
-            <ViewSelectedBy><TypeName>WindowsAdminScripts.IisBindingUpdate</TypeName></ViewSelectedBy>
+            <Name>ServerGuard.IisBindingUpdate</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.IisBindingUpdate</TypeName></ViewSelectedBy>
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
@@ -316,7 +316,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $accepted = Confirm-Disclaimer -Accepted:$AcceptDisclaimer
-Register-OutputFormat -TypeName 'WindowsAdminScripts.IisBindingUpdate'
+Register-OutputFormat -TypeName 'ServerGuard.IisBindingUpdate'
 if (-not $accepted) { return }
 # What to change: one entry per old certificate, server and filter, from the parameters or the pipeline.
 $requests = New-Object -TypeName 'System.Collections.Generic.List[object]'
@@ -799,7 +799,7 @@ end {
     if (-not $PSCmdlet.ShouldProcess($targetsText, "Move $count HTTPS bindings from certificate $($olds -join ', ') to $NewThumbprint")) {
         if ($PassThru) {
             foreach ($r in $discovered.Results) {
-                foreach ($b in @($r.Bindings)) { [pscustomobject]@{ PSTypeName = 'WindowsAdminScripts.IisBindingUpdate'; ComputerName = $r.ComputerName; Site = $b.Site; Binding = $b.Binding; HostName = $b.HostName; Action = $b.Action; Before = $b.Before; Now = $b.Now } }
+                foreach ($b in @($r.Bindings)) { [pscustomobject]@{ PSTypeName = 'ServerGuard.IisBindingUpdate'; ComputerName = $r.ComputerName; Site = $b.Site; Binding = $b.Binding; HostName = $b.HostName; Action = $b.Action; Before = $b.Before; Now = $b.Now } }
             }
         }
         return
@@ -812,7 +812,7 @@ end {
         if ($r.Imported) { Write-Host -Object "$($r.ComputerName): the new certificate was imported." }
         if ($r.Backup) { Write-Host -Object "$($r.ComputerName): backup in $($r.Backup)" }
         foreach ($w in $r.Warnings) { Write-Host -Object "$($r.ComputerName): $w" -ForegroundColor DarkYellow }
-        foreach ($b in @($r.Bindings)) { $rows.Add([pscustomobject]@{ PSTypeName = 'WindowsAdminScripts.IisBindingUpdate'; ComputerName = $r.ComputerName; Site = $b.Site; Binding = $b.Binding; HostName = $b.HostName; Action = $b.Action; Before = $b.Before; Now = $b.Now }) }
+        foreach ($b in @($r.Bindings)) { $rows.Add([pscustomobject]@{ PSTypeName = 'ServerGuard.IisBindingUpdate'; ComputerName = $r.ComputerName; Site = $b.Site; Binding = $b.Binding; HostName = $b.HostName; Action = $b.Action; Before = $b.Before; Now = $b.Now }) }
     }
     if (-not $LogFolder) { $LogFolder = Join-Path -Path (Get-Location).Path -ChildPath 'IisCertificateUpdateLogs' }
     $logFile = Write-ResultLog -Path $LogFolder -BaseName 'IisCertificateUpdate' -Stamp $stamp -Rows $rows.ToArray() -Property ComputerName, Site, Binding, HostName, Action, Before, Now

@@ -1,4 +1,4 @@
-# This file is generated from Module/WindowsAdminScripts/Public/DotNet/Get-DotNetCompatibility.ps1 by Module/build.ps1.
+# This file is generated from Module/ServerGuard/Public/DotNet/Get-DotNetCompatibility.ps1 by Module/build.ps1.
 # Don't edit it here. Make the change in the module and run the build again.
 
 <#
@@ -148,7 +148,7 @@ param (
     [switch]$AcceptDisclaimer
 )
 
-#region Shared helpers (from Module/WindowsAdminScripts/Private)
+#region Shared helpers (from Module/ServerGuard/Private)
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
     # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in

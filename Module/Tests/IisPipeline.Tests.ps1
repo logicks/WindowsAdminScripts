@@ -3,19 +3,19 @@
 # real server is covered by the IIS test scripts.
 
 BeforeAll {
-    $moduleManifest = Join-Path -Path $PSScriptRoot -ChildPath '..\WindowsAdminScripts\WindowsAdminScripts.psd1'
+    $moduleManifest = Join-Path -Path $PSScriptRoot -ChildPath '..\ServerGuard\ServerGuard.psd1'
     Import-Module -Name $moduleManifest -Force -DisableNameChecking
 
     function New-Thumbprint([string]$Char) { return ($Char * 40) }
 }
 
 AfterAll {
-    Remove-Module -Name WindowsAdminScripts -Force -ErrorAction SilentlyContinue
+    Remove-Module -Name ServerGuard -Force -ErrorAction SilentlyContinue
 }
 
 Describe 'Get-IisApplication' {
     BeforeAll {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith {
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith {
             $results = foreach ($c in @(if ($ComputerName) { $ComputerName } else { 'LOCAL' })) {
                 [pscustomobject]@{
                     ComputerName = $c; Error = ''; Warnings = @()
@@ -32,13 +32,13 @@ Describe 'Get-IisApplication' {
     It 'returns one typed object per application with the server name' {
         $apps = @(Get-IisApplication -ComputerName WEB01, WEB02 -AcceptDisclaimer)
         $apps.Count | Should -Be 4
-        $apps[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.IisApplication'
+        $apps[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.IisApplication'
         @($apps | Where-Object { $_.ComputerName -eq 'WEB02' }).Count | Should -Be 2
     }
 
     It 'makes one remoting call for all piped server names' {
         $null = 'WEB01', 'WEB02', 'WEB03' | Get-IisApplication -AcceptDisclaimer
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { @($ComputerName).Count -eq 3 }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { @($ComputerName).Count -eq 3 }
     }
 
     It 'filters by site with wildcards' {
@@ -48,7 +48,7 @@ Describe 'Get-IisApplication' {
     }
 
     It 'reports servers that failed or did not answer as errors and still returns the rest' {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith {
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith {
             [pscustomobject]@{
                 Results = @([pscustomobject]@{ ComputerName = 'WEB01'; Error = 'not admin'; Warnings = @(); Applications = @() })
                 Missing = @('WEB02')
@@ -63,7 +63,7 @@ Describe 'Get-IisApplication' {
 
 Describe 'Get-IisBindingCertificate' {
     BeforeAll {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith {
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith {
             $results = foreach ($c in @(if ($ComputerName) { $ComputerName } else { 'LOCAL' })) {
                 [pscustomobject]@{
                     ComputerName = $c; Error = ''; Warnings = @()
@@ -80,7 +80,7 @@ Describe 'Get-IisBindingCertificate' {
     It 'returns typed binding objects that keep their findings' {
         $b = @(Get-IisBindingCertificate -ComputerName WEB01 -AcceptDisclaimer)
         $b.Count | Should -Be 2
-        $b[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.IisBindingCertificate'
+        $b[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.IisBindingCertificate'
         $b[0].ComputerName | Should -Be 'WEB01'
         @($b | Where-Object { $_.Site -eq 'Shop' })[0].Findings | Should -Contain 'Medium: expires in 10 days'
     }
@@ -94,7 +94,7 @@ Describe 'Get-IisBindingCertificate' {
         $b.Count | Should -Be 2
         ($b | Where-Object { $_.ComputerName -eq 'WEB01' }).Site | Should -Be 'Shop'
         ($b | Where-Object { $_.ComputerName -eq 'WEB02' }).Site | Should -Be 'Intranet'
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { @($ComputerName).Count -eq 2 }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { @($ComputerName).Count -eq 2 }
     }
 
     It 'writes no files of its own' {
@@ -108,7 +108,7 @@ Describe 'Get-IisBindingCertificate' {
 Describe 'Update-IisBindingCertificate' {
     BeforeAll {
         # Discover finds every binding the filter allows that uses the old certificate. Apply reports it updated.
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith {
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith {
             $results = foreach ($c in @(if ($ComputerName) { $ComputerName } else { 'LOCAL' })) {
                 $action = if ($Options.Mode -eq 'Apply') { 'Updated' } else { 'Will update' }
                 $rows = foreach ($b in @('Shop|*:443:shop', 'Intranet|*:443:')) {
@@ -128,9 +128,9 @@ Describe 'Update-IisBindingCertificate' {
     It 'keeps working with parameters only' {
         $rows = @(Update-IisBindingCertificate -ComputerName WEB01 -OldThumbprint $old -NewThumbprint $new -LogFolder $TestDrive -Confirm:$false -AcceptDisclaimer 6>$null)
         $rows.Count | Should -Be 2
-        $rows[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.IisBindingUpdate'
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Discover' }
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' }
+        $rows[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.IisBindingUpdate'
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Discover' }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' }
     }
 
     It 'writes a CSV audit log of the change' {
@@ -143,7 +143,7 @@ Describe 'Update-IisBindingCertificate' {
 
     It 'changes nothing with -WhatIf' {
         $null = Update-IisBindingCertificate -ComputerName WEB01 -OldThumbprint $old -NewThumbprint $new -WhatIf -AcceptDisclaimer 6>$null
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 0 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 0 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' }
     }
 
     It 'returns the bindings that would change with -WhatIf -PassThru' {
@@ -160,7 +160,7 @@ Describe 'Update-IisBindingCertificate' {
         $rows = @($piped | Update-IisBindingCertificate -NewThumbprint $new -LogFolder $TestDrive -Confirm:$false -AcceptDisclaimer 6>$null)
         $rows.Count | Should -Be 2
         @($rows | Where-Object { $_.Site -eq 'Intranet' }).Count | Should -Be 0
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
             $Options.Mode -eq 'Discover' -and @($ComputerName).Count -eq 2 -and @($Options.Bindings) -contains 'Shop|*:443:shop'
         }
     }
@@ -173,19 +173,19 @@ Describe 'Update-IisBindingCertificate' {
         )
         $rows = @($piped | Update-IisBindingCertificate -NewThumbprint $new -LogFolder $TestDrive -Confirm:$false -AcceptDisclaimer 6>$null)
         $rows.Count | Should -Be 2
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 2 -Exactly -ParameterFilter { $Options.Mode -eq 'Discover' }
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 2 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 2 -Exactly -ParameterFilter { $Options.Mode -eq 'Discover' }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 2 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' }
     }
 
     It 'skips piped bindings that already use the new certificate' {
         $piped = [pscustomobject]@{ ComputerName = 'WEB01'; Site = 'Shop'; Binding = '*:443:shop'; Thumbprint = $new }
         $null = $piped | Update-IisBindingCertificate -NewThumbprint $new -Confirm:$false -AcceptDisclaimer -WarningVariable w -WarningAction SilentlyContinue 6>$null
         @($w).Count | Should -Be 1
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 0 -Exactly
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 0 -Exactly
     }
 
     It 'changes nothing anywhere when one server fails the check' {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith {
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith {
             [pscustomobject]@{
                 Results = @(
                     [pscustomobject]@{ ComputerName = 'WEB01'; Error = ''; Warnings = @(); Bindings = @([pscustomobject]@{ Site = 'Shop'; Binding = '*:443:shop'; HostName = ''; Action = 'Will update'; Before = ''; Now = '' }); Certificate = ''; Imported = $false; Backup = '' }
@@ -195,7 +195,7 @@ Describe 'Update-IisBindingCertificate' {
             }
         } -ParameterFilter { $Options.Mode -eq 'Discover' }
         { Update-IisBindingCertificate -ComputerName WEB01, WEB02 -OldThumbprint $old -NewThumbprint $new -Confirm:$false -AcceptDisclaimer 6>$null } | Should -Throw '*Nothing was changed*'
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 0 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 0 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' }
     }
 }
 
@@ -209,13 +209,13 @@ Describe 'Standalone scripts' {
         $root = Join-Path -Path $PSScriptRoot -ChildPath '..\..'
         $left = @(Get-ChildItem -Path $root -Filter '*.ps1' -Recurse | Where-Object { $_.FullName -notmatch '\\Module\\' } | Select-String -Pattern '^\s*#@include\s' | ForEach-Object { "$($_.Filename):$($_.LineNumber)" })
         $left | Should -BeNullOrEmpty
-        $module = @(Get-Command -Module WindowsAdminScripts -CommandType Function | Where-Object { $_.Definition -match '(?m)^\s*#@include\s' } | ForEach-Object { $_.Name })
+        $module = @(Get-Command -Module ServerGuard -CommandType Function | Where-Object { $_.Definition -match '(?m)^\s*#@include\s' } | ForEach-Object { $_.Name })
         $module | Should -BeNullOrEmpty
     }
 
     It 'carry the table view for the objects they return' {
         $script = Join-Path -Path $PSScriptRoot -ChildPath '..\..\IIS\Get-IisBindingCertificate\Get-IisBindingCertificate.ps1'
-        (Get-Content -LiteralPath $script -Raw) | Should -Match "'WindowsAdminScripts.IisBindingCertificate' = @'"
+        (Get-Content -LiteralPath $script -Raw) | Should -Match "'ServerGuard.IisBindingCertificate' = @'"
     }
 }
 
@@ -232,7 +232,7 @@ Describe 'Register-OutputFormat in standalone scripts' {
                 . ([scriptblock]::Create($fn + [Environment]::NewLine + $of))
                 Register-OutputFormat -TypeName @($OutputFormats.Keys)
             }
-            [bool](Get-FormatData -TypeName 'WindowsAdminScripts.IisBindingCertificate') -and [bool](Get-FormatData -TypeName 'WindowsAdminScripts.IisBindingUpdate')
+            [bool](Get-FormatData -TypeName 'ServerGuard.IisBindingCertificate') -and [bool](Get-FormatData -TypeName 'ServerGuard.IisBindingUpdate')
         } -ArgumentList (Resolve-Path -Path (Join-Path -Path $PSScriptRoot -ChildPath '..\..')).Path
         $result = $job | Wait-Job | Receive-Job
         $job | Remove-Job

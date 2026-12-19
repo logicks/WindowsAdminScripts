@@ -2,7 +2,7 @@
 # The remoting call (Invoke-RemoteWorker) is replaced with canned results, so the tests run anywhere.
 
 BeforeAll {
-    Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath '..\WindowsAdminScripts\WindowsAdminScripts.psd1') -Force -DisableNameChecking
+    Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath '..\ServerGuard\ServerGuard.psd1') -Force -DisableNameChecking
 
     $script:fakeWorker = {
         param($ComputerName, $Options)
@@ -30,25 +30,25 @@ BeforeAll {
 }
 
 AfterAll {
-    Remove-Module -Name WindowsAdminScripts -Force -ErrorAction SilentlyContinue
+    Remove-Module -Name ServerGuard -Force -ErrorAction SilentlyContinue
 }
 
 Describe 'Report commands' {
     BeforeEach {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
     }
 
     It 'Test-AspNetHardening returns typed findings, filtered by -MinimumSeverity' {
         $all = @(Test-AspNetHardening -ComputerName WEB01 -AcceptDisclaimer)
         $all.Count | Should -Be 3
-        $all[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.AspNetHardeningFinding'
+        $all[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.AspNetHardeningFinding'
         $all[0].Severity | Should -Be 'High'
         @(Test-AspNetHardening -ComputerName WEB01 -MinimumSeverity Medium -AcceptDisclaimer).Count | Should -Be 1
     }
 
     It 'Test-AspNetHardening checks only the folders of piped applications' {
         $null = [pscustomobject]@{ ComputerName = 'WEB01'; PhysicalPath = 'C:\inetpub\Shop' }, [pscustomobject]@{ ComputerName = 'WEB02'; PhysicalPath = 'C:\inetpub\Shop' } | Test-AspNetHardening -AcceptDisclaimer
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { @($ComputerName).Count -eq 2 -and @($Options.Path) -eq @('C:\inetpub\Shop') }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { @($ComputerName).Count -eq 2 -and @($Options.Path) -eq @('C:\inetpub\Shop') }
     }
 
     It 'Test-AspNetHardening ends with an error with -FailOnSeverity' {
@@ -58,15 +58,15 @@ Describe 'Report commands' {
     It 'Test-IisTlsConfig returns one typed object per setting for each piped server' {
         $rows = @('WEB01', 'WEB02' | Test-IisTlsConfig -AcceptDisclaimer)
         $rows.Count | Should -Be 4
-        $rows[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.IisTlsSetting'
+        $rows[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.IisTlsSetting'
         @($rows | Where-Object { $_.Severity -eq 'High' }).Count | Should -Be 2
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly
     }
 
     It 'Get-AppPoolIdentityReport returns one typed object per pool' {
         $pools = @(Get-AppPoolIdentityReport -ComputerName WEB01 -AcceptDisclaimer)
         $pools.Count | Should -Be 2
-        $pools[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.AppPoolIdentity'
+        $pools[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.AppPoolIdentity'
         $pools[0].Pool | Should -Be 'Shop'
         $pools[0].Findings | Should -Contain 'High: runs as LocalSystem'
     }

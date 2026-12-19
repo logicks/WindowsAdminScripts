@@ -1,4 +1,4 @@
-# This file is generated from Module/WindowsAdminScripts/Public/PKI/Find-OrphanedCertificate.ps1 by Module/build.ps1.
+# This file is generated from Module/ServerGuard/Public/PKI/Find-OrphanedCertificate.ps1 by Module/build.ps1.
 # Don't edit it here. Make the change in the module and run the build again.
 
 <#
@@ -99,7 +99,7 @@ param(
 
 begin {
 
-#region Shared helpers (from Module/WindowsAdminScripts/Private)
+#region Shared helpers (from Module/ServerGuard/Private)
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
     # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
@@ -146,7 +146,7 @@ function Register-OutputFormat {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
-        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
@@ -155,13 +155,13 @@ function Register-OutputFormat {
 }
 
 $OutputFormats = @{
-    'WindowsAdminScripts.OrphanedCertificate' = @'
+    'ServerGuard.OrphanedCertificate' = @'
 <?xml version="1.0" encoding="utf-8"?>
 <Configuration>
     <ViewDefinitions>
         <View>
-            <Name>WindowsAdminScripts.OrphanedCertificate</Name>
-            <ViewSelectedBy><TypeName>WindowsAdminScripts.OrphanedCertificate</TypeName></ViewSelectedBy>
+            <Name>ServerGuard.OrphanedCertificate</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.OrphanedCertificate</TypeName></ViewSelectedBy>
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
@@ -193,9 +193,9 @@ $OutputFormats = @{
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
-    Register-OutputFormat -TypeName 'WindowsAdminScripts.OrphanedCertificate'
+    Register-OutputFormat -TypeName 'ServerGuard.OrphanedCertificate'
 
-    $OutputTypeName = 'WindowsAdminScripts.OrphanedCertificate'
+    $OutputTypeName = 'ServerGuard.OrphanedCertificate'
     Update-TypeData -TypeName $OutputTypeName -DefaultDisplayPropertySet ComputerName, Status, Thumbprint, Subject -Force
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 

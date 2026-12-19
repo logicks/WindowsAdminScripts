@@ -1,4 +1,4 @@
-# This file is generated from Module/WindowsAdminScripts/Public/IIS/Get-IisBindingCertificate.ps1 by Module/build.ps1.
+# This file is generated from Module/ServerGuard/Public/IIS/Get-IisBindingCertificate.ps1 by Module/build.ps1.
 # Don't edit it here. Make the change in the module and run the build again.
 
 <#
@@ -105,7 +105,7 @@ param(
 
 begin {
 
-#region Shared helpers (from Module/WindowsAdminScripts/Private)
+#region Shared helpers (from Module/ServerGuard/Private)
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
     # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
@@ -200,7 +200,7 @@ function Register-OutputFormat {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
-        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
@@ -209,13 +209,13 @@ function Register-OutputFormat {
 }
 
 $OutputFormats = @{
-    'WindowsAdminScripts.IisBindingCertificate' = @'
+    'ServerGuard.IisBindingCertificate' = @'
 <?xml version="1.0" encoding="utf-8"?>
 <Configuration>
     <ViewDefinitions>
         <View>
-            <Name>WindowsAdminScripts.IisBindingCertificate</Name>
-            <ViewSelectedBy><TypeName>WindowsAdminScripts.IisBindingCertificate</TypeName></ViewSelectedBy>
+            <Name>ServerGuard.IisBindingCertificate</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.IisBindingCertificate</TypeName></ViewSelectedBy>
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>Severity</Label></TableColumnHeader>
@@ -255,7 +255,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $accepted = Confirm-Disclaimer -Accepted:$AcceptDisclaimer
-Register-OutputFormat -TypeName 'WindowsAdminScripts.IisBindingCertificate'
+Register-OutputFormat -TypeName 'ServerGuard.IisBindingCertificate'
 # Computer name -> the sites piped in for it. An empty list means every site.
 $targets = [ordered]@{}
 
@@ -592,7 +592,7 @@ end {
         foreach ($b in @($r.Bindings | Sort-Object -Property Site, Binding)) {
             if ($sites.Count -gt 0 -and -not @($sites | Where-Object { $b.Site -like $_ }).Count) { continue }
             $row = [pscustomobject]@{
-                PSTypeName = 'WindowsAdminScripts.IisBindingCertificate'
+                PSTypeName = 'ServerGuard.IisBindingCertificate'
                 ComputerName = $r.ComputerName; Site = $b.Site; Binding = $b.Binding; HostName = $b.HostName; Sni = $b.Sni; Ccs = $b.Ccs
                 Severity = $b.Severity; Thumbprint = $b.Thumbprint; Subject = $b.Subject; Issuer = $b.Issuer; NotAfter = $b.NotAfter
                 DaysLeft = $b.DaysLeft; KeyAlgorithm = $b.KeyAlgorithm; KeySize = $b.KeySize; Signature = $b.Signature; Findings = @($b.Findings)

@@ -1,4 +1,4 @@
-# This file is generated from Module/WindowsAdminScripts/Public/IIS/Get-AppPoolIdentityReport.ps1 by Module/build.ps1.
+# This file is generated from Module/ServerGuard/Public/IIS/Get-AppPoolIdentityReport.ps1 by Module/build.ps1.
 # Don't edit it here. Make the change in the module and run the build again.
 
 <#
@@ -79,7 +79,7 @@ param(
 
 begin {
 
-#region Shared helpers (from Module/WindowsAdminScripts/Private)
+#region Shared helpers (from Module/ServerGuard/Private)
 function Confirm-Disclaimer {
     # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
     # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
@@ -174,7 +174,7 @@ function Register-OutputFormat {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
-        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
@@ -183,13 +183,13 @@ function Register-OutputFormat {
 }
 
 $OutputFormats = @{
-    'WindowsAdminScripts.AppPoolIdentity' = @'
+    'ServerGuard.AppPoolIdentity' = @'
 <?xml version="1.0" encoding="utf-8"?>
 <Configuration>
     <ViewDefinitions>
         <View>
-            <Name>WindowsAdminScripts.AppPoolIdentity</Name>
-            <ViewSelectedBy><TypeName>WindowsAdminScripts.AppPoolIdentity</TypeName></ViewSelectedBy>
+            <Name>ServerGuard.AppPoolIdentity</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.AppPoolIdentity</TypeName></ViewSelectedBy>
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
@@ -229,7 +229,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $accepted = Confirm-Disclaimer -Accepted:$AcceptDisclaimer
-Register-OutputFormat -TypeName 'WindowsAdminScripts.AppPoolIdentity'
+Register-OutputFormat -TypeName 'ServerGuard.AppPoolIdentity'
 # Computer name -> the paths piped in for it. An empty list means automatic discovery.
 $targets = [ordered]@{}
 $severityRank = @{ '' = 0; Info = 1; Low = 2; Medium = 3; High = 4 }
@@ -474,7 +474,7 @@ end {
             if (@($r.AdminGroups).Count -gt 0) { Write-Warning -Message "$($r.ComputerName): groups in the local Administrators group (their members were not checked): $($r.AdminGroups -join ', ')" }
             foreach ($x in @($r.Pools | Sort-Object -Property @{ Expression = { $severityRank[$_.Severity] }; Descending = $true }, Pool)) {
                 $output.Add([pscustomobject]@{
-                    PSTypeName = 'WindowsAdminScripts.AppPoolIdentity'
+                    PSTypeName = 'ServerGuard.AppPoolIdentity'
                     ComputerName = $r.ComputerName; Server = $x.Server; Pool = $x.Pool; Severity = $x.Severity; IdentityType = $x.IdentityType; Account = $x.Account
                     Runtime = $x.Runtime; Pipeline = $x.Pipeline; Enable32Bit = $x.Enable32Bit; LoadUserProfile = $x.LoadUserProfile; Apps = @($x.Apps); Findings = @($x.Findings)
                 })

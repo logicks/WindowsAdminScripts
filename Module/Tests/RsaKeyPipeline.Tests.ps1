@@ -3,7 +3,7 @@
 # admin rights.
 
 BeforeAll {
-    Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath '..\WindowsAdminScripts\WindowsAdminScripts.psd1') -Force -DisableNameChecking
+    Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath '..\ServerGuard\ServerGuard.psd1') -Force -DisableNameChecking
 
     $script:fakeWorker = {
         param($ComputerName, $Options)
@@ -48,23 +48,23 @@ BeforeAll {
 }
 
 AfterAll {
-    Remove-Module -Name WindowsAdminScripts -Force -ErrorAction SilentlyContinue
+    Remove-Module -Name ServerGuard -Force -ErrorAction SilentlyContinue
 }
 
 Describe 'Get-ConfigRsaKey' {
     BeforeEach {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
     }
 
     It 'returns one typed object per RSA provider, without reading configuration files' {
         $keys = @(Get-ConfigRsaKey -ComputerName WEB01 -AcceptDisclaimer)
         $keys.Count | Should -Be 2
-        $keys[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.ConfigRsaKey'
+        $keys[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.ConfigRsaKey'
         $default = @($keys | Where-Object { $_.IsDefault })
         $default.Count | Should -Be 1
         $default[0].DefinedIn.Count | Should -Be 2
         $default[0].Readers | Should -Contain 'NT AUTHORITY\SYSTEM'
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.ProvidersOnly }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.ProvidersOnly }
     }
 
     It 'filters by provider name' {
@@ -74,36 +74,36 @@ Describe 'Get-ConfigRsaKey' {
 
 Describe 'Get-ProtectedConfigSection' {
     BeforeEach {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
     }
 
     It 'returns one typed object per encrypted section with its key size' {
         $sections = @(Get-ProtectedConfigSection -ComputerName WEB01 -AcceptDisclaimer)
         $sections.Count | Should -Be 3
-        $sections[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.ProtectedConfigSection'
+        $sections[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.ProtectedConfigSection'
         @($sections | Where-Object { $_.KeySize -eq 1024 }).Count | Should -Be 1
     }
 
     It 'reads only the folders of piped applications' {
         $null = [pscustomobject]@{ ComputerName = 'WEB01'; PhysicalPath = 'C:\inetpub\Shop' } | Get-ProtectedConfigSection -AcceptDisclaimer
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { @($Options.Path) -eq @('C:\inetpub\Shop') }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { @($Options.Path) -eq @('C:\inetpub\Shop') }
     }
 }
 
 Describe 'Set-ConfigRsaKey' {
     BeforeEach {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
     }
 
     It 'moves only the piped sections, with one key for every server' {
         $rows = @(Get-ProtectedConfigSection -ComputerName WEB01, WEB02 -AcceptDisclaimer | Where-Object { $_.KeySize -eq 1024 } |
             Set-ConfigRsaKey -KeySize 3072 -LogFolder $TestDrive -Confirm:$false 6>$null)
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
             $Options.Mode -eq 'Discover' -and @($ComputerName).Count -eq 2 -and @($Options.Only) -eq @('C:\inetpub\Shop\web.config|connectionStrings')
         }
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'ImportKey' -and @($ComputerName).Count -eq 2 -and $Options.KeyBlob }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'ImportKey' -and @($ComputerName).Count -eq 2 -and $Options.KeyBlob }
         $rows.Count | Should -Be 2
-        $rows[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.ConfigRsaKeyMove'
+        $rows[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.ConfigRsaKeyMove'
         @($rows | Where-Object { $_.Action -eq 'Moved' }).Count | Should -Be 2
         $rows[0].NewProvider | Should -Be 'RsaConfigProvider3072'
         @(Get-ChildItem -Path $TestDrive -Filter 'ConfigRsaKey-*.csv').Count | Should -Be 1
@@ -111,35 +111,35 @@ Describe 'Set-ConfigRsaKey' {
 
     It 'changes nothing with -WhatIf' {
         $null = Set-ConfigRsaKey -ComputerName WEB01 -KeySize 2048 -WhatIf -AcceptDisclaimer 6>$null
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 0 -Exactly -ParameterFilter { $Options.Mode -in 'ImportKey', 'Apply' }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 0 -Exactly -ParameterFilter { $Options.Mode -in 'ImportKey', 'Apply' }
     }
 
     It 'still works with parameters only' {
         $rows = @(Set-ConfigRsaKey -ComputerName WEB01 -KeySize 4096 -ProviderName MyRsa -ContainerName MyKey -LogFolder $TestDrive -Confirm:$false -AcceptDisclaimer 6>$null)
         @($rows | Where-Object { $_.Action -eq 'Moved' }).Count | Should -Be 2
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' -and $Options.ProviderName -eq 'MyRsa' -and @($Options.Only).Count -eq 0 }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' -and $Options.ProviderName -eq 'MyRsa' -and @($Options.Only).Count -eq 0 }
     }
 }
 
 Describe 'Copy-ConfigRsaKey' {
     BeforeEach {
-        Mock -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
+        Mock -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -MockWith { & $fakeWorker -ComputerName $ComputerName -Options $Options }
     }
 
     It 'copies the key of a piped provider to the named targets' -Skip:($PSVersionTable.PSEdition -ne 'Desktop') {
         $rows = @(Get-ConfigRsaKey -ComputerName WEB01 -Provider RsaConfigProvider4096 -AcceptDisclaimer | Copy-ConfigRsaKey -ComputerName WEB03 -LogFolder $TestDrive -Confirm:$false 6>$null)
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Export' -and @($ComputerName) -eq @('WEB01') -and $Options.ProviderName -eq 'RsaConfigProvider4096' }
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Import' -and @($ComputerName) -eq @('WEB03') }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Export' -and @($ComputerName) -eq @('WEB01') -and $Options.ProviderName -eq 'RsaConfigProvider4096' }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Import' -and @($ComputerName) -eq @('WEB03') }
         $rows.Count | Should -Be 1
-        $rows[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.ConfigRsaKeyCopy'
+        $rows[0].PSObject.TypeNames[0] | Should -Be 'ServerGuard.ConfigRsaKeyCopy'
         $rows[0].Action | Should -Be 'Imported'
         @(Get-ChildItem -Path $TestDrive -Filter 'CopyConfigRsaKey-*.csv').Count | Should -Be 1
     }
 
     It 'takes piped server names as the targets' -Skip:($PSVersionTable.PSEdition -ne 'Desktop') {
         $null = 'WEB03', 'WEB04' | Copy-ConfigRsaKey -SourceComputer WEB01 -ContainerName ConfigRsaKey4096 -WhatIf -AcceptDisclaimer 6>$null
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Discover' -and @($ComputerName).Count -eq 2 }
-        Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 0 -Exactly -ParameterFilter { $Options.Mode -eq 'Import' }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Discover' -and @($ComputerName).Count -eq 2 }
+        Should -Invoke -ModuleName ServerGuard -CommandName Invoke-RemoteWorker -Times 0 -Exactly -ParameterFilter { $Options.Mode -eq 'Import' }
     }
 
     It 'refuses two different keys at once' -Skip:($PSVersionTable.PSEdition -ne 'Desktop') {

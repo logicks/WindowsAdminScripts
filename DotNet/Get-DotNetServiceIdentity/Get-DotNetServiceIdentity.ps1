@@ -1,4 +1,4 @@
-# This file is generated from Module/WindowsAdminScripts/Public/DotNet/Get-DotNetServiceIdentity.ps1 by Module/build.ps1.
+# This file is generated from Module/ServerGuard/Public/DotNet/Get-DotNetServiceIdentity.ps1 by Module/build.ps1.
 # Don't edit it here. Make the change in the module and run the build again.
 
 <#
@@ -87,7 +87,7 @@ param(
 
 begin {
 
-#region Shared helpers (from Module/WindowsAdminScripts/Private)
+#region Shared helpers (from Module/ServerGuard/Private)
 function Add-OutputType {
     # Gives each object a type name, so PowerShell shows it with the table view for that type.
     param(
@@ -199,7 +199,7 @@ function Register-OutputFormat {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
-        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'ServerGuard'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
         $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
         if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
@@ -208,13 +208,13 @@ function Register-OutputFormat {
 }
 
 $OutputFormats = @{
-    'WindowsAdminScripts.DotNetServiceIdentity' = @'
+    'ServerGuard.DotNetServiceIdentity' = @'
 <?xml version="1.0" encoding="utf-8"?>
 <Configuration>
     <ViewDefinitions>
         <View>
-            <Name>WindowsAdminScripts.DotNetServiceIdentity</Name>
-            <ViewSelectedBy><TypeName>WindowsAdminScripts.DotNetServiceIdentity</TypeName></ViewSelectedBy>
+            <Name>ServerGuard.DotNetServiceIdentity</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.DotNetServiceIdentity</TypeName></ViewSelectedBy>
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
@@ -248,7 +248,7 @@ $OutputFormats = @{
     $ErrorActionPreference = 'Stop'
 
     $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
-    Register-OutputFormat -TypeName 'WindowsAdminScripts.DotNetServiceIdentity'
+    Register-OutputFormat -TypeName 'ServerGuard.DotNetServiceIdentity'
 
     $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
@@ -513,5 +513,5 @@ process {
 
 end {
     if ($cancelled) { return }
-    Invoke-Worker -Block $Worker -Options @{} | Add-OutputType -TypeName 'WindowsAdminScripts.DotNetServiceIdentity'
+    Invoke-Worker -Block $Worker -Options @{} | Add-OutputType -TypeName 'ServerGuard.DotNetServiceIdentity'
 }
