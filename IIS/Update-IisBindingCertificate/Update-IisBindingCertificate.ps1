@@ -491,11 +491,46 @@ $Worker = {
         }
     }
 
+    function ConvertFrom-NetshSslCert([string[]]$Lines) {
+        # Reads the output of "netsh http show sslcert". The labels are translated, so values are read by
+        # position and pattern: the binding (IP and port, host name and port, or CCS port), the certificate hash,
+        # the application ID, then the certificate store name. Entries are separated by blank lines.
+        $blocks = New-Object -TypeName 'System.Collections.Generic.List[object]'
+        $current = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        foreach ($line in @($Lines) + @('')) {
+            if ([string]::IsNullOrWhiteSpace($line)) {
+                if ($current.Count -gt 0) { $blocks.Add($current.ToArray()); $current.Clear() }
+                continue
+            }
+            if ($line -match '^\s{2,}\S.*?:\s') { $current.Add(($line -split ':\s', 2)[1].Trim()) }
+        }
+        foreach ($values in $blocks) {
+            $hashIndex = -1
+            for ($k = 0; $k -lt $values.Count; $k++) { if ($values[$k] -match '^[0-9A-Fa-f]{40,}$') { $hashIndex = $k; break } }
+            if ($hashIndex -lt 1) { continue }
+            $appId = if ($values.Count -gt $hashIndex + 1 -and $values[$hashIndex + 1] -match '^\{[0-9A-Fa-f-]{36}\}$') { $values[$hashIndex + 1] } else { '' }
+            $store = if ($values.Count -gt $hashIndex + 2 -and $values[$hashIndex + 2] -match '^[A-Za-z]+$') { $values[$hashIndex + 2] } else { '' }
+            [pscustomobject]@{ Binding = $values[0]; Hash = $values[$hashIndex].ToUpperInvariant(); AppId = $appId; Store = $store }
+        }
+    }
+
+    # The HTTP.sys SSL settings, read once with "netsh http show sslcert" and kept by binding. Newer Windows
+    # versions don't always keep these in the registry, so netsh is the reliable source.
+    $httpSysTable = @{ Loaded = $false; Entries = @{} }
+
+    function Reset-HttpSysTable {
+        # Makes the next Get-HttpSysCertificate read HTTP.sys again, after a change.
+        $httpSysTable.Loaded = $false
+    }
+
     function Get-HttpSysCertificate([object]$Binding) {
-        # Asks HTTP.sys for the SSL setting of the binding, the same as "netsh http show sslcert". Newer Windows
-        # versions don't always keep these in the registry, so netsh is the reliable source. The labels in its
-        # output are translated, so values are read by position and pattern: host or IP and port, certificate
-        # hash, application ID, then certificate store name.
+        # The HTTP.sys SSL setting for an IIS binding: its key (ipport=, hostnameport= or ccs=), certificate hash,
+        # store and application ID.
+        if (-not $httpSysTable.Loaded) {
+            $httpSysTable.Entries = @{}
+            foreach ($e in @(ConvertFrom-NetshSslCert -Lines @(& netsh.exe http show sslcert 2>$null))) { $httpSysTable.Entries[$e.Binding] = $e }
+            $httpSysTable.Loaded = $true
+        }
         $candidates = @()
         if ($Binding.Ccs) { $candidates = @("ccs=$($Binding.Port)") }
         elseif ($Binding.Sni) { $candidates = @("hostnameport=$($Binding.HostName):$($Binding.Port)") }
@@ -505,15 +540,9 @@ $Worker = {
             if ($ip -ne '0.0.0.0' -and $ip -notlike '`[*') { $candidates += "ipport=0.0.0.0:$($Binding.Port)" }
         }
         foreach ($c in $candidates) {
-            $text = @(& netsh.exe http show sslcert $c 2>$null)
-            if ($LASTEXITCODE -ne 0) { continue }
-            $values = @($text | Where-Object { $_ -match '^\s{2,}\S.*?:\s' } | ForEach-Object { ($_ -split ':\s', 2)[1].Trim() })
-            $hashIndex = -1
-            for ($k = 0; $k -lt $values.Count; $k++) { if ($values[$k] -match '^[0-9A-Fa-f]{40,}$') { $hashIndex = $k; break } }
-            if ($hashIndex -lt 0) { continue }
-            $appId = if ($values.Count -gt $hashIndex + 1 -and $values[$hashIndex + 1] -match '^\{[0-9A-Fa-f-]{36}\}$') { $values[$hashIndex + 1] } else { '' }
-            $store = if ($values.Count -gt $hashIndex + 2 -and $values[$hashIndex + 2] -match '^[A-Za-z]+$') { $values[$hashIndex + 2] } else { '' }
-            return [pscustomobject]@{ Key = $c; Hash = $values[$hashIndex].ToUpperInvariant(); Store = $store; AppId = $appId }
+            # The table is keyed by the part after "ipport=", "hostnameport=" or "ccs=".
+            $e = $httpSysTable.Entries[$c.Substring($c.IndexOf('=') + 1)]
+            if ($e) { return [pscustomobject]@{ Key = $c; Hash = $e.Hash; Store = $e.Store; AppId = $e.AppId } }
         }
         return [pscustomobject]@{ Key = $candidates[0]; Hash = ''; Store = ''; AppId = '' }
     }
@@ -564,14 +593,35 @@ $Worker = {
         return $false
     }
 
+    # Checks of a certificate that don't depend on the binding, kept by store and thumbprint, so a certificate
+    # shared by many bindings is opened and its chain built once.
+    $certCheckCache = @{}
+
     function Test-Certificate([string]$Thumbprint, [string]$Store, [string]$HostName, [int]$WarningDays, [object]$Certificate) {
+        $key = if ($Certificate) { '' } else { "$Store\$Thumbprint\$WarningDays" }
+        $check = if ($key) { $certCheckCache[$key] } else { $null }
+        if (-not $check) {
+            $check = Get-CertificateCheck -Thumbprint $Thumbprint -Store $Store -WarningDays $WarningDays -Certificate $Certificate
+            if ($key) { $certCheckCache[$key] = $check }
+        }
+        $r = $check.Result.PSObject.Copy()
+        if ($r.Found -and $HostName -and -not (Test-HostNameMatch -HostName $HostName -Names $r.DnsNames)) {
+            $f = New-Object -TypeName 'System.Collections.Generic.List[object]' -ArgumentList @(, [object[]]$r.Findings)
+            $f.Insert($check.HostIndex, @('Medium', "The host name $HostName is not in the certificate ($($r.DnsNames -join ', '))."))
+            $r.Findings = $f.ToArray()
+        }
+        return $r
+    }
+
+    function Get-CertificateCheck([string]$Thumbprint, [string]$Store, [int]$WarningDays, [object]$Certificate) {
+        # Returns the result and where a host name finding goes in its list of findings.
         $r = [pscustomobject]@{ Found = $false; Subject = ''; Issuer = ''; NotAfter = $null; DaysLeft = $null; KeyAlgorithm = ''; KeySize = 0; Signature = ''; DnsNames = @(); Findings = @() }
         $f = New-Object -TypeName 'System.Collections.Generic.List[object]'
         $cert = if ($Certificate) { $Certificate } else { Get-CertificateFromStore -Thumbprint $Thumbprint -Store $Store }
         if (-not $cert) {
             $f.Add(@('High', "The certificate $Thumbprint is not in the LocalMachine\$Store store."))
             $r.Findings = $f.ToArray()
-            return $r
+            return @{ Result = $r; HostIndex = 0 }
         }
         $r.Found = $true
         $r.Subject = $cert.Subject
@@ -592,7 +642,7 @@ $Worker = {
         elseif ($r.DaysLeft -le $WarningDays) { $f.Add(@('Medium', "The certificate expires in $($r.DaysLeft) days, on $($cert.NotAfter.ToString('yyyy-MM-dd')).")) }
         if ($cert.NotBefore -gt (Get-Date)) { $f.Add(@('High', "The certificate is not valid until $($cert.NotBefore.ToString('yyyy-MM-dd')).")) }
         if (-not $cert.HasPrivateKey) { $f.Add(@('High', 'The certificate has no private key on this server, so HTTPS fails.')) }
-        if ($HostName -and -not (Test-HostNameMatch -HostName $HostName -Names $r.DnsNames)) { $f.Add(@('Medium', "The host name $HostName is not in the certificate ($($r.DnsNames -join ', ')).")) }
+        $hostIndex = $f.Count
         if ($r.Signature -match '(?i)sha1|md5') { $f.Add(@('Medium', "The certificate is signed with $($r.Signature). Browsers reject SHA-1 certificates.")) }
         if ($r.KeyAlgorithm -eq 'RSA' -and $r.KeySize -lt 2048) { $f.Add(@('Medium', "The RSA key is only $($r.KeySize) bits.")) }
         if ($cert.Subject -eq $cert.Issuer) { $f.Add(@('Low', 'The certificate is self-signed, so browsers will not trust it unless it is installed on each client.')) }
@@ -608,7 +658,7 @@ $Worker = {
             finally { $chain.Reset() }
         }
         $r.Findings = $f.ToArray()
-        return $r
+        return @{ Result = $r; HostIndex = $hostIndex }
     }
 
     function Get-Targets {
@@ -706,6 +756,7 @@ $Worker = {
 
             # HTTP.sys: update any SSL setting that still has the old certificate.
             Start-Sleep -Seconds 2
+            Reset-HttpSysTable
             foreach ($t in @($targets | Where-Object { $_.Action -eq 'Updated' })) {
                 $now = Get-HttpSysCertificate -Binding $t.Info
                 if ($now.Hash -eq $New) { continue }
@@ -714,6 +765,7 @@ $Worker = {
                 $result = & netsh.exe http $verb sslcert $now.Key "certhash=$New" "certstorename=$Store" "appid=$appId" 2>&1
                 if ($LASTEXITCODE -ne 0) { $t.Action = "Failed: netsh http $verb sslcert $($now.Key) returned: $(($result | Out-String).Trim())" }
             }
+            Reset-HttpSysTable
             foreach ($t in $targets) {
                 if ($t.Ccs) { continue }
                 $t.Now = (Get-HttpSysCertificate -Binding $t.Info).Hash
