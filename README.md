@@ -46,6 +46,7 @@ Many of them change server configuration, sometimes on several servers at once. 
 | IIS | [Test-MachineKeyExposure.ps1](IIS/Test-MachineKeyExposure) | Checks ASP.NET machine keys against the list of publicly disclosed keys that Microsoft published. |
 | IIS | [Update-IisBindingCertificate.ps1](IIS/Update-IisBindingCertificate) | Replaces a certificate on every IIS HTTPS binding that uses it, on one or more servers. |
 | PKI | [Get-CATemplateDetails.ps1](PKI/Get-CATemplateDetails) | Counts valid issued certificates per template on your ADCS CAs and shows each template's settings and permissions. |
+| PKI | [Test-CATemplateVulnerability.ps1](PKI/Test-CATemplateVulnerability) | Checks AD CS templates and CAs for known misconfigurations such as ESC1 to ESC8 that let a normal user get a certificate they can abuse. |
 
 ## Layout
 
@@ -95,6 +96,9 @@ IIS/
 PKI/
     Get-CATemplateDetails/
         Get-CATemplateDetails.ps1
+        README.md
+    Test-CATemplateVulnerability/
+        Test-CATemplateVulnerability.ps1
         README.md
 ```
 
