@@ -1,3 +1,6 @@
+# This file is generated from Module/WindowsAdminScripts/Public/PKI/Get-CAPermissionReport.ps1 by Module/build.ps1.
+# Don't edit it here. Make the change in the module and run the build again.
+
 <#
 .SYNOPSIS
     Reports who can manage an ADCS CA, approve certificate requests or edit certificate templates.
@@ -165,10 +168,17 @@ param(
 )
 
 begin {
-    Set-StrictMode -Version Latest
-    $ErrorActionPreference = 'Stop'
 
-    $script:Cancelled = $false
+#region Shared helpers (from Module/WindowsAdminScripts/Private)
+function Confirm-Disclaimer {
+    # Shows the disclaimer and asks the user to accept it. Returns $true when the script may go on.
+    # -Accepted skips the prompt, for unattended runs with -AcceptDisclaimer. Once accepted, it isn't asked again in
+    # the same module session, so a pipeline of several commands asks only once.
+    param(
+        [switch]$Accepted
+    )
+    if ($Accepted) { $script:DisclaimerAccepted = $true }
+    if (Get-Variable -Name DisclaimerAccepted -Scope Script -ValueOnly -ErrorAction SilentlyContinue) { return $true }
     $disclaimer = @"
 
 DISCLAIMER:
@@ -179,14 +189,81 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    if (-not $AcceptDisclaimer) {
-        Write-Host $disclaimer -ForegroundColor Yellow
-        $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
-        if ($response -notin @('Y', 'Yes')) {
-            Write-Host "Script execution cancelled." -ForegroundColor Red
-            $script:Cancelled = $true
-        }
+    Write-Host $disclaimer -ForegroundColor Yellow
+    $response = Read-Host "Do you accept the disclaimer and wish to continue? (Y/N)"
+    if ($response -notin @('Y', 'Yes')) {
+        Write-Host "Script execution cancelled." -ForegroundColor Red
+        return $false
     }
+    $script:DisclaimerAccepted = $true
+    return $true
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object -Process { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
+    }
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.CAPermission' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.CAPermission</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.CAPermission</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ObjectName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Principal</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>AccessType</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Right</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>AppliesTo</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ObjectName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Principal</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>AccessType</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Right</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>AppliesTo</PropertyName></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+    Set-StrictMode -Version Latest
+    $ErrorActionPreference = 'Stop'
+
+    $script:Cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.CAPermission'
 
     #region --- Constants ---
 

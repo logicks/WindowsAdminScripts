@@ -1,0 +1,500 @@
+<#
+.SYNOPSIS
+    Checks Active Directory Certificate Services (ADCS) CAs for weak or risky settings.
+
+.DESCRIPTION
+    Reads the configuration of each CA on the target servers and reports settings that weaken the CA. Nothing
+    is changed.
+
+    What it checks:
+      * Signing hash. The hash the CA uses to sign certificates and CRLs. MD5 and SHA-1 are reported as High.
+      * CA certificate. The key type and size, the signature algorithm and how long it has left. RSA keys
+        smaller than 2048 bits and ECC keys smaller than 256 bits are reported as High.
+      * EDITF_ATTRIBUTESUBJECTALTNAME2. When this policy flag is on, anyone who can enroll can add any subject
+        alternative name to a request, such as a domain admin's UPN (ESC6).
+      * Request encryption. Without IF_ENFORCEENCRYPTICERTREQUEST the CA accepts unencrypted RPC requests, so
+        NTLM authentication to it can be relayed (ESC11).
+      * Security extension. When the CA leaves out the szOID_NTDS_CA_SECURITY_EXT extension (OID
+        1.3.6.1.4.1.311.25.2), domain controllers can't use strong certificate mapping (ESC16).
+      * Auditing. The CA audit filter and the "Audit Certification Services" policy. Both are needed for the
+        CA to write events to the Security log.
+      * Web enrollment. Certificate Services Web Enrollment (CertSrv) and Certificate Enrollment Web Service
+        (CES) apps in IIS that accept HTTP or don't require Extended Protection for Authentication, so NTLM can
+        be relayed to them (ESC8).
+      * Key storage and role separation, reported as Info.
+
+    Each finding is returned as an object, so you can filter, sort or export the results in the pipeline.
+
+.PARAMETER ComputerName
+    CA servers to check through PowerShell remoting. Accepts pipeline input, including objects with a
+    ComputerName or DNSHostName property such as the output of Get-CATemplateDetails.ps1. Without it, and
+    without -AllEnterpriseCA, the local server is checked.
+
+.PARAMETER AllEnterpriseCA
+    Finds every enterprise CA registered in Active Directory and checks each one.
+
+.PARAMETER FailOnSeverity
+    End with an error when a finding of this severity or higher is found: High, Medium or Low.
+
+.PARAMETER Credential
+    Optional. Account with local administrator rights on every target server.
+
+.PARAMETER UseSSL
+    Connect to WinRM over HTTPS.
+
+.PARAMETER ConfigurationName
+    Optional remoting endpoint (session configuration). Default: microsoft.powershell.
+
+.PARAMETER AcceptDisclaimer
+    Skips the disclaimer prompt so the script can run unattended.
+
+.EXAMPLE
+    .\Test-CAConfiguration.ps1
+    Checks the CA on this server.
+
+.EXAMPLE
+    .\Test-CAConfiguration.ps1 -AllEnterpriseCA | Where-Object Severity -in 'High', 'Medium'
+    Checks every enterprise CA in the forest and shows only High and Medium findings.
+
+.EXAMPLE
+    'CA01.contoso.com', 'CA02.contoso.com' | .\Test-CAConfiguration.ps1 -AcceptDisclaimer |
+        Export-Csv -Path .\ca-config.csv -NoTypeInformation
+    Checks two CAs and saves every finding to a CSV file.
+
+.EXAMPLE
+    .\Test-CAConfiguration.ps1 -ComputerName CA01.contoso.com -FailOnSeverity High -AcceptDisclaimer
+    Checks one CA and ends with an error if there is a High finding.
+
+.NOTES
+    Needs local administrator rights on each CA server. Provided as a sample, as is and without warranty. It is
+    not supported by Microsoft. Use it at your own risk and test it thoroughly in a non-production environment
+    first.
+
+.LINK
+    https://learn.microsoft.com/windows-server/identity/ad-cs/
+
+.LINK
+    https://support.microsoft.com/topic/kb5005413-mitigating-ntlm-relay-attacks-on-active-directory-certificate-services-ad-cs-3612b773-4043-4aa9-b23d-b87910cd3429
+
+.LINK
+    https://specterops.io/wp-content/uploads/sites/3/2022/06/Certified_Pre-Owned.pdf
+#>
+#Requires -Version 5.1
+
+[CmdletBinding(DefaultParameterSetName = 'ByName')]
+param(
+    [Parameter(ParameterSetName = 'ByName', Position = 0, ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
+    [Alias('DNSHostName', 'CN', 'Server')]
+    [string[]]$ComputerName,
+
+    [Parameter(ParameterSetName = 'All', Mandatory = $true)]
+    [switch]$AllEnterpriseCA,
+
+    [ValidateSet('Low', 'Medium', 'High')]
+    [string]$FailOnSeverity,
+
+    [System.Management.Automation.PSCredential]$Credential,
+
+    [switch]$UseSSL,
+
+    [string]$ConfigurationName,
+
+    [switch]$AcceptDisclaimer
+)
+
+begin {
+    Set-StrictMode -Version 2.0
+    $ErrorActionPreference = 'Stop'
+    $cancelled = $false
+
+    $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.CAConfigurationFinding'
+
+    $severityRank = @{ OK = 0; Info = 1; Low = 2; Medium = 3; High = 4 }
+    $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $typeName = 'WindowsAdminScripts.CAConfigurationFinding'
+    Update-TypeData -TypeName $typeName -DefaultDisplayPropertySet ComputerName, CAName, Check, Setting, Severity -Force
+
+    #region Worker: runs on each CA server (locally or through Invoke-Command) ----------------------------------
+    $Worker = {
+        param(
+            [Parameter(Mandatory = $true)]
+            [hashtable]$Options
+        )
+        Set-StrictMode -Version 2.0
+        $ErrorActionPreference = 'Stop'
+
+        $warnings = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        $out = [pscustomobject]@{ Server = $env:COMPUTERNAME; Rows = @(); Warnings = @(); Error = '' }
+
+        function Get-RegValue([string]$Key, [string]$Name) {
+            if (-not (Test-Path -LiteralPath $Key)) { return $null }
+            $v = Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue
+            if ($v -and $v.PSObject.Properties[$Name]) { return $v.$Name }
+            return $null
+        }
+
+        # Reads the effective "Audit Certification Services" setting: 0 none, 1 success, 2 failure, 3 both.
+        # auditpol /backup writes a numeric value that doesn't depend on the Windows display language.
+        function Get-CertSvcAuditPolicy {
+            $guid = '{0CCE9221-69AE-11D9-BED3-505054503030}'
+            $file = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath ("caaudit-{0}.csv" -f [guid]::NewGuid())
+            try {
+                $null = & auditpol.exe /backup "/file:$file" 2>&1
+                if (-not (Test-Path -LiteralPath $file)) { return $null }
+                $lines = @(Get-Content -LiteralPath $file | Select-Object -Skip 1)
+                $rows = @($lines | ConvertFrom-Csv -Header Machine, Target, Subcategory, Guid, Inclusion, Exclusion, Value)
+                $row = @($rows | Where-Object -FilterScript { $_.Guid -eq $guid }) | Select-Object -First 1
+                if ($row -and "$($row.Value)" -match '^\d+$') { return [int]$row.Value }
+                return 0
+            }
+            catch { return $null }
+            finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+        }
+
+        # Finds CertSrv and CES apps in IIS and reads their SSL and Extended Protection settings.
+        function Get-WebEnrollmentApp {
+            $apps = New-Object -TypeName 'System.Collections.Generic.List[object]'
+            $config = Join-Path -Path $env:windir -ChildPath 'System32\inetsrv\config\applicationHost.config'
+            if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { return , $apps.ToArray() }
+            $doc = New-Object -TypeName System.Xml.XmlDocument
+            try { $doc.Load($config) }
+            catch { $warnings.Add("$config could not be read ($($_.Exception.GetBaseException().Message)). Web enrollment was not checked."); return , $apps.ToArray() }
+
+            $locations = @($doc.SelectNodes('/configuration/location'))
+            foreach ($site in @($doc.SelectNodes('/configuration/system.applicationHost/sites/site'))) {
+                $siteName = $site.GetAttribute('name')
+                $protocols = @($site.SelectNodes('bindings/binding') | ForEach-Object -Process { $_.GetAttribute('protocol') })
+                foreach ($app in @($site.SelectNodes('application'))) {
+                    $appPath = $app.GetAttribute('path')
+                    if ($appPath -notmatch '^/certsrv$' -and $appPath -notmatch '_CES_') { continue }
+                    # Settings for the app can sit on the server, the site or the app itself. The most specific wins.
+                    $sslFlags = ''
+                    $token = ''
+                    $winAuth = ''
+                    foreach ($scope in @('', $siteName, "$siteName$appPath")) {
+                        foreach ($loc in @($locations | Where-Object -FilterScript { $_.GetAttribute('path').TrimEnd('/') -ieq $scope })) {
+                            $access = $loc.SelectSingleNode('system.webServer/security/access')
+                            if ($access -and $access.HasAttribute('sslFlags')) { $sslFlags = $access.GetAttribute('sslFlags') }
+                            $wa = $loc.SelectSingleNode('system.webServer/security/authentication/windowsAuthentication')
+                            if ($wa) {
+                                if ($wa.HasAttribute('enabled')) { $winAuth = $wa.GetAttribute('enabled') }
+                                $ep = $wa.SelectSingleNode('extendedProtection')
+                                if ($ep -and $ep.HasAttribute('tokenChecking')) { $token = $ep.GetAttribute('tokenChecking') }
+                            }
+                        }
+                    }
+                    $apps.Add([pscustomobject]@{
+                        Site           = $siteName
+                        Path           = $appPath
+                        HttpBinding    = ($protocols -contains 'http')
+                        HttpsBinding   = ($protocols -contains 'https')
+                        RequireSsl     = ($sslFlags -match '\bSsl\b')
+                        TokenChecking  = $(if ($token) { $token } else { 'None' })
+                        WindowsAuth    = ($winAuth -eq 'true')
+                    })
+                }
+            }
+            return , $apps.ToArray()
+        }
+
+        # Reads the CA certificate that is in use now (the last entry in CACertHash).
+        function Get-CACertificateInfo([string]$CAKey) {
+            $hashes = @(Get-RegValue -Key $CAKey -Name 'CACertHash')
+            if ($hashes.Count -eq 0 -or -not $hashes[-1]) { return $null }
+            $thumb = ($hashes[-1] -replace '[^0-9A-Fa-f]', '').ToUpperInvariant()
+            $cert = $null
+            foreach ($store in @('My', 'CA', 'Root')) {
+                $p = "Cert:\LocalMachine\$store\$thumb"
+                if (Test-Path -LiteralPath $p) { $cert = Get-Item -LiteralPath $p; break }
+            }
+            if (-not $cert) { return [pscustomobject]@{ Thumbprint = $thumb; Found = $false } }
+            $keyAlg = 'Other'
+            $keySize = 0
+            switch ($cert.PublicKey.Oid.Value) {
+                '1.2.840.113549.1.1.1' {
+                    $keyAlg = 'RSA'
+                    $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
+                    if ($rsa) { $keySize = $rsa.KeySize }
+                }
+                '1.2.840.10045.2.1' {
+                    $keyAlg = 'ECC'
+                    $ec = [Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($cert)
+                    if ($ec) { $keySize = $ec.KeySize }
+                }
+            }
+            return [pscustomobject]@{
+                Found              = $true
+                Thumbprint         = $cert.Thumbprint
+                Subject            = $cert.Subject
+                NotAfter           = $cert.NotAfter
+                KeyAlgorithm       = $keyAlg
+                KeySize            = $keySize
+                SignatureAlgorithm = $cert.SignatureAlgorithm.FriendlyName
+                SelfSigned         = ($cert.Subject -eq $cert.Issuer)
+            }
+        }
+
+        function Get-CAData([string]$Name, [string]$Root, [bool]$IsActive, $AuditPolicy, [object[]]$WebApps, [string]$ServiceStatus) {
+            $key = "$Root\$Name"
+            $policyName = Get-RegValue -Key "$key\PolicyModules" -Name 'Active'
+            if (-not $policyName) { $policyName = 'CertificateAuthority_MicrosoftDefault.Policy' }
+            $policyKey = "$key\PolicyModules\$policyName"
+            return [pscustomobject]@{
+                Name                 = $Name
+                Active               = $IsActive
+                ServiceStatus        = $ServiceStatus
+                CAType               = Get-RegValue -Key $key -Name 'CAType'
+                CNGHashAlgorithm     = Get-RegValue -Key "$key\CSP" -Name 'CNGHashAlgorithm'
+                HashAlgorithm        = Get-RegValue -Key "$key\CSP" -Name 'HashAlgorithm'
+                Provider             = Get-RegValue -Key "$key\CSP" -Name 'Provider'
+                PolicyModule         = $policyName
+                EditFlags            = Get-RegValue -Key $policyKey -Name 'EditFlags'
+                DisableExtensionList = @(Get-RegValue -Key $policyKey -Name 'DisableExtensionList' | Where-Object -FilterScript { $_ })
+                InterfaceFlags       = Get-RegValue -Key $key -Name 'InterfaceFlags'
+                AuditFilter          = Get-RegValue -Key $key -Name 'AuditFilter'
+                RoleSeparation       = Get-RegValue -Key $key -Name 'RoleSeparationEnabled'
+                ValidityPeriod       = Get-RegValue -Key $key -Name 'ValidityPeriod'
+                ValidityPeriodUnits  = Get-RegValue -Key $key -Name 'ValidityPeriodUnits'
+                AuditPolicy          = $AuditPolicy
+                Certificate          = Get-CACertificateInfo -CAKey $key
+                WebApps              = $WebApps
+            }
+        }
+
+        # Turns the data read from one CA into findings. Kept free of system calls so it can be tested on its own.
+        function Get-CAFinding {
+            param([Parameter(Mandatory = $true)] $Data, [datetime]$Now = (Get-Date))
+
+            $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
+            function Add-Finding([string]$Area, [string]$Check, [string]$Setting, [string]$Severity, [string]$Recommendation) {
+                $rows.Add([pscustomobject]@{ CAName = $Data.Name; Area = $Area; Check = $Check; Setting = $Setting; Severity = $Severity; Recommendation = $Recommendation })
+            }
+
+            if (-not $Data.Active) {
+                Add-Finding -Area 'General' -Check 'Active CA' -Setting 'Not the active CA' -Severity 'Info' -Recommendation 'This CA configuration exists in the registry but is not the one Certificate Services runs. Remove it if it is left over from an old install.'
+            }
+            if ($Data.ServiceStatus -and $Data.ServiceStatus -ne 'Running') {
+                Add-Finding -Area 'General' -Check 'Certificate Services' -Setting $Data.ServiceStatus -Severity 'Info' -Recommendation 'The CA service is not running. The settings below take effect when it starts.'
+            }
+
+            # ---- Signing hash ----
+            $hash = ''
+            if ($Data.CNGHashAlgorithm) { $hash = [string]$Data.CNGHashAlgorithm }
+            elseif ($null -ne $Data.HashAlgorithm) {
+                $algIds = @{ 32771 = 'MD5'; 32772 = 'SHA1'; 32780 = 'SHA256'; 32781 = 'SHA384'; 32782 = 'SHA512'; 32770 = 'MD4'; 32769 = 'MD2' }
+                $id = [int64]$Data.HashAlgorithm -band 0xFFFF
+                $hash = if ($algIds.ContainsKey([int]$id)) { $algIds[[int]$id] } else { "ALG_ID $id" }
+            }
+            if (-not $hash) { Add-Finding -Area 'Cryptography' -Check 'Signing hash' -Setting 'Not set' -Severity 'Info' -Recommendation 'The hash the CA signs with could not be read.' }
+            elseif ($hash -match '^(MD2|MD4|MD5|SHA1)$') { Add-Finding -Area 'Cryptography' -Check 'Signing hash' -Setting $hash -Severity 'High' -Recommendation "The CA signs certificates and CRLs with $hash, which is broken. Run certutil -setreg ca\csp\CNGHashAlgorithm SHA256 and restart the CA. Check first that every client supports SHA-256. A CA key in a legacy CSP must be moved to a key storage provider first." }
+            else { Add-Finding -Area 'Cryptography' -Check 'Signing hash' -Setting $hash -Severity 'OK' -Recommendation '' }
+
+            # ---- CA certificate ----
+            $cert = $Data.Certificate
+            if (-not $cert) { Add-Finding -Area 'CA certificate' -Check 'Certificate' -Setting 'Not found' -Severity 'Info' -Recommendation 'CACertHash is empty, so the CA certificate could not be checked.' }
+            elseif (-not $cert.Found) { Add-Finding -Area 'CA certificate' -Check 'Certificate' -Setting "Thumbprint $($cert.Thumbprint) not in the machine stores" -Severity 'Medium' -Recommendation 'The CA certificate in CACertHash is not in the local machine certificate stores. The CA may not start. Install the certificate with certutil -installcert.' }
+            else {
+                $minSize = if ($cert.KeyAlgorithm -eq 'ECC') { 256 } else { 2048 }
+                $keyText = "$($cert.KeyAlgorithm) $($cert.KeySize) bits"
+                if ($cert.KeyAlgorithm -eq 'Other') { Add-Finding -Area 'CA certificate' -Check 'Key size' -Setting 'Unknown key type' -Severity 'Info' -Recommendation 'The key type of the CA certificate is not RSA or ECC.' }
+                elseif ($cert.KeySize -lt $minSize) { Add-Finding -Area 'CA certificate' -Check 'Key size' -Setting $keyText -Severity 'High' -Recommendation "The CA key is too small. Renew the CA certificate with a new key of at least $minSize bits." }
+                else { Add-Finding -Area 'CA certificate' -Check 'Key size' -Setting $keyText -Severity 'OK' -Recommendation '' }
+
+                $sig = [string]$cert.SignatureAlgorithm
+                if ($sig -match '^(md2|md4|md5|sha1)') {
+                    if ($cert.SelfSigned) { Add-Finding -Area 'CA certificate' -Check 'Signature algorithm' -Setting $sig -Severity 'Low' -Recommendation 'This root CA certificate is signed with a weak hash. Clients trust a root by its thumbprint, so the risk is small, but some clients reject it. Plan to renew it with SHA-256.' }
+                    else { Add-Finding -Area 'CA certificate' -Check 'Signature algorithm' -Setting $sig -Severity 'High' -Recommendation 'The issuing CA signed this certificate with a weak hash. Renew it once the parent CA signs with SHA-256.' }
+                }
+                else { Add-Finding -Area 'CA certificate' -Check 'Signature algorithm' -Setting $sig -Severity 'OK' -Recommendation '' }
+
+                $days = [int][Math]::Floor(($cert.NotAfter - $Now).TotalDays)
+                $expText = "$($cert.NotAfter.ToString('yyyy-MM-dd')) ($days days)"
+                if ($days -lt 0) { Add-Finding -Area 'CA certificate' -Check 'Expiry' -Setting $expText -Severity 'High' -Recommendation 'The CA certificate has expired. Renew it now.' }
+                elseif ($days -le 180) { Add-Finding -Area 'CA certificate' -Check 'Expiry' -Setting $expText -Severity 'Medium' -Recommendation 'The CA certificate expires within six months. Certificates it issues can not outlive it. Renew it soon.' }
+                elseif ($days -le 365) { Add-Finding -Area 'CA certificate' -Check 'Expiry' -Setting $expText -Severity 'Low' -Recommendation 'The CA certificate expires within a year. Plan the renewal.' }
+                else { Add-Finding -Area 'CA certificate' -Check 'Expiry' -Setting $expText -Severity 'OK' -Recommendation '' }
+            }
+
+            # ---- Policy module flags ----
+            $policy = [string]$Data.PolicyModule
+            if ($policy -ne 'CertificateAuthority_MicrosoftDefault.Policy') {
+                Add-Finding -Area 'Policy module' -Check 'Policy module' -Setting $policy -Severity 'Info' -Recommendation 'The CA uses a custom policy module. The policy checks below read its registry settings but it may not use them.'
+            }
+            if ($null -eq $Data.EditFlags) { Add-Finding -Area 'Policy module' -Check 'EDITF_ATTRIBUTESUBJECTALTNAME2' -Setting 'EditFlags not set' -Severity 'Info' -Recommendation 'EditFlags could not be read.' }
+            elseif (([int64]$Data.EditFlags -band 0x00040000) -ne 0) {
+                Add-Finding -Area 'Policy module' -Check 'EDITF_ATTRIBUTESUBJECTALTNAME2' -Setting 'On' -Severity 'High' -Recommendation 'Anyone who can enroll can add any subject alternative name, such as an admin UPN, to a request (ESC6). Run certutil -setreg policy\EditFlags -EDITF_ATTRIBUTESUBJECTALTNAME2 and restart the CA.'
+            }
+            else { Add-Finding -Area 'Policy module' -Check 'EDITF_ATTRIBUTESUBJECTALTNAME2' -Setting 'Off' -Severity 'OK' -Recommendation '' }
+
+            $secExt = '1.3.6.1.4.1.311.25.2'
+            if (@($Data.DisableExtensionList) -contains $secExt) {
+                Add-Finding -Area 'Policy module' -Check 'Security extension' -Setting "$secExt in DisableExtensionList" -Severity 'High' -Recommendation 'The CA leaves the SID security extension out of every certificate, so domain controllers fall back to weak certificate mapping (ESC16). Run certutil -setreg policy\DisableExtensionList -1.3.6.1.4.1.311.25.2 and restart the CA.'
+            }
+            else { Add-Finding -Area 'Policy module' -Check 'Security extension' -Setting 'Included' -Severity 'OK' -Recommendation '' }
+
+            # ---- RPC request encryption ----
+            if ($null -eq $Data.InterfaceFlags) { Add-Finding -Area 'Interface' -Check 'Request encryption' -Setting 'InterfaceFlags not set' -Severity 'Info' -Recommendation 'InterfaceFlags could not be read.' }
+            elseif (([int64]$Data.InterfaceFlags -band 0x200) -eq 0) {
+                Add-Finding -Area 'Interface' -Check 'Request encryption' -Setting 'IF_ENFORCEENCRYPTICERTREQUEST off' -Severity 'High' -Recommendation 'The CA accepts unencrypted RPC requests, so NTLM authentication to it can be relayed (ESC11). Run certutil -setreg CA\InterfaceFlags +IF_ENFORCEENCRYPTICERTREQUEST and restart the CA. Very old clients such as Windows XP can no longer enroll.'
+            }
+            else { Add-Finding -Area 'Interface' -Check 'Request encryption' -Setting 'IF_ENFORCEENCRYPTICERTREQUEST on' -Severity 'OK' -Recommendation '' }
+
+            # ---- Auditing ----
+            $auditNames = @(
+                @(1, 'start and stop'), @(2, 'backup and restore'), @(4, 'certificate requests'), @(8, 'revocations and CRLs'),
+                @(16, 'security changes'), @(32, 'key archival'), @(64, 'configuration changes')
+            )
+            $filter = if ($null -eq $Data.AuditFilter) { 0 } else { [int64]$Data.AuditFilter }
+            $missing = @($auditNames | Where-Object -FilterScript { ($filter -band $_[0]) -eq 0 } | ForEach-Object -Process { $_[1] })
+            if ($missing.Count -eq 0) { Add-Finding -Area 'Auditing' -Check 'CA audit filter' -Setting "AuditFilter=$filter" -Severity 'OK' -Recommendation '' }
+            elseif ($missing.Count -eq 1 -and $missing[0] -eq 'start and stop') {
+                Add-Finding -Area 'Auditing' -Check 'CA audit filter' -Setting "AuditFilter=$filter" -Severity 'Low' -Recommendation 'Start and stop events are not audited. Turning them on makes the CA hash its database at every start and stop, which can be slow on a large database.'
+            }
+            else {
+                Add-Finding -Area 'Auditing' -Check 'CA audit filter' -Setting "AuditFilter=$filter" -Severity 'Medium' -Recommendation "These CA events are not audited: $($missing -join ', '). Run certutil -setreg CA\AuditFilter 127 and restart the CA."
+            }
+            if ($null -eq $Data.AuditPolicy) { Add-Finding -Area 'Auditing' -Check 'Audit Certification Services policy' -Setting 'Unknown' -Severity 'Info' -Recommendation 'The audit policy could not be read with auditpol.' }
+            else {
+                $policyText = switch ([int]$Data.AuditPolicy) { 0 { 'No auditing' } 1 { 'Success' } 2 { 'Failure' } 3 { 'Success and Failure' } default { "Value $($Data.AuditPolicy)" } }
+                if ([int]$Data.AuditPolicy -eq 3) { Add-Finding -Area 'Auditing' -Check 'Audit Certification Services policy' -Setting $policyText -Severity 'OK' -Recommendation '' }
+                else { Add-Finding -Area 'Auditing' -Check 'Audit Certification Services policy' -Setting $policyText -Severity 'Medium' -Recommendation 'The CA writes audit events only when this policy is on. Turn on success and failure for Audit Certification Services under Object Access in Advanced Audit Policy, through Group Policy.' }
+            }
+
+            # ---- Web enrollment (ESC8) ----
+            foreach ($app in @($Data.WebApps)) {
+                if (-not $app) { continue }
+                $what = "$($app.Site)$($app.Path)"
+                $httpOpen = $app.HttpBinding -and -not $app.RequireSsl
+                $epa = $app.TokenChecking -eq 'Require'
+                $setting = "HTTP $(if ($httpOpen) { 'allowed' } else { 'blocked' }), Extended Protection $($app.TokenChecking)"
+                if ($httpOpen -or ($app.WindowsAuth -and -not $epa)) {
+                    $fix = New-Object -TypeName 'System.Collections.Generic.List[string]'
+                    if ($httpOpen) { $fix.Add('turn on Require SSL') }
+                    if ($app.WindowsAuth -and -not $epa) { $fix.Add('set Extended Protection to Required for Windows Authentication') }
+                    Add-Finding -Area 'Web enrollment' -Check $what -Setting $setting -Severity 'High' -Recommendation "NTLM authentication to this app can be relayed to get a certificate (ESC8). In IIS, $($fix -join ' and '). Remove the app if nobody uses it."
+                }
+                else { Add-Finding -Area 'Web enrollment' -Check $what -Setting $setting -Severity 'OK' -Recommendation '' }
+            }
+
+            # ---- Info ----
+            if ($Data.Provider) {
+                $soft = [string]$Data.Provider -match '^Microsoft (Software Key Storage Provider|.*Cryptographic Provider)'
+                $note = if ($soft) { 'The CA private key is stored in software on this server. An HSM protects it better, especially for a root or a widely trusted issuing CA.' } else { '' }
+                Add-Finding -Area 'Key storage' -Check 'Key storage provider' -Setting ([string]$Data.Provider) -Severity 'Info' -Recommendation $note
+            }
+            $rs = if ($null -ne $Data.RoleSeparation -and [int64]$Data.RoleSeparation -eq 1) { 'On' } else { 'Off' }
+            Add-Finding -Area 'Roles' -Check 'Role separation' -Setting $rs -Severity 'Info' -Recommendation $(if ($rs -eq 'Off') { 'One account can hold more than one CA role, such as CA administrator and certificate manager. Turn on role separation if your policy needs it.' } else { '' })
+
+            return , $rows.ToArray()
+        }
+
+        try {
+            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+            $isAdmin = (New-Object -TypeName System.Security.Principal.WindowsPrincipal -ArgumentList @(, $identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            if (-not $isAdmin) { throw "Session for '$($identity.Name)' is not running with administrator rights on this server." }
+
+            $root = 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration'
+            if (-not (Test-Path -LiteralPath $root)) { throw 'Active Directory Certificate Services is not installed on this server.' }
+            $active = Get-RegValue -Key $root -Name 'Active'
+            $names = @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object -Process { $_.PSChildName })
+            if ($names.Count -eq 0) { throw 'No CA is configured on this server.' }
+
+            $svc = Get-Service -Name CertSvc -ErrorAction SilentlyContinue
+            $status = if ($svc) { [string]$svc.Status } else { 'Not installed' }
+            $auditPolicy = Get-CertSvcAuditPolicy
+            $webApps = Get-WebEnrollmentApp
+
+            $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
+            foreach ($name in $names) {
+                $isActive = ($name -eq $active)
+                $data = Get-CAData -Name $name -Root $root -IsActive $isActive -AuditPolicy $auditPolicy -WebApps $(if ($isActive) { $webApps } else { @() }) -ServiceStatus $status
+                foreach ($r in (Get-CAFinding -Data $data)) { $rows.Add($r) }
+            }
+            $out.Rows = $rows.ToArray()
+        }
+        catch { $out.Error = $_.Exception.Message }
+        $out.Warnings = @($warnings | Select-Object -Unique)
+        return $out
+    }
+    #endregion
+
+    function Get-EnterpriseCAHost {
+        $rootDse = [adsi]'LDAP://RootDSE'
+        $base = "CN=Enrollment Services,CN=Public Key Services,CN=Services,$($rootDse.configurationNamingContext)"
+        $searcher = New-Object -TypeName System.DirectoryServices.DirectorySearcher -ArgumentList @([adsi]"LDAP://$base", '(objectClass=pKIEnrollmentService)', @('dNSHostName'))
+        try { @($searcher.FindAll() | ForEach-Object -Process { [string]$_.Properties['dnshostname'][0] } | Where-Object -FilterScript { $_ } | Sort-Object -Unique) }
+        finally { $searcher.Dispose() }
+    }
+}
+
+process {
+    if ($cancelled) { return }
+    foreach ($c in @($ComputerName)) {
+        if ($c -and -not $targets.Contains($c)) { $targets.Add($c) }
+    }
+}
+
+end {
+    if ($cancelled) { return }
+
+    if ($AllEnterpriseCA) {
+        $found = @(Get-EnterpriseCAHost)
+        if ($found.Count -eq 0) { throw 'No enterprise CAs were found in Active Directory.' }
+        foreach ($f in $found) { $targets.Add($f) }
+    }
+
+    $results = @()
+    $missing = @()
+    if ($targets.Count -eq 0) {
+        Write-Verbose -Message "Checking $env:COMPUTERNAME (local)"
+        $results = @(& $Worker -Options @{})
+    }
+    else {
+        Write-Verbose -Message "Checking $($targets -join ', ')"
+        $icm = @{
+            ComputerName  = $targets.ToArray()
+            ScriptBlock   = $Worker
+            ArgumentList  = @(, @{})
+            ErrorAction   = 'SilentlyContinue'
+            ErrorVariable = 'icmErrors'
+        }
+        if ($Credential) { $icm.Credential = $Credential }
+        if ($UseSSL) { $icm.UseSSL = $true }
+        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
+        $icmErrors = @()
+        $results = @(Invoke-Command @icm)
+        foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+        $answered = @($results | ForEach-Object -Process { $_.PSComputerName })
+        $missing = @($targets | Where-Object -FilterScript { $answered -notcontains $_ })
+    }
+
+    $all = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    foreach ($r in $results) {
+        $server = if ($r.PSObject.Properties['PSComputerName'] -and $r.PSComputerName) { $r.PSComputerName } else { $r.Server }
+        if ($r.Error) { Write-Warning -Message "$($server): $($r.Error)" }
+        foreach ($w in $r.Warnings) { Write-Warning -Message "$($server): $w" }
+        foreach ($x in $r.Rows) {
+            $finding = [pscustomobject]@{
+                PSTypeName     = $typeName
+                ComputerName   = $server
+                CAName         = $x.CAName
+                Area           = $x.Area
+                Check          = $x.Check
+                Setting        = $x.Setting
+                Severity       = $x.Severity
+                Recommendation = $x.Recommendation
+            }
+            $all.Add($finding)
+            $finding
+        }
+    }
+    foreach ($m in $missing) { Write-Warning -Message "$m did not answer." }
+
+    $failedServers = @($missing) + @($results | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { if ($_.PSObject.Properties['PSComputerName'] -and $_.PSComputerName) { $_.PSComputerName } else { $_.Server } })
+    if ($failedServers.Count -gt 0) { throw "The check did not finish on: $($failedServers -join ', ')." }
+    if ($FailOnSeverity) {
+        $bad = @($all | Where-Object -FilterScript { $severityRank[$_.Severity] -ge $severityRank[$FailOnSeverity] })
+        if ($bad.Count -gt 0) { throw "$($bad.Count) findings of severity $FailOnSeverity or higher were found." }
+    }
+}

@@ -133,7 +133,7 @@ foreach ($file in $publicFiles) {
         $inline += (($needed | ForEach-Object -Process { $helpers[$_].Text }) -join ($newLine + $newLine)) + $newLine
         if ($needed -contains 'Register-OutputFormat') {
             # The table views for the types this script outputs.
-            $types = @([regex]::Matches($source, "PSTypeName\s*=\s*'([\w.]+)'") | ForEach-Object -Process { $_.Groups[1].Value } | Select-Object -Unique | Sort-Object)
+            $types = @([regex]::Matches($source, "(?:PSTypeName\s*=|Register-OutputFormat\s+-TypeName)\s*'([\w.]+)'") | ForEach-Object -Process { $_.Groups[1].Value } | Select-Object -Unique | Sort-Object)
             $inline += $newLine + '$OutputFormats = @{' + $newLine
             foreach ($type in $types) {
                 if (-not $formats.ContainsKey($type)) { throw "$($file.FullName) outputs $type, but Formats has no $type.Format.ps1xml." }
