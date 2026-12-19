@@ -13,11 +13,13 @@
         'Find-PlaintextConfigSecret'
         'Get-AppPoolIdentityReport'
         'Get-CATemplateDetails'
+        'Get-ConfigRsaKey'
         'Get-DotNetCompatibility'
         'Get-IisApplication'
         'Get-IisBindingCertificate'
         'Get-MachineKey'
         'Get-MachineKeyBackup'
+        'Get-ProtectedConfigSection'
         'Protect-ConfigSection'
         'Restore-MachineKeyBackup'
         'Rotate-MachineKey'
@@ -28,6 +30,9 @@
         'Update-IisBindingCertificate'
     )
     FormatsToProcess     = @(
+        'Formats\WindowsAdminScripts.ConfigRsaKey.Format.ps1xml'
+        'Formats\WindowsAdminScripts.ConfigRsaKeyCopy.Format.ps1xml'
+        'Formats\WindowsAdminScripts.ConfigRsaKeyMove.Format.ps1xml'
         'Formats\WindowsAdminScripts.ConfigSecret.Format.ps1xml'
         'Formats\WindowsAdminScripts.ConfigSectionChange.Format.ps1xml'
         'Formats\WindowsAdminScripts.IisApplication.Format.ps1xml'
@@ -38,6 +43,7 @@
         'Formats\WindowsAdminScripts.MachineKeyExposure.Format.ps1xml'
         'Formats\WindowsAdminScripts.MachineKeyRestore.Format.ps1xml'
         'Formats\WindowsAdminScripts.MachineKeyRotation.Format.ps1xml'
+        'Formats\WindowsAdminScripts.ProtectedConfigSection.Format.ps1xml'
     )
     CmdletsToExport      = @()
     VariablesToExport    = @()
