@@ -175,7 +175,13 @@ begin
 			foreach ($p in $poolNodes)
 			{
 				$name = $p.GetAttribute('name')
-				$idType = Get-PoolSetting -Pool $p -Child 'processModel' -Attribute 'identityType' -Default 'ApplicationPoolIdentity'
+				$poolSettingParams = @{
+					Pool      = $p
+					Child     = 'processModel'
+					Attribute = 'identityType'
+					Default   = 'ApplicationPoolIdentity'
+				}
+				$idType = Get-PoolSetting @poolSettingParams
 				$account = if ($idType -eq 'LocalSystem') { 'NT AUTHORITY\SYSTEM' } else { $poolAccounts[$name] }
 				$runtime = Get-PoolSetting -Pool $p -Child '' -Attribute 'managedRuntimeVersion' -Default 'v4.0'
 				$apps = [string[]]@(if ($appsByPool.ContainsKey($name)) { $appsByPool[$name] })
@@ -239,7 +245,15 @@ end
 	# One remoting call for every group of servers that have the same paths.
 	foreach ($g in @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' }))
 	{
-		$run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object { $_ }) -Worker $Worker -Options @{ Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+		$remoteWorkerParams = @{
+			ComputerName      = @($g.Group | Where-Object { $_ })
+			Worker            = $Worker
+			Options           = @{ Path = @($targets[$g.Group[0]]) }
+			Credential        = $Credential
+			UseSSL            = $UseSSL
+			ConfigurationName = $ConfigurationName
+		}
+		$run = Invoke-RemoteWorker @remoteWorkerParams
 		foreach ($m in $run.Missing) { $failed.Add($m); Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
 		foreach ($r in $run.Results)
 		{

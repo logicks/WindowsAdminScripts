@@ -518,7 +518,13 @@ $OutputFormats = @{
 		{
 			foreach ($dir in @('/etc/systemd/system', '/usr/lib/systemd/system', '/lib/systemd/system'))
 			{
-				foreach ($u in @(Get-ChildItem -LiteralPath $dir -Filter '*.service' -File -ErrorAction SilentlyContinue))
+				$childItemParams = @{
+					LiteralPath = $dir
+					Filter      = '*.service'
+					File        = $true
+					ErrorAction = 'SilentlyContinue'
+				}
+				foreach ($u in @(Get-ChildItem @childItemParams))
 				{
 					$text = ''
 					try { $text = [IO.File]::ReadAllText($u.FullName) } catch { continue }
@@ -615,7 +621,13 @@ $OutputFormats = @{
 				try
 				{
 					$flat = @{}
-					Add-Flat -Node (ConvertFrom-JsonText -Text ([IO.File]::ReadAllText($jf.FullName))) -Prefix '' -Into $flat -Source $jf.FullName
+					$flatParams = @{
+						Node   = (ConvertFrom-JsonText -Text ([IO.File]::ReadAllText($jf.FullName)))
+						Prefix = ''
+						Into   = $flat
+						Source = $jf.FullName
+					}
+					Add-Flat @flatParams
 					$parsed[$jf.Name.ToLowerInvariant()] = $flat
 				}
 				catch { Write-Warning "${computer}: could not read $($jf.FullName) ($($_.Exception.GetBaseException().Message))"; continue }
@@ -633,7 +645,15 @@ $OutputFormats = @{
 					$leaf = ($k -split ':')[-1]
 					if ($leaf -match '(?i)(password|passwd|pwd|secret|apikey|api_key|accesskey|privatekey|clientsecret|token|signingkey|encryptionkey)$' -and $v -notmatch '^(?i)(true|false|\d{1,6})$')
 					{
-						Out-Finding -Severity 'High' -Finding 'A secret is stored in plain text.' -Setting $k -Value (Hide-Value -Value $v) -File $jf.FullName -Fix 'Move it to environment variables, Azure Key Vault or another secret store.'
+						$findingParams = @{
+							Severity = 'High'
+							Finding  = 'A secret is stored in plain text.'
+							Setting  = $k
+							Value    = (Hide-Value -Value $v)
+							File     = $jf.FullName
+							Fix      = 'Move it to environment variables, Azure Key Vault or another secret store.'
+						}
+						Out-Finding @findingParams
 					}
 				}
 			}
@@ -652,11 +672,27 @@ $OutputFormats = @{
 
 			if ($environment -eq 'Development')
 			{
-				Out-Finding -Severity 'High' -Finding 'The app runs in the Development environment. It shows the developer exception page with code and settings to anyone.' -Setting 'ASPNETCORE_ENVIRONMENT' -Value $environment -File $environmentSource -Fix 'Remove the setting or set it to Production.'
+				$findingParams2 = @{
+					Severity = 'High'
+					Finding  = 'The app runs in the Development environment. It shows the developer exception page with code and settings to anyone.'
+					Setting  = 'ASPNETCORE_ENVIRONMENT'
+					Value    = $environment
+					File     = $environmentSource
+					Fix      = 'Remove the setting or set it to Production.'
+				}
+				Out-Finding @findingParams2
 			}
 			elseif ($parsed.ContainsKey('appsettings.development.json'))
 			{
-				Out-Finding -Severity 'Low' -Finding 'appsettings.Development.json is deployed but not used. It often holds test secrets and connection strings.' -Setting '' -Value '' -File (Join-Path -Path $Dir -ChildPath 'appsettings.Development.json') -Fix 'Leave it out of the published output.'
+				$findingParams3 = @{
+					Severity = 'Low'
+					Finding  = 'appsettings.Development.json is deployed but not used. It often holds test secrets and connection strings.'
+					Setting  = ''
+					Value    = ''
+					File     = (Join-Path -Path $Dir -ChildPath 'appsettings.Development.json')
+					Fix      = 'Leave it out of the published output.'
+				}
+				Out-Finding @findingParams3
 			}
 
 			foreach ($k in $merged.Keys)
@@ -665,19 +701,51 @@ $OutputFormats = @{
 				$v = $e.Value
 				if (($k -eq 'detailederrors' -or $k -like '*:detailederrors') -and $v -match '^(?i)(true|1)$')
 				{
-					Out-Finding -Severity 'High' -Finding 'Detailed errors are on. Error pages and Blazor circuits show exception details to users.' -Setting $e.Key -Value $v -File $e.Source -Fix 'Set it to false.'
+					$findingParams4 = @{
+						Severity = 'High'
+						Finding  = 'Detailed errors are on. Error pages and Blazor circuits show exception details to users.'
+						Setting  = $e.Key
+						Value    = $v
+						File     = $e.Source
+						Fix      = 'Set it to false.'
+					}
+					Out-Finding @findingParams4
 				}
 				if ($k -eq 'allowedhosts' -and $v.Trim() -eq '*')
 				{
-					Out-Finding -Severity 'Medium' -Finding 'AllowedHosts is "*", so host filtering is off. Host header attacks can reach the app.' -Setting $e.Key -Value $v -File $e.Source -Fix 'List the host names the app answers to, separated by semicolons.'
+					$findingParams5 = @{
+						Severity = 'Medium'
+						Finding  = 'AllowedHosts is "*", so host filtering is off. Host header attacks can reach the app.'
+						Setting  = $e.Key
+						Value    = $v
+						File     = $e.Source
+						Fix      = 'List the host names the app answers to, separated by semicolons.'
+					}
+					Out-Finding @findingParams5
 				}
 				if ($k -match 'origins?(:\d+)?$' -and $k -match 'cors|origin' -and $v.Trim() -eq '*')
 				{
-					Out-Finding -Severity 'Medium' -Finding 'A CORS setting allows any origin.' -Setting $e.Key -Value $v -File $e.Source -Fix 'List the origins that may call the app.'
+					$findingParams6 = @{
+						Severity = 'Medium'
+						Finding  = 'A CORS setting allows any origin.'
+						Setting  = $e.Key
+						Value    = $v
+						File     = $e.Source
+						Fix      = 'List the origins that may call the app.'
+					}
+					Out-Finding @findingParams6
 				}
 				if ($k -like '*requirehttpsmetadata' -and $v -match '^(?i)false$')
 				{
-					Out-Finding -Severity 'Medium' -Finding 'RequireHttpsMetadata is false, so token signing keys can be read over plain HTTP.' -Setting $e.Key -Value $v -File $e.Source -Fix 'Set it to true.'
+					$findingParams7 = @{
+						Severity = 'Medium'
+						Finding  = 'RequireHttpsMetadata is false, so token signing keys can be read over plain HTTP.'
+						Setting  = $e.Key
+						Value    = $v
+						File     = $e.Source
+						Fix      = 'Set it to true.'
+					}
+					Out-Finding @findingParams7
 				}
 				if (($k -match '^kestrel:endpoints:[^:]+:url$' -or $k -eq 'urls') -and -not $webConfig)
 				{
@@ -685,22 +753,54 @@ $OutputFormats = @{
 					{
 						if ($u -match '^\s*http://' -and $u -notmatch '^\s*http://(localhost|127\.0\.0\.1|\[::1\])(:|/|$)')
 						{
-							Out-Finding -Severity 'Medium' -Finding 'Kestrel listens on plain HTTP on an address other than localhost.' -Setting $e.Key -Value $u.Trim() -File $e.Source -Fix 'Use HTTPS, or listen on localhost only behind a reverse proxy that uses HTTPS.'
+							$findingParams8 = @{
+								Severity = 'Medium'
+								Finding  = 'Kestrel listens on plain HTTP on an address other than localhost.'
+								Setting  = $e.Key
+								Value    = $u.Trim()
+								File     = $e.Source
+								Fix      = 'Use HTTPS, or listen on localhost only behind a reverse proxy that uses HTTPS.'
+							}
+							Out-Finding @findingParams8
 						}
 					}
 				}
 				if (($k -match '^logging(:[^:]+)?:loglevel:' -or $k -match '^serilog:minimumlevel(:default)?$') -and $v -match '^(?i)(trace|debug|verbose)$')
 				{
-					Out-Finding -Severity 'Low' -Finding 'Logging is set to a debug level. Logs grow fast and can hold personal data or secrets.' -Setting $e.Key -Value $v -File $e.Source -Fix 'Use Information or Warning in production.'
+					$findingParams9 = @{
+						Severity = 'Low'
+						Finding  = 'Logging is set to a debug level. Logs grow fast and can hold personal data or secrets.'
+						Setting  = $e.Key
+						Value    = $v
+						File     = $e.Source
+						Fix      = 'Use Information or Warning in production.'
+					}
+					Out-Finding @findingParams9
 				}
 			}
 			if (-not $merged.ContainsKey('allowedhosts'))
 			{
-				Out-Finding -Severity 'Info' -Finding 'AllowedHosts is not set, so host filtering is off unless the app turns it on in code.' -Setting 'AllowedHosts' -Value '' -File '' -Fix 'Set AllowedHosts to the host names the app answers to.'
+				$findingParams10 = @{
+					Severity = 'Info'
+					Finding  = 'AllowedHosts is not set, so host filtering is off unless the app turns it on in code.'
+					Setting  = 'AllowedHosts'
+					Value    = ''
+					File     = ''
+					Fix      = 'Set AllowedHosts to the host names the app answers to.'
+				}
+				Out-Finding @findingParams10
 			}
 			if ($stdout)
 			{
-				Out-Finding -Severity 'Low' -Finding 'stdoutLogEnabled is on. The log has no size limit and can hold secrets.' -Setting 'stdoutLogEnabled' -Value 'true' -File $webConfig.FullName -Fix 'Turn it off after troubleshooting and use a logging provider instead.'
+				$findingParams11 = @{
+					Severity = 'Low'
+					Finding  = 'stdoutLogEnabled is on. The log has no size limit and can hold secrets.'
+					Setting  = 'stdoutLogEnabled'
+					Value    = 'true'
+					File     = $webConfig.FullName
+					Fix      = 'Turn it off after troubleshooting and use a logging provider instead.'
+				}
+				Out-Finding @findingParams11
 			}
 		}
 
@@ -800,5 +900,11 @@ process
 end
 {
 	if ($cancelled) { return }
-	Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude } | Add-OutputType -TypeName 'ServerGuard.AspNetCoreConfigFinding'
+	$pathGroupParams = @{
+		Groups   = $groups
+		Worker   = $Worker
+		Remoting = $remoting
+		Options  = @{ Exclude = $Exclude }
+	}
+	Invoke-PathGroup @pathGroupParams | Add-OutputType -TypeName 'ServerGuard.AspNetCoreConfigFinding'
 }

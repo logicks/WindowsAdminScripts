@@ -382,7 +382,16 @@ $OutputFormats = @{
 				$ex = if ($m -match 'Exception Info:\s*([\w\.`+<>]+)') { $Matches[1].TrimEnd(':') } elseif ($e.Id -eq 1023) { 'Fatal execution engine error' } else { '' }
 				$rt = if ($m -match '\.NET Version:\s*(\S+)') { $Matches[1] } elseif ($m -match 'Framework Version:\s*(\S+)') { $Matches[1] } elseif ($m -match 'CoreCLR Version:\s*(\S+)') { "CoreCLR $($Matches[1])" } else { '' }
 				$frame = if ($m -match '(?m)^\s+at\s+(.+?)\s*$') { $Matches[1] } else { '' }
-				Out-Event -Time $e.TimeCreated -Source '.NET Runtime' -App $app -Exception $ex -Frame $frame -Runtime $rt -Message $m
+				$eventParams = @{
+					Time      = $e.TimeCreated
+					Source    = '.NET Runtime'
+					App       = $app
+					Exception = $ex
+					Frame     = $frame
+					Runtime   = $rt
+					Message   = $m
+				}
+				Out-Event @eventParams
 			}
 			foreach ($e in (Read-Events -Filter @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $since }))
 			{
@@ -391,7 +400,16 @@ $OutputFormats = @{
 				$module = $p[3]
 				$code = $p[6]
 				if ($module -notmatch '^(coreclr|clr|clrjit|mscorwks|mscorlib\.ni|System\.Private\.CoreLib)\.dll$' -and $code -notmatch 'e0434352') { continue }
-				Out-Event -Time $e.TimeCreated -Source 'Application Error' -App $p[0] -Exception "Crash in $module (code $code)" -Frame '' -Runtime '' -Message ([string]$e.Message)
+				$eventParams2 = @{
+					Time      = $e.TimeCreated
+					Source    = 'Application Error'
+					App       = $p[0]
+					Exception = "Crash in $module (code $code)"
+					Frame     = ''
+					Runtime   = ''
+					Message   = ([string]$e.Message)
+				}
+				Out-Event @eventParams2
 			}
 			foreach ($e in (Read-Events -Filter @{ LogName = 'Application'; ProviderName = 'ASP.NET 4.0.30319.0'; Id = 1309; StartTime = $since }))
 			{
@@ -401,7 +419,16 @@ $OutputFormats = @{
 				$site = if ($m -match 'Application domain:\s*/LM/W3SVC/(\d+)/') { "site $($Matches[1]) " } else { '' }
 				$ex = if ($m -match 'Exception type:\s*(\S+)') { $Matches[1] } else { '' }
 				$frame = if ($m -match '(?m)^\s+at\s+(.+?)\s*$') { $Matches[1] } else { '' }
-				Out-Event -Time $e.TimeCreated -Source 'ASP.NET' -App ("$site$vp ($proc)".Trim()) -Exception $ex -Frame $frame -Runtime 'v4.0.30319' -Message $m
+				$eventParams3 = @{
+					Time      = $e.TimeCreated
+					Source    = 'ASP.NET'
+					App       = ("$site$vp ($proc)".Trim())
+					Exception = $ex
+					Frame     = $frame
+					Runtime   = 'v4.0.30319'
+					Message   = $m
+				}
+				Out-Event @eventParams3
 			}
 			foreach ($e in (Read-Events -Filter @{ LogName = 'Application'; ProviderName = 'IIS AspNetCore Module V2', 'IIS AspNetCore Module'; Level = 1, 2; StartTime = $since }))
 			{
@@ -409,13 +436,31 @@ $OutputFormats = @{
 				$app = if ($m -match "Application '([^']+)'") { $Matches[1] } else { '' }
 				$first = ($m -split '(?<=\.)\s')[0]
 				$first = $first -replace "Application '[^']+' ", ''
-				Out-Event -Time $e.TimeCreated -Source 'ASP.NET Core Module' -App $app -Exception "Event $($e.Id): $first" -Frame '' -Runtime '' -Message $m
+				$eventParams4 = @{
+					Time      = $e.TimeCreated
+					Source    = 'ASP.NET Core Module'
+					App       = $app
+					Exception = "Event $($e.Id): $first"
+					Frame     = ''
+					Runtime   = ''
+					Message   = $m
+				}
+				Out-Event @eventParams4
 			}
 			foreach ($e in (Read-Events -Filter @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WAS'; Id = 5011, 5009; StartTime = $since }))
 			{
 				$m = [string]$e.Message
 				$pool = if ($m -match "application pool '([^']+)'") { $Matches[1] } else { '' }
-				Out-Event -Time $e.TimeCreated -Source 'WAS' -App "App pool $pool" -Exception 'Worker process stopped unexpectedly' -Frame '' -Runtime '' -Message $m
+				$eventParams5 = @{
+					Time      = $e.TimeCreated
+					Source    = 'WAS'
+					App       = "App pool $pool"
+					Exception = 'Worker process stopped unexpectedly'
+					Frame     = ''
+					Runtime   = ''
+					Message   = $m
+				}
+				Out-Event @eventParams5
 			}
 			return
 		}

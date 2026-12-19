@@ -31,7 +31,16 @@ function Get-ConfigFiles
 	foreach ($folder in (Get-TopLevelFolders -Folders $folders.ToArray()))
 	{
 		$searchErrors = @()
-		Get-ChildItem -LiteralPath $folder -Filter 'web.config' -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable searchErrors |
+		$childItemParams = @{
+			LiteralPath   = $folder
+			Filter        = 'web.config'
+			Recurse       = $true
+			File          = $true
+			Force         = $true
+			ErrorAction   = 'SilentlyContinue'
+			ErrorVariable = 'searchErrors'
+		}
+		Get-ChildItem @childItemParams |
 			ForEach-Object { $files.Add($_.FullName) }
 		$shown = 0
 		foreach ($e in $searchErrors)

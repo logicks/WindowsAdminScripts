@@ -111,7 +111,15 @@ begin
 	function Invoke-OnTargets([hashtable]$Options)
 	{
 		# Returns Results (one per server that answered) and Missing (the servers that did not).
-		$result = Invoke-RemoteWorker -ComputerName $ComputerName -Worker $Worker -Options $Options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+		$remoteWorkerParams = @{
+			ComputerName      = $ComputerName
+			Worker            = $Worker
+			Options           = $Options
+			Credential        = $Credential
+			UseSSL            = $UseSSL
+			ConfigurationName = $ConfigurationName
+		}
+		$result = Invoke-RemoteWorker @remoteWorkerParams
 		foreach ($r in $result.Results) { foreach ($e in @($r.Elements)) { $e | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.ComputerName -Force } }
 		return $result
 	}
@@ -263,7 +271,14 @@ end
 		if ($r.Error) { Write-Warning "$($r.Server): $($r.Error)" }
 	}
 
-	$logFile = Write-ResultLog -Path $LogFolder -BaseName 'MachineKeyRestore' -Stamp $stamp -Rows $restored -Property ComputerName, Server, Run, File, Action
+	$resultLogParams = @{
+		Path     = $LogFolder
+		BaseName = 'MachineKeyRestore'
+		Stamp    = $stamp
+		Rows     = $restored
+		Property = @('ComputerName', 'Server', 'Run', 'File', 'Action')
+	}
+	$logFile = Write-ResultLog @resultLogParams
 	Write-Host "Log: $logFile" -ForegroundColor Cyan
 	foreach ($x in @($restored | Sort-Object -Property ComputerName, File))
 	{

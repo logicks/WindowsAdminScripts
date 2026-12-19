@@ -642,5 +642,11 @@ end
 	{
 		Write-Warning 'Windows PowerShell has no metadata reader, so the scan searches for type names only. Run it in PowerShell 7 for exact results.'
 	}
-	Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude; IncludeFrameworkAssemblies = [bool]$IncludeFrameworkAssemblies } | Add-OutputType -TypeName 'ServerGuard.DotNetUnsafeDeserializer'
+	$pathGroupParams = @{
+		Groups   = $groups
+		Worker   = $Worker
+		Remoting = $remoting
+		Options  = @{ Exclude = $Exclude; IncludeFrameworkAssemblies = [bool]$IncludeFrameworkAssemblies }
+	}
+	Invoke-PathGroup @pathGroupParams | Add-OutputType -TypeName 'ServerGuard.DotNetUnsafeDeserializer'
 }

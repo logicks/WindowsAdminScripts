@@ -27,7 +27,13 @@ function Expand-Include
 			if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "$Source includes $name, but $file does not exist." }
 			# An include can include others, such as a shared worker that needs the helper files.
 			if ($Depth -ge 5) { throw "$Source includes too deeply. Check for an include that includes itself." }
-			$inner = Expand-Include -Text ([IO.File]::ReadAllText($file)) -IncludeFolder $IncludeFolder -Source "$Source > $name" -Depth ($Depth + 1)
+			$includeParams = @{
+				Text          = ([IO.File]::ReadAllText($file))
+				IncludeFolder = $IncludeFolder
+				Source        = "$Source > $name"
+				Depth         = ($Depth + 1)
+			}
+			$inner = Expand-Include @includeParams
 			# The include is indented like the #@include line, so it lines up with the code around it. A here-string
 			# would get that indentation in its text, so include files can't have one.
 			if ($indent -and $inner -match '@["'']\r?\n') { throw "$name has a here-string, which an indented #@include would change." }

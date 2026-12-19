@@ -229,9 +229,9 @@ Import-Module -Name Microsoft.PowerShell.Diagnostics
 function ConvertTo-Network
 {
 	<#
-	.SYNOPSIS
-		Normalises IP/subnet input into a consistent network descriptor object.
-	#>
+			.SYNOPSIS
+				Normalises IP/subnet input into a consistent network descriptor object.
+			#>
 	[CmdletBinding()]
 	param (
 		[Parameter(Mandatory, Position = 0)]
@@ -342,17 +342,17 @@ function ConvertTo-Network
 function ConvertTo-SubnetFilter
 {
 	<#
-	.SYNOPSIS
-		Converts a CIDR string into a descriptor used for subnet membership tests.
-	.DESCRIPTION
-		IPv4 entries accept every format ConvertTo-Network understands
-		('10.0.0.0/8', '10/8', '10.0.0.0 255.0.0.0', a bare address for a /32).
-		IPv6 entries use '<address>/<prefix-length>' (a bare address is a /128).
-		Only the network bytes and prefix length are kept, so a range of any size
-		costs the same to store and test; addresses are never enumerated.
-	.EXAMPLE
-		ConvertTo-SubnetFilter -Cidr '192.168.1.0/24'
-	#>
+			.SYNOPSIS
+				Converts a CIDR string into a descriptor used for subnet membership tests.
+			.DESCRIPTION
+				IPv4 entries accept every format ConvertTo-Network understands
+				('10.0.0.0/8', '10/8', '10.0.0.0 255.0.0.0', a bare address for a /32).
+				IPv6 entries use '<address>/<prefix-length>' (a bare address is a /128).
+				Only the network bytes and prefix length are kept, so a range of any size
+				costs the same to store and test; addresses are never enumerated.
+			.EXAMPLE
+				ConvertTo-SubnetFilter -Cidr '192.168.1.0/24'
+			#>
 	[CmdletBinding()]
 	param (
 		[Parameter(Mandatory, Position = 0, ValueFromPipeline)]
@@ -400,9 +400,9 @@ function ConvertTo-SubnetFilter
 function Get-MaskedBytes
 {
 	<#
-	.SYNOPSIS
-		Returns a copy of an address byte array with all bits after the prefix cleared.
-	#>
+			.SYNOPSIS
+				Returns a copy of an address byte array with all bits after the prefix cleared.
+			#>
 	[CmdletBinding()]
 	[OutputType([byte[]])]
 	param (
@@ -423,9 +423,9 @@ function Get-MaskedBytes
 function ConvertTo-UInt32
 {
 	<#
-	.SYNOPSIS
-		Returns the four bytes of an IPv4 address as one UInt32, most significant byte first.
-	#>
+			.SYNOPSIS
+				Returns the four bytes of an IPv4 address as one UInt32, most significant byte first.
+			#>
 	param ([byte[]] $Bytes)
 	([uint32]$Bytes[0] -shl 24) -bor ([uint32]$Bytes[1] -shl 16) -bor ([uint32]$Bytes[2] -shl 8) -bor [uint32]$Bytes[3]
 }
@@ -433,13 +433,13 @@ function ConvertTo-UInt32
 function New-SubnetMatcher
 {
 	<#
-	.SYNOPSIS
-		Builds lookup structures for fast subnet membership tests.
-	.DESCRIPTION
-		IPv4 host entries (/32) go into a HashSet. Other IPv4 ranges are stored as UInt32
-		network and mask pairs in two arrays, so a test is one AND and one compare per
-		range. IPv6 ranges keep their masked network bytes.
-	#>
+			.SYNOPSIS
+				Builds lookup structures for fast subnet membership tests.
+			.DESCRIPTION
+				IPv4 host entries (/32) go into a HashSet. Other IPv4 ranges are stored as UInt32
+				network and mask pairs in two arrays, so a test is one AND and one compare per
+				range. IPv6 ranges keep their masked network bytes.
+			#>
 	[CmdletBinding()]
 	param (
 		[Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Subnets
@@ -484,9 +484,9 @@ function New-SubnetMatcher
 function Test-IPInSubnet
 {
 	<#
-	.SYNOPSIS
-		Returns $true when an address falls inside any subnet in a matcher from New-SubnetMatcher.
-	#>
+			.SYNOPSIS
+				Returns $true when an address falls inside any subnet in a matcher from New-SubnetMatcher.
+			#>
 	[CmdletBinding()]
 	[OutputType([bool])]
 	param (
@@ -534,10 +534,10 @@ function Test-IPInSubnet
 function Get-IPSortKey
 {
 	<#
-	.SYNOPSIS
-		Returns a string that sorts IPv4 addresses numerically, then IPv6 addresses,
-		then anything that is not a valid address.
-	#>
+			.SYNOPSIS
+				Returns a string that sorts IPv4 addresses numerically, then IPv6 addresses,
+				then anything that is not a valid address.
+			#>
 	[CmdletBinding()]
 	[OutputType([string])]
 	param (
@@ -553,10 +553,10 @@ function Get-IPSortKey
 function Read-ListFile
 {
 	<#
-	.SYNOPSIS
-		Reads a newline-delimited list file, ignoring blank lines and '#' comments.
-		Throws a clear error naming the parameter when the file does not exist.
-	#>
+			.SYNOPSIS
+				Reads a newline-delimited list file, ignoring blank lines and '#' comments.
+				Throws a clear error naming the parameter when the file does not exist.
+			#>
 	[CmdletBinding()]
 	[OutputType([string[]])]
 	param (
@@ -580,31 +580,31 @@ function Read-ListFile
 function Invoke-LdapAudit
 {
 	<#
-	.SYNOPSIS
-		Performs a single-pass analysis of LDAP event data and returns a structured result.
+			.SYNOPSIS
+				Performs a single-pass analysis of LDAP event data and returns a structured result.
 
-	.DESCRIPTION
-		Reads the event log once as a stream, collecting the unique addresses seen and,
-		for each monitored DC, the unique addresses it talked to. Subnet filtering and
-		DC-activity analysis are then performed in memory on those sets.
+			.DESCRIPTION
+				Reads the event log once as a stream, collecting the unique addresses seen and,
+				for each monitored DC, the unique addresses it talked to. Subnet filtering and
+				DC-activity analysis are then performed in memory on those sets.
 
-		Performance characteristics:
-		  - Events are read one at a time with EventLogReader and disposed straight away,
-			so memory depends on the number of unique addresses, not the number of events.
-		  - The event ID and ports are filtered by the event log query (FilterXPath),
-			or by the script itself when -FilterInScript is set.
-		  - SourceAddress, DestAddress and DestPort are selected by field name, so the
-			code does not depend on the position of fields in the event.
-		  - DC IP and port lookups use HashSet for O(1) membership tests.
-		  - Subnet membership is tested once per unique address. IPv4 host entries are
-			a HashSet lookup and IPv4 ranges are one AND and compare each, so large
-			ranges (e.g. a /8) cost nothing extra.
-		  - Peers are only recorded for monitored DCs; client-only connections are
-			irrelevant to the DC-activity check and are discarded.
+				Performance characteristics:
+				  - Events are read one at a time with EventLogReader and disposed straight away,
+					so memory depends on the number of unique addresses, not the number of events.
+				  - The event ID and ports are filtered by the event log query (FilterXPath),
+					or by the script itself when -FilterInScript is set.
+				  - SourceAddress, DestAddress and DestPort are selected by field name, so the
+					code does not depend on the position of fields in the event.
+				  - DC IP and port lookups use HashSet for O(1) membership tests.
+				  - Subnet membership is tested once per unique address. IPv4 host entries are
+					a HashSet lookup and IPv4 ranges are one AND and compare each, so large
+					ranges (e.g. a /8) cost nothing extra.
+				  - Peers are only recorded for monitored DCs; client-only connections are
+					irrelevant to the DC-activity check and are discarded.
 
-	.OUTPUTS
-		PSCustomObject  (TypeName: LdapAuditResult)
-	#>
+			.OUTPUTS
+				PSCustomObject  (TypeName: LdapAuditResult)
+			#>
 	[CmdletBinding()]
 	[OutputType([PSCustomObject])]
 	param (
@@ -798,14 +798,14 @@ function Invoke-LdapAudit
 function Write-LdapAuditReport
 {
 	<#
-	.SYNOPSIS
-		Renders a human-readable LDAP audit report to the host.
+			.SYNOPSIS
+				Renders a human-readable LDAP audit report to the host.
 
-	.DESCRIPTION
-		Accepts an [LdapAuditResult] object from Invoke-LdapAudit and writes a structured
-		console report using Write-Host.  No pipeline output is emitted by this function;
-		pipeline output is the caller's responsibility.
-	#>
+			.DESCRIPTION
+				Accepts an [LdapAuditResult] object from Invoke-LdapAudit and writes a structured
+				console report using Write-Host.  No pipeline output is emitted by this function;
+				pipeline output is the caller's responsibility.
+			#>
 	[CmdletBinding()]
 	param (
 		[Parameter(Mandatory, ValueFromPipeline)]

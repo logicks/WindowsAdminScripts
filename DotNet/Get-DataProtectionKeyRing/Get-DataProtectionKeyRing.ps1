@@ -381,7 +381,14 @@ $OutputFormats = @{
 			if (-not $exists) { return }
 			foreach ($r in $rings) { if ($r.Location -eq $Folder) { return } }
 			$docs = New-Object -TypeName 'System.Collections.Generic.List[object]'
-			foreach ($f in @(Get-ChildItem -LiteralPath $Folder -Filter '*.xml' -File -Force -ErrorAction SilentlyContinue))
+			$childItemParams = @{
+				LiteralPath = $Folder
+				Filter      = '*.xml'
+				File        = $true
+				Force       = $true
+				ErrorAction = 'SilentlyContinue'
+			}
+			foreach ($f in @(Get-ChildItem @childItemParams))
 			{
 				if ($f.Name -notlike 'key-*' -and $f.Name -notlike 'revocation-*') { continue }
 				$mode = ''
@@ -447,7 +454,15 @@ $OutputFormats = @{
 		foreach ($p in @($Options.Path))
 		{
 			if (-not $p -or -not (Test-Path -LiteralPath $p -PathType Container)) { continue }
-			$folders = @(Get-ChildItem -LiteralPath $p -Filter 'key-*.xml' -File -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.DirectoryName } | Select-Object -Unique)
+			$childItemParams2 = @{
+				LiteralPath = $p
+				Filter      = 'key-*.xml'
+				File        = $true
+				Recurse     = $true
+				Force       = $true
+				ErrorAction = 'SilentlyContinue'
+			}
+			$folders = @(Get-ChildItem @childItemParams2 | ForEach-Object { $_.DirectoryName } | Select-Object -Unique)
 			if ($folders.Count -eq 0) { $folders = @($p) }
 			foreach ($f in $folders) { Add-FolderRing -Folder $f -Owner '' }
 		}

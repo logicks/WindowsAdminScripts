@@ -620,7 +620,16 @@ $OutputFormats = @{
 			foreach ($folder in (Get-TopLevelFolders -Folders $folders.ToArray()))
 			{
 				$searchErrors = @()
-				Get-ChildItem -LiteralPath $folder -Filter 'web.config' -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable searchErrors |
+				$childItemParams = @{
+					LiteralPath   = $folder
+					Filter        = 'web.config'
+					Recurse       = $true
+					File          = $true
+					Force         = $true
+					ErrorAction   = 'SilentlyContinue'
+					ErrorVariable = 'searchErrors'
+				}
+				Get-ChildItem @childItemParams |
 					ForEach-Object { $files.Add($_.FullName) }
 				$shown = 0
 				foreach ($e in $searchErrors)
@@ -847,7 +856,14 @@ $OutputFormats = @{
 						$temp = "$file.mkrevert.tmp"
 						try
 						{
-							Copy-Item -LiteralPath (Join-Path -Path $folder -ChildPath ([string]$entry.Backup)) -Destination $temp -Force -WhatIf:$false -Confirm:$false
+							$itemParams = @{
+								LiteralPath = (Join-Path -Path $folder -ChildPath ([string]$entry.Backup))
+								Destination = $temp
+								Force       = $true
+								WhatIf      = $false
+								Confirm     = $false
+							}
+							Copy-Item @itemParams
 							if ((Get-FileSha256 -File $temp) -ne [string]$entry.BackupHash) { throw 'the copy of the backup did not match its hash' }
 							if (Test-Path -LiteralPath $file -PathType Leaf) { [IO.File]::Replace($temp, $file, [NullString]::Value) }
 							else { Move-Item -LiteralPath $temp -Destination $file -WhatIf:$false -Confirm:$false }
@@ -1039,7 +1055,14 @@ $OutputFormats = @{
 					{
 						if (-not (Test-Path -LiteralPath $backupFolder))
 						{
-							New-Item -ItemType Directory -Path $backupFolder -Force -WhatIf:$false -Confirm:$false | Out-Null
+							$itemParams2 = @{
+								ItemType = 'Directory'
+								Path     = $backupFolder
+								Force    = $true
+								WhatIf   = $false
+								Confirm  = $false
+							}
+							New-Item @itemParams2 | Out-Null
 							# The backups hold the old keys: Administrators and SYSTEM only.
 							& icacls.exe $backupFolder '/inheritance:r' '/grant:r' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
 							if ($LASTEXITCODE -ne 0) { $warnings.Add("Could not restrict permissions on $backupFolder (icacls exit code $LASTEXITCODE). It holds the old keys, so make sure only administrators can read it.") }
@@ -1115,7 +1138,15 @@ end
 		$computers = @($g.Group | Where-Object { $_ })
 		$paths = @($targets[$g.Group[0]])
 		$options = @{ Mode = 'Discover'; KeyMap = @{}; SkipIds = @(); GenerateMissing = $false; Path = $paths; IncludeAutoGenerate = $true; Stamp = ''; RestartIIS = $false }
-		$run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+		$remoteWorkerParams = @{
+			ComputerName      = $computers
+			Worker            = $Worker
+			Options           = $options
+			Credential        = $Credential
+			UseSSL            = $UseSSL
+			ConfigurationName = $ConfigurationName
+		}
+		$run = Invoke-RemoteWorker @remoteWorkerParams
 		foreach ($m in $run.Missing) { Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
 		foreach ($r in $run.Results)
 		{

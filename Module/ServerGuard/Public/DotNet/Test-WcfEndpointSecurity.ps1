@@ -213,7 +213,16 @@ begin
 			if ($sm) { $services = @($sm.SelectNodes('services/service')) }
 			if ($svcFiles.Count -gt 0 -and $services.Count -eq 0)
 			{
-				Out-Finding -Severity 'Medium' -Element ($svcFiles[0].Name) -Address '' -Binding 'basicHttpBinding' -Mode 'None' -Finding 'The app has .svc files but no services in config. WCF adds default endpoints, which use basicHttpBinding with no security over HTTP.' -Fix 'Define the services and endpoints in config with transport security, or map http to a secure binding in protocolMapping.'
+				$findingParams = @{
+					Severity = 'Medium'
+					Element  = ($svcFiles[0].Name)
+					Address  = ''
+					Binding  = 'basicHttpBinding'
+					Mode     = 'None'
+					Finding  = 'The app has .svc files but no services in config. WCF adds default endpoints, which use basicHttpBinding with no security over HTTP.'
+					Fix      = 'Define the services and endpoints in config with transport security, or map http to a secure binding in protocolMapping.'
+				}
+				Out-Finding @findingParams
 			}
 			if (-not $sm) { return }
 
@@ -229,12 +238,30 @@ begin
 					$element = "$svcName ($contract)"
 					if ($contract -eq 'IMetadataExchange' -or $type -like 'mex*')
 					{
-						Out-Finding -Severity 'Low' -Element $element -Address $addr -Binding $type -Mode $b.Mode -Finding 'A metadata (mex) endpoint publishes the service description.' -Fix 'Remove the mex endpoint in production unless clients need it.'
+						$findingParams2 = @{
+							Severity = 'Low'
+							Element  = $element
+							Address  = $addr
+							Binding  = $type
+							Mode     = $b.Mode
+							Finding  = 'A metadata (mex) endpoint publishes the service description.'
+							Fix      = 'Remove the mex endpoint in production unless clients need it.'
+						}
+						Out-Finding @findingParams2
 						continue
 					}
 					if ($b.Mode -eq 'None' -and $type -ne 'netNamedPipeBinding')
 					{
-						Out-Finding -Severity 'High' -Element $element -Address $addr -Binding $type -Mode $b.Mode -Finding 'Messages are neither signed nor encrypted, and callers are not authenticated by WCF.' -Fix 'Use security mode Transport (HTTPS) or Message, or a secure binding such as basicHttpsBinding.'
+						$findingParams3 = @{
+							Severity = 'High'
+							Element  = $element
+							Address  = $addr
+							Binding  = $type
+							Mode     = $b.Mode
+							Finding  = 'Messages are neither signed nor encrypted, and callers are not authenticated by WCF.'
+							Fix      = 'Use security mode Transport (HTTPS) or Message, or a secure binding such as basicHttpsBinding.'
+						}
+						Out-Finding @findingParams3
 					}
 					elseif ($b.Mode -eq 'TransportCredentialOnly')
 					{
@@ -258,13 +285,31 @@ begin
 				$dbg = $beh.SelectSingleNode('serviceDebug')
 				if ($dbg -and $dbg.GetAttribute('includeExceptionDetailInFaults') -eq 'true')
 				{
-					Out-Finding -Severity 'Medium' -Element $name -Address '' -Binding '' -Mode '' -Finding 'includeExceptionDetailInFaults is true. Callers see exception details and stack traces.' -Fix 'Set it to false in production.'
+					$findingParams4 = @{
+						Severity = 'Medium'
+						Element  = $name
+						Address  = ''
+						Binding  = ''
+						Mode     = ''
+						Finding  = 'includeExceptionDetailInFaults is true. Callers see exception details and stack traces.'
+						Fix      = 'Set it to false in production.'
+					}
+					Out-Finding @findingParams4
 				}
 				$meta = $beh.SelectSingleNode('serviceMetadata')
 				if ($meta -and ($meta.GetAttribute('httpGetEnabled') -eq 'true' -or $meta.GetAttribute('httpsGetEnabled') -eq 'true'))
 				{
 					$how = if ($meta.GetAttribute('httpGetEnabled') -eq 'true') { 'over HTTP' } else { 'over HTTPS' }
-					Out-Finding -Severity 'Low' -Element $name -Address '' -Binding '' -Mode '' -Finding "The service description (WSDL) is published $how." -Fix 'Turn off httpGetEnabled and httpsGetEnabled in production unless clients need it.'
+					$findingParams5 = @{
+						Severity = 'Low'
+						Element  = $name
+						Address  = ''
+						Binding  = ''
+						Mode     = ''
+						Finding  = "The service description (WSDL) is published $how."
+						Fix      = 'Turn off httpGetEnabled and httpsGetEnabled in production unless clients need it.'
+					}
+					Out-Finding @findingParams5
 				}
 			}
 			foreach ($auth in @($sm.SelectNodes('behaviors/*/behavior//authentication')))
@@ -274,11 +319,29 @@ begin
 				$name = "behavior '$(if ($beh) { $beh.GetAttribute('name') })' $($auth.ParentNode.LocalName)"
 				if ($auth.GetAttribute('certificateValidationMode') -eq 'None')
 				{
-					Out-Finding -Severity 'High' -Element $name -Address '' -Binding '' -Mode '' -Finding 'certificateValidationMode is None, so any certificate is trusted.' -Fix 'Use ChainTrust or PeerOrChainTrust.'
+					$findingParams6 = @{
+						Severity = 'High'
+						Element  = $name
+						Address  = ''
+						Binding  = ''
+						Mode     = ''
+						Finding  = 'certificateValidationMode is None, so any certificate is trusted.'
+						Fix      = 'Use ChainTrust or PeerOrChainTrust.'
+					}
+					Out-Finding @findingParams6
 				}
 				if ($auth.GetAttribute('revocationMode') -eq 'NoCheck')
 				{
-					Out-Finding -Severity 'Low' -Element $name -Address '' -Binding '' -Mode '' -Finding 'revocationMode is NoCheck, so revoked certificates are accepted.' -Fix 'Use Online or Offline.'
+					$findingParams7 = @{
+						Severity = 'Low'
+						Element  = $name
+						Address  = ''
+						Binding  = ''
+						Mode     = ''
+						Finding  = 'revocationMode is NoCheck, so revoked certificates are accepted.'
+						Fix      = 'Use Online or Offline.'
+					}
+					Out-Finding @findingParams7
 				}
 			}
 
@@ -289,7 +352,16 @@ begin
 				$b = Get-BindingInfo -Sm $sm -Type $type -Name $ep.GetAttribute('bindingConfiguration')
 				if ($addr -match '^http://' -and $b.Mode -in @('None', 'TransportCredentialOnly'))
 				{
-					Out-Finding -Severity 'Medium' -Element "client $($ep.GetAttribute('name')) ($($ep.GetAttribute('contract')))" -Address $addr -Binding $type -Mode $b.Mode -Finding 'The client calls a service over plain HTTP with no message security.' -Fix 'Call the service over HTTPS.'
+					$findingParams8 = @{
+						Severity = 'Medium'
+						Element  = "client $($ep.GetAttribute('name')) ($($ep.GetAttribute('contract')))"
+						Address  = $addr
+						Binding  = $type
+						Mode     = $b.Mode
+						Finding  = 'The client calls a service over plain HTTP with no message security.'
+						Fix      = 'Call the service over HTTPS.'
+					}
+					Out-Finding @findingParams8
 				}
 			}
 		}
@@ -314,5 +386,11 @@ process
 end
 {
 	if ($cancelled) { return }
-	Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude } | Add-OutputType -TypeName 'ServerGuard.WcfEndpointFinding'
+	$pathGroupParams = @{
+		Groups   = $groups
+		Worker   = $Worker
+		Remoting = $remoting
+		Options  = @{ Exclude = $Exclude }
+	}
+	Invoke-PathGroup @pathGroupParams | Add-OutputType -TypeName 'ServerGuard.WcfEndpointFinding'
 }

@@ -749,7 +749,13 @@ $OutputFormats = @{
 			$check = if ($key) { $certCheckCache[$key] } else { $null }
 			if (-not $check)
 			{
-				$check = Get-CertificateCheck -Thumbprint $Thumbprint -Store $Store -WarningDays $WarningDays -Certificate $Certificate
+				$certificateCheckParams = @{
+					Thumbprint  = $Thumbprint
+					Store       = $Store
+					WarningDays = $WarningDays
+					Certificate = $Certificate
+				}
+				$check = Get-CertificateCheck @certificateCheckParams
 				if ($key) { $certCheckCache[$key] = $check }
 			}
 			$r = $check.Result.PSObject.Copy()
@@ -847,7 +853,13 @@ $OutputFormats = @{
 					$row.Thumbprint = $thumb
 					if ($thumb)
 					{
-						$check = Test-Certificate -Thumbprint $thumb -Store $store -HostName $b.HostName -WarningDays $WarningDays
+						$certificateParams = @{
+							Thumbprint  = $thumb
+							Store       = $store
+							HostName    = $b.HostName
+							WarningDays = $WarningDays
+						}
+						$check = Test-Certificate @certificateParams
 						foreach ($p in @('Subject', 'Issuer', 'NotAfter', 'DaysLeft', 'KeyAlgorithm', 'KeySize', 'Signature')) { $row.$p = $check.$p }
 						foreach ($x in $check.Findings) { $f.Add($x) }
 					}
@@ -882,7 +894,15 @@ end
 {
 	if (-not $accepted) { return }
 	$computers = @($targets.Keys | Where-Object { $_ })
-	$run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options @{ WarningDays = $WarningDays } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+	$remoteWorkerParams = @{
+		ComputerName      = $computers
+		Worker            = $Worker
+		Options           = @{ WarningDays = $WarningDays }
+		Credential        = $Credential
+		UseSSL            = $UseSSL
+		ConfigurationName = $ConfigurationName
+	}
+	$run = Invoke-RemoteWorker @remoteWorkerParams
 	foreach ($m in $run.Missing) { Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
 	$rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
 	foreach ($r in $run.Results)

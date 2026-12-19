@@ -554,7 +554,13 @@ $OutputFormats = @{
 				$text = ''
 				try { $text = [IO.File]::ReadAllText($u.FullName) } catch { continue }
 				# Drop-in files can change User= and the hardening settings.
-				foreach ($d in @(Get-ChildItem -LiteralPath "$dir/$($u.Name).d" -Filter '*.conf' -File -ErrorAction SilentlyContinue))
+				$childItemParams = @{
+					LiteralPath = "$dir/$($u.Name).d"
+					Filter      = '*.conf'
+					File        = $true
+					ErrorAction = 'SilentlyContinue'
+				}
+				foreach ($d in @(Get-ChildItem @childItemParams))
 				{
 					try { $text += "`n" + [IO.File]::ReadAllText($d.FullName) } catch { }
 				}

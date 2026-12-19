@@ -252,10 +252,10 @@ begin
 	function Get-TemplateDirectory
 	{
 		<#
-		.SYNOPSIS
-			Reads name, display name and OID of every certificate template from AD. Returns a hashtable with
-			ByName, ByDisplayName and ByOid lookups, or $null when AD can't be read.
-		#>
+						.SYNOPSIS
+							Reads name, display name and OID of every certificate template from AD. Returns a hashtable with
+							ByName, ByDisplayName and ByOid lookups, or $null when AD can't be read.
+						#>
 		try
 		{
 			# Off a domain, RootDSE binds but its Properties are null, so check before indexing
@@ -322,11 +322,11 @@ begin
 	function Resolve-TemplateFilter
 	{
 		<#
-		.SYNOPSIS
-			Turns a template name, display name or OID into the values the CA database may store for it.
-			Version 2 and later templates are stored by OID and version 1 templates by name, so both are
-			returned when AD knows the template.
-		#>
+						.SYNOPSIS
+							Turns a template name, display name or OID into the values the CA database may store for it.
+							Version 2 and later templates are stored by OID and version 1 templates by name, so both are
+							returned when AD knows the template.
+						#>
 		param([string]$Value, [string]$Oid, $Directory)
 
 		$keys = [System.Collections.Generic.List[string]]::new()
@@ -437,10 +437,10 @@ begin
 	function Invoke-CertificatePage
 	{
 		<#
-		.SYNOPSIS
-			Reads up to PageSize rows with a RequestID above RequestCursor that match the filter, and returns
-			them with the number of rows read and the highest RequestID seen.
-		#>
+						.SYNOPSIS
+							Reads up to PageSize rows with a RequestID above RequestCursor that match the filter, and returns
+							them with the number of rows read and the highest RequestID seen.
+						#>
 		param(
 			[string]$ConfigString,
 			[int]$RequestCursor,
@@ -633,7 +633,12 @@ begin
 	#endregion
 
 	# Short default table in the console. Every property is still there for Select-Object and Format-List *.
-	Update-TypeData -TypeName $OutputTypeName -DefaultDisplayPropertySet CommonName, TemplateDisplayName, NotAfter, DaysLeft, Status, CertificationAuthority -Force
+	$typeDataParams = @{
+		TypeName                  = $OutputTypeName
+		DefaultDisplayPropertySet = @('CommonName', 'TemplateDisplayName', 'NotAfter', 'DaysLeft', 'Status', 'CertificationAuthority')
+		Force                     = $true
+	}
+	Update-TypeData @typeDataParams
 
 	$now = [datetime]::Now
 	$filter = @{
@@ -738,7 +743,13 @@ process
 					Write-Progress -Id 1 -Activity "Querying $configString ($label)" -Status "$read rows read"
 					Write-Verbose ("{0}: reading {1} after RequestID {2}" -f $configString, $label, $cursor)
 
-					$page = Invoke-CertificatePage -ConfigString $configString -RequestCursor $cursor -TemplateKey $key -Filter $filter
+					$certificatePageParams = @{
+						ConfigString  = $configString
+						RequestCursor = $cursor
+						TemplateKey   = $key
+						Filter        = $filter
+					}
+					$page = Invoke-CertificatePage @certificatePageParams
 					$read += $page.Rows.Count
 
 					foreach ($values in $page.Rows)
@@ -754,7 +765,13 @@ process
 						if (-not (Test-WildcardMatch -Value ([string]$values['CommonName']) -Patterns $CommonName)) { continue }
 
 						$resultCount++
-						ConvertTo-IssuedCertificate -Values $values -ConfigString $configString -Directory $templateDirectory -Now $now
+						$issuedCertificateParams = @{
+							Values       = $values
+							ConfigString = $configString
+							Directory    = $templateDirectory
+							Now          = $now
+						}
+						ConvertTo-IssuedCertificate @issuedCertificateParams
 					}
 
 					# Stop if the view didn't move forward, so a bad page can't loop forever

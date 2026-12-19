@@ -75,7 +75,12 @@ function Get-CalledNames([System.Management.Automation.Language.Ast]$Ast)
 
 # ---- Private helpers: name -> definition text and the helpers it calls ----
 $helpers = [ordered]@{}
-foreach ($file in @(Get-ChildItem -Path (Join-Path -Path $moduleRoot -ChildPath 'Private') -Filter '*.ps1' -File | Sort-Object -Property Name))
+$childItemParams = @{
+	Path   = (Join-Path -Path $moduleRoot -ChildPath 'Private')
+	Filter = '*.ps1'
+	File   = $true
+}
+foreach ($file in @(Get-ChildItem @childItemParams | Sort-Object -Property Name))
 {
 	$ast = Get-ScriptAst -File $file.FullName
 	$functions = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Parent -eq $ast.EndBlock }, $false))
@@ -102,7 +107,13 @@ function Get-NeededHelpers([System.Collections.Generic.HashSet[string]]$Calls)
 }
 
 # ---- Manifest check ----
-$publicFiles = @(Get-ChildItem -Path (Join-Path -Path $moduleRoot -ChildPath 'Public') -Filter '*.ps1' -File -Recurse | Sort-Object -Property BaseName)
+$childItemParams2 = @{
+	Path    = (Join-Path -Path $moduleRoot -ChildPath 'Public')
+	Filter  = '*.ps1'
+	File    = $true
+	Recurse = $true
+}
+$publicFiles = @(Get-ChildItem @childItemParams2 | Sort-Object -Property BaseName)
 $manifest = Import-PowerShellDataFile -Path (Join-Path -Path $moduleRoot -ChildPath 'ServerGuard.psd1')
 $listed = @($manifest.FunctionsToExport | Sort-Object)
 $found = @($publicFiles | ForEach-Object { $_.BaseName })
@@ -111,7 +122,13 @@ if (Compare-Object -ReferenceObject $listed -DifferenceObject $found)
 {
 	$problems.Add("FunctionsToExport in ServerGuard.psd1 ($($listed -join ', ')) doesn't match the files in Public ($($found -join ', ')).")
 }
-$formatFiles = @(Get-ChildItem -Path (Join-Path -Path $moduleRoot -ChildPath 'Formats') -Filter '*.Format.ps1xml' -File -ErrorAction SilentlyContinue | Sort-Object -Property Name)
+$childItemParams3 = @{
+	Path        = (Join-Path -Path $moduleRoot -ChildPath 'Formats')
+	Filter      = '*.Format.ps1xml'
+	File        = $true
+	ErrorAction = 'SilentlyContinue'
+}
+$formatFiles = @(Get-ChildItem @childItemParams3 | Sort-Object -Property Name)
 $formats = @{}
 foreach ($f in $formatFiles) { $formats[$f.Name -replace '\.Format\.ps1xml$', ''] = (ConvertTo-Crlf -Text ([IO.File]::ReadAllText($f.FullName))).Trim() }
 $listedFormats = @($manifest['FormatsToProcess'] | Where-Object { $_ } | ForEach-Object { Split-Path -Path $_ -Leaf } | Sort-Object)

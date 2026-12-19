@@ -231,7 +231,12 @@ function Get-InstalledDotNetRuntimes
 
 		foreach ($frameworkDir in Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)
 		{
-			$versions = foreach ($versionDir in Get-ChildItem -LiteralPath $frameworkDir.FullName -Directory -ErrorAction SilentlyContinue)
+			$childItemParams = @{
+				LiteralPath = $frameworkDir.FullName
+				Directory   = $true
+				ErrorAction = 'SilentlyContinue'
+			}
+			$versions = foreach ($versionDir in Get-ChildItem @childItemParams)
 			{
 				# Skip previews. The host only uses them when the app asks for a preview.
 				if ($versionDir.Name -match '^\d+\.\d+\.\d+$') { [Version]$versionDir.Name }
@@ -528,7 +533,12 @@ function Test-RuntimeConfig
 
 	try
 	{
-		$config = Get-Content -LiteralPath $RuntimeConfigPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+		$contentParams = @{
+			LiteralPath = $RuntimeConfigPath
+			Raw         = $true
+			ErrorAction = 'Stop'
+		}
+		$config = Get-Content @contentParams | ConvertFrom-Json -ErrorAction Stop
 		$options = $config.runtimeOptions
 		$appDir = [System.IO.Path]::GetDirectoryName($AppPath)
 
@@ -612,8 +622,13 @@ function Test-RuntimeConfig
 				return [PSCustomObject]$result
 			}
 
-			$resolved = Resolve-FrameworkVersion -Installed $Installed[$reference.name] -Requested $requested `
-				-RollForward $rollForward -ApplyPatches $applyPatches
+			$frameworkVersionParams = @{
+				Installed    = $Installed[$reference.name]
+				Requested    = $requested
+				RollForward  = $rollForward
+				ApplyPatches = $applyPatches
+			}
+			$resolved = Resolve-FrameworkVersion @frameworkVersionParams
 			if ($null -eq $resolved)
 			{
 				$result.Status = 'RequiresUpdate'
@@ -675,8 +690,16 @@ function Get-DotNetDirectory
 	$accessErrors = $null
 
 	# Searching for runtimeconfig files is far faster than checking every exe and dll.
-	Get-ChildItem -LiteralPath $Path -Filter '*.runtimeconfig.json' -File -Force -Recurse `
-		-ErrorAction SilentlyContinue -ErrorVariable accessErrors | ForEach-Object {
+	$childItemParams = @{
+		LiteralPath   = $Path
+		Filter        = '*.runtimeconfig.json'
+		File          = $true
+		Force         = $true
+		Recurse       = $true
+		ErrorAction   = 'SilentlyContinue'
+		ErrorVariable = 'accessErrors'
+	}
+	Get-ChildItem @childItemParams | ForEach-Object {
 
 		$configPath = $_.FullName
 		$basePath = $configPath.Substring(0, $configPath.Length - '.runtimeconfig.json'.Length)

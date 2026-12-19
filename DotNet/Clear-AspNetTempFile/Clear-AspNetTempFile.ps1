@@ -434,7 +434,14 @@ $OutputFormats = @{
 						catch { $failed++ }
 					}
 					# Remove folders that are empty now, deepest first.
-					foreach ($d in @(Get-ChildItem -LiteralPath $app.FullName -Directory -Recurse -Force -ErrorAction SilentlyContinue | Sort-Object -Property { $_.FullName.Length } -Descending))
+					$childItemParams = @{
+						LiteralPath = $app.FullName
+						Directory   = $true
+						Recurse     = $true
+						Force       = $true
+						ErrorAction = 'SilentlyContinue'
+					}
+					foreach ($d in @(Get-ChildItem @childItemParams | Sort-Object -Property { $_.FullName.Length } -Descending))
 					{
 						if (-not (Get-ChildItem -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue }
 					}
@@ -505,8 +512,14 @@ end
 	}
 	if ($rows.Count -gt 0)
 	{
-		$logFile = Write-ResultLog -Path $LogFolder -BaseName 'AspNetTempFiles' -Stamp (Get-Date -Format 'yyyyMMdd-HHmmss') -Rows $rows.ToArray() `
-			-Property 'ComputerName', 'Folder', 'Files', 'SizeMB', 'OldFiles', 'OldSizeMB', 'Deleted', 'Failed', 'FreedMB', 'Status'
+		$resultLogParams = @{
+			Path     = $LogFolder
+			BaseName = 'AspNetTempFiles'
+			Stamp    = (Get-Date -Format 'yyyyMMdd-HHmmss')
+			Rows     = $rows.ToArray()
+			Property = @('ComputerName', 'Folder', 'Files', 'SizeMB', 'OldFiles', 'OldSizeMB', 'Deleted', 'Failed', 'FreedMB', 'Status')
+		}
+		$logFile = Write-ResultLog @resultLogParams
 		Write-Verbose "Log written to $logFile"
 		if (@($rows | Where-Object { $_.Failed -gt 0 }).Count -gt 0) { Write-Warning 'Some files were in use and were not deleted. Recycle the app pools and run the script again to remove them.' }
 	}

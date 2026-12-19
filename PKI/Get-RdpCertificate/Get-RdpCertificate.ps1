@@ -747,7 +747,12 @@ $OutputFormats = @{
 			$wmi = @{}
 			try
 			{
-				$settings = @(Get-CimInstance -Namespace 'root/cimv2/TerminalServices' -ClassName 'Win32_TSGeneralSetting' -ErrorAction Stop)
+				$cimInstanceParams = @{
+					Namespace   = 'root/cimv2/TerminalServices'
+					ClassName   = 'Win32_TSGeneralSetting'
+					ErrorAction = 'Stop'
+				}
+				$settings = @(Get-CimInstance @cimInstanceParams)
 				foreach ($s in $settings) { $wmi[[string]$s.TerminalName] = $s }
 			}
 			catch { $warnings.Add("The Remote Desktop WMI settings could not be read ($($_.Exception.Message)). The certificate came from the registry instead.") }
@@ -760,7 +765,13 @@ $OutputFormats = @{
 				$reg = Get-ItemProperty -LiteralPath $station.PSPath
 				$port = Get-Value -Item $reg -Name 'PortNumber'
 				if ($null -eq $port) { continue }
-				$row = New-ListenerRow -Computer $env:COMPUTERNAME -Listener $name -Port ([int]$port) -Mode 'Configuration'
+				$listenerRowParams = @{
+					Computer = $env:COMPUTERNAME
+					Listener = $name
+					Port     = ([int]$port)
+					Mode     = 'Configuration'
+				}
+				$row = New-ListenerRow @listenerRowParams
 				$f = New-Object -TypeName 'System.Collections.Generic.List[object]'
 				$row.Template = $template
 				if ($denied -eq 1) { $f.Add(@('Info', 'Remote Desktop is turned off on this server, so the listener does not accept connections.')) }
@@ -935,7 +946,14 @@ $OutputFormats = @{
 			if (-not $tlsResult) { throw 'The listener accepted TLS on its own but not when CredSSP was offered as well.' }
 			$row.TlsVersion = $tlsResult.TlsVersion
 			$names = if ($Target -as [System.Net.IPAddress]) { @() } else { @($Target) }
-			Add-CertificateFindings -Row $row -Cert $tlsResult.Certificate -HostNames $names -CheckPrivateKey $false -Findings $f
+			$certificateFindingsParams = @{
+				Row             = $row
+				Cert            = $tlsResult.Certificate
+				HostNames       = $names
+				CheckPrivateKey = $false
+				Findings        = $f
+			}
+			Add-CertificateFindings @certificateFindingsParams
 			return (Complete-Row -Row $row -Findings $f)
 		}
 

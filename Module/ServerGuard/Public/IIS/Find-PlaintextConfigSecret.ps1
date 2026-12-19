@@ -210,7 +210,15 @@ begin
 				$secret = $m.Groups[3].Value
 				if (-not (Test-Placeholder -Value $secret))
 				{
-					Add-Finding -File $File -Where $Where -Kind "Connection string with $($m.Groups[2].Value)" -Severity 'High' -Value $secret -Node $Node
+					$findingParams = @{
+						File     = $File
+						Where    = $Where
+						Kind     = "Connection string with $($m.Groups[2].Value)"
+						Severity = 'High'
+						Value    = $secret
+						Node     = $Node
+					}
+					Add-Finding @findingParams
 					return $true
 				}
 			}
@@ -299,7 +307,15 @@ begin
 				if ($attr.LocalName -match '^(?i)(password|pwd|clientSecret|secret|apiKey)$' -and -not (Test-Placeholder -Value $attr.Value))
 				{
 					$kind = if ($owner.LocalName -eq 'identity') { 'Impersonation password' } else { 'Password attribute' }
-					Add-Finding -File $File -Where "$(Get-SectionName -Node $owner) $($attr.LocalName)" -Kind $kind -Severity 'High' -Value $attr.Value -Node $owner
+					$findingParams2 = @{
+						File     = $File
+						Where    = "$(Get-SectionName -Node $owner) $($attr.LocalName)"
+						Kind     = $kind
+						Severity = 'High'
+						Value    = $attr.Value
+						Node     = $owner
+					}
+					Add-Finding @findingParams2
 				}
 				elseif ($attr.LocalName -match '(?i)connectionString$')
 				{
@@ -349,7 +365,15 @@ begin
 				$roots = if ($Path) { @($Path | Where-Object { Test-Path -LiteralPath $_ -PathType Container }) } else { @($apps | ForEach-Object { $_.Path } | Where-Object { Test-Path -LiteralPath $_ -PathType Container }) }
 				foreach ($folder in (Get-TopLevelFolders -Folders $roots))
 				{
-					foreach ($j in @(Get-ChildItem -LiteralPath $folder -Filter 'appsettings*.json' -Recurse -File -Force -ErrorAction SilentlyContinue))
+					$childItemParams = @{
+						LiteralPath = $folder
+						Filter      = 'appsettings*.json'
+						Recurse     = $true
+						File        = $true
+						Force       = $true
+						ErrorAction = 'SilentlyContinue'
+					}
+					foreach ($j in @(Get-ChildItem @childItemParams))
 					{
 						if (-not $seen.Add($j.FullName)) { continue }
 						try
@@ -396,7 +420,15 @@ end
 	{
 		$computers = @($g.Group | Where-Object { $_ })
 		$options = @{ Path = @($targets[$g.Group[0]]); ExcludeJson = [bool]$ExcludeJson }
-		$run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+		$remoteWorkerParams = @{
+			ComputerName      = $computers
+			Worker            = $Worker
+			Options           = $options
+			Credential        = $Credential
+			UseSSL            = $UseSSL
+			ConfigurationName = $ConfigurationName
+		}
+		$run = Invoke-RemoteWorker @remoteWorkerParams
 		foreach ($m in $run.Missing) { $failed.Add($m); Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
 		foreach ($r in $run.Results)
 		{

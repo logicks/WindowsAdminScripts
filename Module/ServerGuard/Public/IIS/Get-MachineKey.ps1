@@ -105,7 +105,15 @@ end
 		$computers = @($g.Group | Where-Object { $_ })
 		$paths = @($targets[$g.Group[0]])
 		$options = @{ Mode = 'Discover'; KeyMap = @{}; SkipIds = @(); GenerateMissing = $false; Path = $paths; IncludeAutoGenerate = $true; Stamp = ''; RestartIIS = $false }
-		$run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+		$remoteWorkerParams = @{
+			ComputerName      = $computers
+			Worker            = $Worker
+			Options           = $options
+			Credential        = $Credential
+			UseSSL            = $UseSSL
+			ConfigurationName = $ConfigurationName
+		}
+		$run = Invoke-RemoteWorker @remoteWorkerParams
 		foreach ($m in $run.Missing) { Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
 		foreach ($r in $run.Results)
 		{

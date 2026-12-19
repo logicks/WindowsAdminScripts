@@ -287,7 +287,15 @@ end
 			$options.Mode = $Mode
 			$options.Path = @($t.Paths)
 			$options.Only = @($t.Only)
-			$run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object { $_ }) -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+			$remoteWorkerParams = @{
+				ComputerName      = @($g.Group | Where-Object { $_ })
+				Worker            = $Worker
+				Options           = $options
+				Credential        = $Credential
+				UseSSL            = $UseSSL
+				ConfigurationName = $ConfigurationName
+			}
+			$run = Invoke-RemoteWorker @remoteWorkerParams
 			foreach ($r in $run.Results) { foreach ($row in @($r.Sections)) { $row | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.ComputerName -Force }; $all.Add($r) }
 			foreach ($m in $run.Missing) { $missing.Add($m) }
 		}
@@ -374,7 +382,15 @@ end
 		$importOptions = $baseOptions.Clone()
 		$importOptions.Mode = 'ImportKey'
 		$importOptions.KeyBlob = $blob
-		$imported = Invoke-RemoteWorker -ComputerName $allComputers -Worker $Worker -Options $importOptions -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+		$remoteWorkerParams2 = @{
+			ComputerName      = $allComputers
+			Worker            = $Worker
+			Options           = $importOptions
+			Credential        = $Credential
+			UseSSL            = $UseSSL
+			ConfigurationName = $ConfigurationName
+		}
+		$imported = Invoke-RemoteWorker @remoteWorkerParams2
 		$blob = $null
 		$importOptions = $null
 		$importFailed = @($imported.Missing | ForEach-Object { "$_ did not answer." }) + @($imported.Results | Where-Object { $_.Error } | ForEach-Object { "$($_.ComputerName): $($_.Error)" })
@@ -387,7 +403,15 @@ end
 				Write-Host "Removing the new key container from $(($created | ForEach-Object { $_.ComputerName }) -join ', ') ..." -ForegroundColor Yellow
 				$removeOptions = $baseOptions.Clone()
 				$removeOptions.Mode = 'RemoveKey'
-				$removed = Invoke-RemoteWorker -ComputerName @($created | ForEach-Object { $_.ComputerName }) -Worker $Worker -Options $removeOptions -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+				$remoteWorkerParams3 = @{
+					ComputerName      = @($created | ForEach-Object { $_.ComputerName })
+					Worker            = $Worker
+					Options           = $removeOptions
+					Credential        = $Credential
+					UseSSL            = $UseSSL
+					ConfigurationName = $ConfigurationName
+				}
+				$removed = Invoke-RemoteWorker @remoteWorkerParams3
 				foreach ($r in $removed.Results) { if ($r.Error) { Write-Warning "$($r.ComputerName): $($r.Error). Remove it by hand with: aspnet_regiis -pz $ContainerName" } }
 			}
 			throw 'The key could not be imported on every server. No configuration file was changed.'
@@ -404,7 +428,14 @@ end
 		if ($r.Container -and $r.Container.Exists) { Write-Host "  Key $ContainerName`: $($r.Container.KeySize) bits, readers: $($r.Container.Readers)" }
 		if ($r.BackupFolder) { Write-Host "  Backups: $($r.BackupFolder)" -ForegroundColor DarkGray }
 	}
-	$logFile = Write-ResultLog -Path $LogFolder -BaseName 'ConfigRsaKey' -Stamp $stamp -Rows $rows -Property ComputerName, Server, File, Section, Provider, Type, Container, KeySize, NewProvider, Action
+	$resultLogParams = @{
+		Path     = $LogFolder
+		BaseName = 'ConfigRsaKey'
+		Stamp    = $stamp
+		Rows     = $rows
+		Property = @('ComputerName', 'Server', 'File', 'Section', 'Provider', 'Type', 'Container', 'KeySize', 'NewProvider', 'Action')
+	}
+	$logFile = Write-ResultLog @resultLogParams
 	Write-Host "Log: $logFile" -ForegroundColor Cyan
 	foreach ($x in @($rows | Sort-Object -Property ComputerName, File, Section))
 	{

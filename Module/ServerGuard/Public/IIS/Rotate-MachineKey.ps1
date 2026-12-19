@@ -285,7 +285,12 @@ begin
 	function Import-KeyLinks
  {
 		if (-not (Test-Path -LiteralPath $LogFolder -PathType Container)) { return }
-		foreach ($f in @(Get-ChildItem -LiteralPath $LogFolder -Filter 'MachineKeyRotation-*.links.json' -File | Sort-Object -Property Name))
+		$childItemParams = @{
+			LiteralPath = $LogFolder
+			Filter      = 'MachineKeyRotation-*.links.json'
+			File        = $true
+		}
+		foreach ($f in @(Get-ChildItem @childItemParams | Sort-Object -Property Name))
 		{
 			try { $links = Get-Content -LiteralPath $f.FullName -Raw | ConvertFrom-Json }
 			catch { Write-Warning "Could not read $($f.FullName): $($_.Exception.Message)"; continue }
@@ -409,7 +414,15 @@ begin
 	function Invoke-OnTargets([hashtable]$Options)
  {
 		# Returns Results (one per server that answered) and Missing (the servers that did not).
-		$run = Invoke-RemoteWorker -ComputerName $ComputerName -Worker $Worker -Options $Options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+		$remoteWorkerParams = @{
+			ComputerName      = $ComputerName
+			Worker            = $Worker
+			Options           = $Options
+			Credential        = $Credential
+			UseSSL            = $UseSSL
+			ConfigurationName = $ConfigurationName
+		}
+		$run = Invoke-RemoteWorker @remoteWorkerParams
 		# Each element gets the server name the caller used, for the output and the next command in a pipeline.
 		foreach ($r in $run.Results) { foreach ($e in @($r.Elements)) { $e | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.ComputerName -Force } }
 		return $run
@@ -703,7 +716,14 @@ end
 	}
 
 	# Combined log on this machine (no key values)
-	$logFile = Write-ResultLog -Path $LogFolder -BaseName 'MachineKeyRotation' -Stamp $stamp -Rows @($applied | Sort-Object -Property ComputerName, File) -Property $resultProperties
+	$resultLogParams = @{
+		Path     = $LogFolder
+		BaseName = 'MachineKeyRotation'
+		Stamp    = $stamp
+		Rows     = @($applied | Sort-Object -Property ComputerName, File)
+		Property = $resultProperties
+	}
+	$logFile = Write-ResultLog @resultLogParams
 	Write-Host "Log: $logFile" -ForegroundColor Cyan
 	if ($WebFarm -and -not $useKeyFile)
 	{

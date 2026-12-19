@@ -762,7 +762,12 @@ process
 end
 {
 	if ($script:cancelled) { return }
-	Update-TypeData -TypeName $OutputTypeName -DefaultDisplayPropertySet Severity, Server, Target, Subject, DaysLeft, Findings -Force
+	$typeDataParams = @{
+		TypeName                  = $OutputTypeName
+		DefaultDisplayPropertySet = @('Severity', 'Server', 'Target', 'Subject', 'DaysLeft', 'Findings')
+		Force                     = $true
+	}
+	Update-TypeData @typeDataParams
 
 	$options = @{
 		WarningDays    = $WarningDays

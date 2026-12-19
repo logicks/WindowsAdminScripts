@@ -412,10 +412,10 @@ $OutputFormats = @{
 	function ConvertFrom-SecurityDescriptorBytes
 	{
 		<#
-		.SYNOPSIS
-			Parses a self-relative security descriptor into its owner and DACL entries.
-			Parsed by hand so it works the same in every PowerShell version.
-		#>
+						.SYNOPSIS
+							Parses a self-relative security descriptor into its owner and DACL entries.
+							Parsed by hand so it works the same in every PowerShell version.
+						#>
 		param([byte[]]$Bytes)
 
 		if ($null -eq $Bytes -or $Bytes.Length -lt 20) { throw 'The security descriptor is empty or too short.' }
@@ -595,11 +595,11 @@ $OutputFormats = @{
 	function ConvertTo-AdPermissionRow
 	{
 		<#
-		.SYNOPSIS
-			Turns an AD object's security descriptor into output rows: the owner, then one row
-			per principal, access type and right. A right granted by several ACEs is reported
-			once, and counts as inherited only if every ACE that grants it is inherited.
-		#>
+						.SYNOPSIS
+							Turns an AD object's security descriptor into output rows: the owner, then one row
+							per principal, access type and right. A right granted by several ACEs is reported
+							once, and counts as inherited only if every ACE that grants it is inherited.
+						#>
 		param(
 			[object]$AdObject, [string]$ObjectType, [string]$ObjectName,
 			[string]$CertificationAuthority, [string]$ComputerName, [string]$PublishedOn
@@ -660,9 +660,20 @@ $OutputFormats = @{
 					$note = if ($OfficerRestricted) { 'Certificate manager restrictions are on.' } else { 'Can approve, deny and revoke for every template.' }
 				}
 				if ($ace.IsNullDacl) { $note = 'The CA has no DACL, so everyone has full access.' }
-				New-PermissionRow -ObjectType 'CertificationAuthority' -ObjectName $CAName -CertificationAuthority $CAName `
-					-ComputerName $ComputerName -DistinguishedName $Config -Sid $ace.Sid -AccessType $ace.AccessType `
-					-Right $right -AppliesTo 'All' -IsInherited $ace.IsInherited -Note $note
+				$permissionRowParams = @{
+					ObjectType             = 'CertificationAuthority'
+					ObjectName             = $CAName
+					CertificationAuthority = $CAName
+					ComputerName           = $ComputerName
+					DistinguishedName      = $Config
+					Sid                    = $ace.Sid
+					AccessType             = $ace.AccessType
+					Right                  = $right
+					AppliesTo              = 'All'
+					IsInherited            = $ace.IsInherited
+					Note                   = $note
+				}
+				New-PermissionRow @permissionRowParams
 			}
 		}
 	}
@@ -693,10 +704,10 @@ $OutputFormats = @{
 	function Find-AdObject
 	{
 		<#
-		.SYNOPSIS
-			Searches AD and returns each object's DN, name, owner and DACL, plus any extra
-			attributes as a hashtable of string arrays.
-		#>
+						.SYNOPSIS
+							Searches AD and returns each object's DN, name, owner and DACL, plus any extra
+							attributes as a hashtable of string arrays.
+						#>
 		param(
 			[string]$SearchBase,
 			[ValidateSet('Base', 'OneLevel')][string]$Scope,
@@ -749,8 +760,13 @@ $OutputFormats = @{
 		try
 		{
 			$escaped = -join ($Guid.ToByteArray() | ForEach-Object { '\{0:x2}' -f $_ })
-			$schema = Find-AdObject -SearchBase (Get-SchemaNamingContext) -Scope OneLevel `
-				-Filter "(schemaIDGUID=$escaped)" -ExtraProperties 'lDAPDisplayName'
+			$adObjectParams = @{
+				SearchBase      = (Get-SchemaNamingContext)
+				Scope           = 'OneLevel'
+				Filter          = "(schemaIDGUID=$escaped)"
+				ExtraProperties = 'lDAPDisplayName'
+			}
+			$schema = Find-AdObject @adObjectParams
 			$hit = @($schema | Select-Object -First 1)
 			if ($hit.Count -gt 0 -and $hit[0].Properties['lDAPDisplayName'].Count -gt 0)
 			{
@@ -758,8 +774,13 @@ $OutputFormats = @{
 			}
 			else
 			{
-				$rights = Find-AdObject -SearchBase "CN=Extended-Rights,$(Get-ConfigurationNamingContext)" -Scope OneLevel `
-					-Filter "(rightsGuid=$key)" -ExtraProperties 'displayName'
+				$adObjectParams2 = @{
+					SearchBase      = "CN=Extended-Rights,$(Get-ConfigurationNamingContext)"
+					Scope           = 'OneLevel'
+					Filter          = "(rightsGuid=$key)"
+					ExtraProperties = 'displayName'
+				}
+				$rights = Find-AdObject @adObjectParams2
 				$hit = @($rights | Select-Object -First 1)
 				if ($hit.Count -gt 0 -and $hit[0].Properties['displayName'].Count -gt 0)
 				{
@@ -794,10 +815,10 @@ $OutputFormats = @{
 	function Get-CASecurityData
 	{
 		<#
-		.SYNOPSIS
-			Reads the CA's Security value and checks whether OfficerRights is set. Uses the CA's
-			admin interface first and the remote registry if the CA refuses.
-		#>
+						.SYNOPSIS
+							Reads the CA's Security value and checks whether OfficerRights is set. Uses the CA's
+							admin interface first and the remote registry if the CA refuses.
+						#>
 		param([string]$Config, [string]$ComputerName)
 
 		$security = $null
@@ -880,10 +901,10 @@ $OutputFormats = @{
 	function Resolve-CARequest
 	{
 		<#
-		.SYNOPSIS
-			Turns the CA keywords, config strings and computer names that were passed in into
-			a unique list of CAs.
-		#>
+						.SYNOPSIS
+							Turns the CA keywords, config strings and computer names that were passed in into
+							a unique list of CAs.
+						#>
 		param([object[]]$Requests)
 
 		$enterprise = $null
@@ -986,7 +1007,12 @@ end
 	#region --- Main ---
 
 	# Short default table in the console. Every property is still on the objects.
-	Update-TypeData -TypeName $script:OutputTypeName -DefaultDisplayPropertySet ObjectName, Principal, AccessType, Right, AppliesTo -Force
+	$typeDataParams = @{
+		TypeName                  = $script:OutputTypeName
+		DefaultDisplayPropertySet = @('ObjectName', 'Principal', 'AccessType', 'Right', 'AppliesTo')
+		Force                     = $true
+	}
+	Update-TypeData @typeDataParams
 
 	$emit = {
 		param($Row)
@@ -1002,8 +1028,13 @@ end
 		{
 			$configContext = Get-ConfigurationNamingContext
 			$pkiBase = "CN=Public Key Services,CN=Services,$configContext"
-			$enrollmentServices = @(Find-AdObject -SearchBase "CN=Enrollment Services,$pkiBase" -Scope OneLevel `
-					-Filter '(objectClass=pKIEnrollmentService)' -ExtraProperties 'displayName', 'dNSHostName', 'certificateTemplates')
+			$adObjectParams3 = @{
+				SearchBase      = "CN=Enrollment Services,$pkiBase"
+				Scope           = 'OneLevel'
+				Filter          = '(objectClass=pKIEnrollmentService)'
+				ExtraProperties = @('displayName', 'dNSHostName', 'certificateTemplates')
+			}
+			$enrollmentServices = @(Find-AdObject @adObjectParams3)
 		}
 		catch
 		{
@@ -1023,8 +1054,14 @@ end
 			try
 			{
 				$data = Get-CASecurityData -Config $ca.Config -ComputerName $ca.ComputerName
-				foreach ($row in (ConvertTo-CAPermissionRow -SecurityDescriptor $data.Security -CAName $ca.CAName `
-							-ComputerName $ca.ComputerName -Config $ca.Config -OfficerRestricted $data.OfficerRestricted))
+				$cAPermissionRowParams = @{
+					SecurityDescriptor = $data.Security
+					CAName             = $ca.CAName
+					ComputerName       = $ca.ComputerName
+					Config             = $ca.Config
+					OfficerRestricted  = $data.OfficerRestricted
+				}
+				foreach ($row in (ConvertTo-CAPermissionRow @cAPermissionRowParams))
 				{
 					& $emit $row
 				}
@@ -1040,10 +1077,21 @@ end
 			{
 				foreach ($m in @(Get-LocalAdministratorMember -ComputerName $ca.ComputerName))
 				{
-					$row = New-PermissionRow -ObjectType 'CertificationAuthority' -ObjectName $ca.CAName `
-						-CertificationAuthority $ca.CAName -ComputerName $ca.ComputerName -DistinguishedName $ca.Config `
-						-Sid $m.Sid -PrincipalName $m.Name -AccessType 'Allow' -Right 'LocalAdministrator' -AppliesTo 'All' `
-						-IsInherited $false -Note 'Local administrators on the CA host can take full control of the CA.'
+					$permissionRowParams2 = @{
+						ObjectType             = 'CertificationAuthority'
+						ObjectName             = $ca.CAName
+						CertificationAuthority = $ca.CAName
+						ComputerName           = $ca.ComputerName
+						DistinguishedName      = $ca.Config
+						Sid                    = $m.Sid
+						PrincipalName          = $m.Name
+						AccessType             = 'Allow'
+						Right                  = 'LocalAdministrator'
+						AppliesTo              = 'All'
+						IsInherited            = $false
+						Note                   = 'Local administrators on the CA host can take full control of the CA.'
+					}
+					$row = New-PermissionRow @permissionRowParams2
 					& $emit $row
 				}
 			}
@@ -1075,15 +1123,26 @@ end
 				}
 				foreach ($o in $obj)
 				{
-					foreach ($row in (ConvertTo-AdPermissionRow -AdObject $o -ObjectType 'PKIObject' -ObjectName $o.Name)) { & $emit $row }
+					$adPermissionRowParams = @{
+						AdObject   = $o
+						ObjectType = 'PKIObject'
+						ObjectName = $o.Name
+					}
+					foreach ($row in (ConvertTo-AdPermissionRow @adPermissionRowParams)) { & $emit $row }
 				}
 			}
 			foreach ($svc in $enrollmentServices)
 			{
 				$caName = if ($svc.Properties['displayName'].Count -gt 0) { $svc.Properties['displayName'][0] } else { $svc.Name }
 				$host_ = if ($svc.Properties['dNSHostName'].Count -gt 0) { $svc.Properties['dNSHostName'][0] } else { $null }
-				foreach ($row in (ConvertTo-AdPermissionRow -AdObject $svc -ObjectType 'PKIObject' -ObjectName $svc.Name `
-							-CertificationAuthority $caName -ComputerName $host_)) { & $emit $row }
+				$adPermissionRowParams2 = @{
+					AdObject               = $svc
+					ObjectType             = 'PKIObject'
+					ObjectName             = $svc.Name
+					CertificationAuthority = $caName
+					ComputerName           = $host_
+				}
+				foreach ($row in (ConvertTo-AdPermissionRow @adPermissionRowParams2)) { & $emit $row }
 			}
 		}
 
@@ -1101,8 +1160,13 @@ end
 				}
 			}
 
-			$templates = @(Find-AdObject -SearchBase "CN=Certificate Templates,$pkiBase" -Scope OneLevel `
-					-Filter '(objectClass=pKICertificateTemplate)' -ExtraProperties 'displayName')
+			$adObjectParams4 = @{
+				SearchBase      = "CN=Certificate Templates,$pkiBase"
+				Scope           = 'OneLevel'
+				Filter          = '(objectClass=pKICertificateTemplate)'
+				ExtraProperties = 'displayName'
+			}
+			$templates = @(Find-AdObject @adObjectParams4)
 			foreach ($t in ($templates | Sort-Object -Property Name))
 			{
 				$display = if ($t.Properties['displayName'].Count -gt 0) { $t.Properties['displayName'][0] } else { $t.Name }
@@ -1118,7 +1182,13 @@ end
 					continue
 				}
 				$pub = if ($publishedOn.ContainsKey($t.Name)) { $publishedOn[$t.Name] -join ', ' } else { '' }
-				foreach ($row in (ConvertTo-AdPermissionRow -AdObject $t -ObjectType 'CertificateTemplate' -ObjectName $display -PublishedOn $pub))
+				$adPermissionRowParams3 = @{
+					AdObject    = $t
+					ObjectType  = 'CertificateTemplate'
+					ObjectName  = $display
+					PublishedOn = $pub
+				}
+				foreach ($row in (ConvertTo-AdPermissionRow @adPermissionRowParams3))
 				{
 					& $emit $row
 				}

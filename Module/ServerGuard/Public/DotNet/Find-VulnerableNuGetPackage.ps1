@@ -261,7 +261,14 @@ begin
 							{
 								if ($lib.Value.type -ne 'package') { continue }
 								$idv = $lib.Name.Split('/')
-								Out-Package -File $f.FullName -Source 'deps.json' -Id $idv[0] -Version $idv[1] -Confidence 'High'
+								$packageParams = @{
+									File       = $f.FullName
+									Source     = 'deps.json'
+									Id         = $idv[0]
+									Version    = $idv[1]
+									Confidence = 'High'
+								}
+								Out-Package @packageParams
 							}
 						}
 					}

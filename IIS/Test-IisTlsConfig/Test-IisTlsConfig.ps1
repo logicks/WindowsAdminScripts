@@ -523,7 +523,14 @@ public static class RegTime {
 				{
 					$sev = if ($p.Name -in @('TLS 1.0', 'TLS 1.1')) { 'Low' } else { 'OK' }
 					$note = if ($p.Want) { 'Uses the Windows default, which turns it on.' } elseif ($p.Name -like 'SSL*') { 'Uses the Windows default, which turns it off on supported Windows versions.' } else { 'Uses the Windows default, which depends on the Windows version. Set Enabled=0 to be sure it is off.' }
-					Add-Row -Area 'Protocol' -Item $p.Name -Setting 'Not set (Windows default)' -Severity $sev -Note $note
+					$rowParams = @{
+						Area     = 'Protocol'
+						Item     = $p.Name
+						Setting  = 'Not set (Windows default)'
+						Severity = $sev
+						Note     = $note
+					}
+					Add-Row @rowParams
 					continue
 				}
 				$isOn = ($null -eq $enabled -or [int64]$enabled -ne 0) -and ($null -eq $dbd -or [int64]$dbd -eq 0)
@@ -551,7 +558,14 @@ public static class RegTime {
 				else
 				{
 					$sev = if ($n.Item -like '.NET 4*') { 'Medium' } else { 'Low' }
-					Add-Row -Area '.NET Framework' -Item $n.Item -Setting $setting -Severity $sev -Note 'Apps built for older .NET versions may use TLS 1.0 or weak ciphers for outgoing calls. Set both values to 1.'
+					$rowParams2 = @{
+						Area     = '.NET Framework'
+						Item     = $n.Item
+						Setting  = $setting
+						Severity = $sev
+						Note     = 'Apps built for older .NET versions may use TLS 1.0 or weak ciphers for outgoing calls. Set both values to 1.'
+					}
+					Add-Row @rowParams2
 				}
 			}
 
@@ -585,7 +599,14 @@ public static class RegTime {
 			}
 			if ($suites.Count -gt 0 -and -not @($rows | Where-Object { $_.Area -eq 'Cipher suite' }))
 			{
-				Add-Row -Area 'Cipher suite' -Item "$($suites.Count) suites" -Setting "Enabled ($suiteSource)" -Severity 'OK' -Note 'No weak suites found.'
+				$rowParams3 = @{
+					Area     = 'Cipher suite'
+					Item     = "$($suites.Count) suites"
+					Setting  = "Enabled ($suiteSource)"
+					Severity = 'OK'
+					Note     = 'No weak suites found.'
+				}
+				Add-Row @rowParams3
 			}
 
 			# ---- SCHANNEL ciphers and hashes turned on by hand ----
@@ -659,7 +680,15 @@ end
 	# One remoting call for every group of servers that have the same paths.
 	foreach ($g in @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' }))
 	{
-		$run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object { $_ }) -Worker $Worker -Options @{ Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+		$remoteWorkerParams = @{
+			ComputerName      = @($g.Group | Where-Object { $_ })
+			Worker            = $Worker
+			Options           = @{ Path = @($targets[$g.Group[0]]) }
+			Credential        = $Credential
+			UseSSL            = $UseSSL
+			ConfigurationName = $ConfigurationName
+		}
+		$run = Invoke-RemoteWorker @remoteWorkerParams
 		foreach ($m in $run.Missing) { $failed.Add($m); Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
 		foreach ($r in $run.Results)
 		{

@@ -351,7 +351,12 @@ $OutputFormats = @{
 	Register-OutputFormat -TypeName 'ServerGuard.OrphanedCertificate'
 
 	$OutputTypeName = 'ServerGuard.OrphanedCertificate'
-	Update-TypeData -TypeName $OutputTypeName -DefaultDisplayPropertySet ComputerName, Status, Thumbprint, Subject -Force
+	$typeDataParams = @{
+		TypeName                  = $OutputTypeName
+		DefaultDisplayPropertySet = @('ComputerName', 'Status', 'Thumbprint', 'Subject')
+		Force                     = $true
+	}
+	Update-TypeData @typeDataParams
 	$targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
 	#region Worker: runs on each target server (locally or through Invoke-Command) ---------------------------
@@ -637,7 +642,12 @@ $OutputFormats = @{
 			$hashes = New-Object -TypeName 'System.Collections.Generic.List[object]'
 			try
 			{
-				foreach ($s in @(Get-CimInstance -Namespace 'root\cimv2\TerminalServices' -ClassName 'Win32_TSGeneralSetting' -ErrorAction Stop))
+				$cimInstanceParams = @{
+					Namespace   = 'root\cimv2\TerminalServices'
+					ClassName   = 'Win32_TSGeneralSetting'
+					ErrorAction = 'Stop'
+				}
+				foreach ($s in @(Get-CimInstance @cimInstanceParams))
 				{
 					if ($s.SSLCertificateSHA1Hash) { $hashes.Add([pscustomobject]@{ Listener = $s.TerminalName; Hash = $s.SSLCertificateSHA1Hash }) }
 				}
@@ -918,7 +928,13 @@ $OutputFormats = @{
 				foreach ($c in @(Get-StoreCertificate -Store $store)) { $certs.Add([pscustomobject]@{ Store = $store; Certificate = $c }) }
 			}
 			$uses = @(Get-CertificateUse)
-			$out.Certificates = @(Resolve-CertificateStatus -Certificates $certs.ToArray() -Uses $uses -DomainController (Get-DomainControllerInfo) -Now (Get-Date))
+			$certificateStatusParams = @{
+				Certificates     = $certs.ToArray()
+				Uses             = $uses
+				DomainController = (Get-DomainControllerInfo)
+				Now              = (Get-Date)
+			}
+			$out.Certificates = @(Resolve-CertificateStatus @certificateStatusParams)
 		}
 		catch { $out.Error = $_.Exception.Message }
 		$out.Warnings = @($warnings | Select-Object -Unique)

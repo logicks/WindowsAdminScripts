@@ -46,13 +46,13 @@ function Get-SwitchName
 function Measure-NamedParameter
 {
 	<#
-		.SYNOPSIS
-		Arguments are passed by parameter name, except for the allowed positional ones.
-		.DESCRIPTION
-		Write Get-ChildItem -Path C:\Temp, not Get-ChildItem C:\Temp. Allowed: the script block of Where-Object and
-		ForEach-Object (ForEach-Object only without -Begin or -End), the text of Write-Host, Write-Output,
-		Write-Verbose, Write-Warning, Write-Debug, Write-Information and Write-Error, and the Pester blocks.
-		#>
+				.SYNOPSIS
+				Arguments are passed by parameter name, except for the allowed positional ones.
+				.DESCRIPTION
+				Write Get-ChildItem -Path C:\Temp, not Get-ChildItem C:\Temp. Allowed: the script block of Where-Object and
+				ForEach-Object (ForEach-Object only without -Begin or -End), the text of Write-Host, Write-Output,
+				Write-Verbose, Write-Warning, Write-Debug, Write-Information and Write-Error, and the Pester blocks.
+				#>
 	[CmdletBinding()]
 	[OutputType([Microsoft.Windows.PowerShell.ScriptAnalyzer.Generic.DiagnosticRecord[]])]
 	param(
@@ -111,12 +111,12 @@ function Measure-NamedParameter
 function Measure-ScriptBlockParameterName
 {
 	<#
-		.SYNOPSIS
-		Where-Object and ForEach-Object take their script block directly.
-		.DESCRIPTION
-		Write Where-Object { $_.Status -eq 'OK' }, not Where-Object -FilterScript { ... }, and ForEach-Object { ... }, not
-		ForEach-Object -Process { ... }, unless -Begin or -End is also used: then all three are named.
-		#>
+				.SYNOPSIS
+				Where-Object and ForEach-Object take their script block directly.
+				.DESCRIPTION
+				Write Where-Object { $_.Status -eq 'OK' }, not Where-Object -FilterScript { ... }, and ForEach-Object { ... }, not
+				ForEach-Object -Process { ... }, unless -Begin or -End is also used: then all three are named.
+				#>
 	[CmdletBinding()]
 	[OutputType([Microsoft.Windows.PowerShell.ScriptAnalyzer.Generic.DiagnosticRecord[]])]
 	param(
@@ -151,12 +151,12 @@ function Measure-ScriptBlockParameterName
 function Measure-NamedMessage
 {
 	<#
-		.SYNOPSIS
-		Message cmdlets take their text by position.
-		.DESCRIPTION
-		Write Write-Host 'Done' and Write-Verbose "Reading $file", not Write-Host -Object 'Done'. Write-Error keeps
-		-Message when it also has -Exception or -ErrorRecord, where the text can't be given by position.
-		#>
+				.SYNOPSIS
+				Message cmdlets take their text by position.
+				.DESCRIPTION
+				Write Write-Host 'Done' and Write-Verbose "Reading $file", not Write-Host -Object 'Done'. Write-Error keeps
+				-Message when it also has -Exception or -ErrorRecord, where the text can't be given by position.
+				#>
 	[CmdletBinding()]
 	[OutputType([Microsoft.Windows.PowerShell.ScriptAnalyzer.Generic.DiagnosticRecord[]])]
 	param(

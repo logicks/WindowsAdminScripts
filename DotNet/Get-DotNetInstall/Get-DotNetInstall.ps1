@@ -417,13 +417,24 @@ $OutputFormats = @{
 		else
 		{
 			foreach ($p in @('/usr/share/dotnet', '/usr/lib/dotnet', '/usr/lib64/dotnet', '/opt/dotnet', '/usr/local/share/dotnet', '/snap/dotnet-sdk/current')) { Add-Root -Path $p -Arch $osArch }
-			foreach ($f in @(Get-ChildItem -Path '/etc/dotnet' -Filter 'install_location*' -File -ErrorAction SilentlyContinue))
+			$childItemParams = @{
+				Path        = '/etc/dotnet'
+				Filter      = 'install_location*'
+				File        = $true
+				ErrorAction = 'SilentlyContinue'
+			}
+			foreach ($f in @(Get-ChildItem @childItemParams))
 			{
 				$loc = @(Get-Content -LiteralPath $f.FullName -ErrorAction SilentlyContinue | Where-Object { $_.Trim() }) | Select-Object -First 1
 				$arch = if ($f.Name -match '_(\w+)$') { $Matches[1] } else { $osArch }
 				if ($loc) { Add-Root -Path $loc.Trim() -Arch $arch }
 			}
-			$cmd = Get-Command -Name 'dotnet' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+			$commandParams = @{
+				Name        = 'dotnet'
+				CommandType = 'Application'
+				ErrorAction = 'SilentlyContinue'
+			}
+			$cmd = Get-Command @commandParams | Select-Object -First 1
 			if ($cmd)
 			{
 				$real = $cmd.Source

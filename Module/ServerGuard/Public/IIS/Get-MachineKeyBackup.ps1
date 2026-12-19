@@ -83,7 +83,15 @@ process
 end
 {
 	if (-not $accepted) { return }
-	$result = Invoke-RemoteWorker -ComputerName @($computers | Select-Object -Unique) -Worker $Worker -Options @{ Mode = 'ListBackups' } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+	$remoteWorkerParams = @{
+		ComputerName      = @($computers | Select-Object -Unique)
+		Worker            = $Worker
+		Options           = @{ Mode = 'ListBackups' }
+		Credential        = $Credential
+		UseSSL            = $UseSSL
+		ConfigurationName = $ConfigurationName
+	}
+	$result = Invoke-RemoteWorker @remoteWorkerParams
 	foreach ($m in $result.Missing) { Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
 	foreach ($r in $result.Results)
 	{

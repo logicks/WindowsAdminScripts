@@ -144,7 +144,15 @@ process
 end
 {
 	if (-not $accepted) { return }
-	$run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options @{} -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+	$remoteWorkerParams = @{
+		ComputerName      = $computers
+		Worker            = $Worker
+		Options           = @{}
+		Credential        = $Credential
+		UseSSL            = $UseSSL
+		ConfigurationName = $ConfigurationName
+	}
+	$run = Invoke-RemoteWorker @remoteWorkerParams
 	foreach ($m in $run.Missing) { Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
 	foreach ($r in $run.Results)
 	{

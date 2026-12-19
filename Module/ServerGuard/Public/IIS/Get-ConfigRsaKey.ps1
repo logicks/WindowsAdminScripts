@@ -94,7 +94,15 @@ end
 {
 	if (-not $accepted) { return }
 	Assert-DesktopEdition -ComputerName $computers.ToArray() -Message 'Run this from Windows PowerShell 5.1 (powershell.exe) to read this server. The RSA protected configuration provider does not work in PowerShell 7.'
-	$run = Invoke-RemoteWorker -ComputerName $computers.ToArray() -Worker $Worker -Options @{ Mode = 'Discover'; ProvidersOnly = $true } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+	$remoteWorkerParams = @{
+		ComputerName      = $computers.ToArray()
+		Worker            = $Worker
+		Options           = @{ Mode = 'Discover'; ProvidersOnly = $true }
+		Credential        = $Credential
+		UseSSL            = $UseSSL
+		ConfigurationName = $ConfigurationName
+	}
+	$run = Invoke-RemoteWorker @remoteWorkerParams
 	foreach ($m in $run.Missing) { Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
 	foreach ($r in $run.Results)
 	{

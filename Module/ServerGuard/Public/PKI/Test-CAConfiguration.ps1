@@ -273,11 +273,25 @@ begin
 
 			if (-not $Data.Active)
 			{
-				Add-Finding -Area 'General' -Check 'Active CA' -Setting 'Not the active CA' -Severity 'Info' -Recommendation 'This CA configuration exists in the registry but is not the one Certificate Services runs. Remove it if it is left over from an old install.'
+				$findingParams = @{
+					Area           = 'General'
+					Check          = 'Active CA'
+					Setting        = 'Not the active CA'
+					Severity       = 'Info'
+					Recommendation = 'This CA configuration exists in the registry but is not the one Certificate Services runs. Remove it if it is left over from an old install.'
+				}
+				Add-Finding @findingParams
 			}
 			if ($Data.ServiceStatus -and $Data.ServiceStatus -ne 'Running')
 			{
-				Add-Finding -Area 'General' -Check 'Certificate Services' -Setting $Data.ServiceStatus -Severity 'Info' -Recommendation 'The CA service is not running. The settings below take effect when it starts.'
+				$findingParams2 = @{
+					Area           = 'General'
+					Check          = 'Certificate Services'
+					Setting        = $Data.ServiceStatus
+					Severity       = 'Info'
+					Recommendation = 'The CA service is not running. The settings below take effect when it starts.'
+				}
+				Add-Finding @findingParams2
 			}
 
 			# ---- Signing hash ----
@@ -325,19 +339,40 @@ begin
 			$policy = [string]$Data.PolicyModule
 			if ($policy -ne 'CertificateAuthority_MicrosoftDefault.Policy')
 			{
-				Add-Finding -Area 'Policy module' -Check 'Policy module' -Setting $policy -Severity 'Info' -Recommendation 'The CA uses a custom policy module. The policy checks below read its registry settings but it may not use them.'
+				$findingParams3 = @{
+					Area           = 'Policy module'
+					Check          = 'Policy module'
+					Setting        = $policy
+					Severity       = 'Info'
+					Recommendation = 'The CA uses a custom policy module. The policy checks below read its registry settings but it may not use them.'
+				}
+				Add-Finding @findingParams3
 			}
 			if ($null -eq $Data.EditFlags) { Add-Finding -Area 'Policy module' -Check 'EDITF_ATTRIBUTESUBJECTALTNAME2' -Setting 'EditFlags not set' -Severity 'Info' -Recommendation 'EditFlags could not be read.' }
 			elseif (([int64]$Data.EditFlags -band 0x00040000) -ne 0)
 			{
-				Add-Finding -Area 'Policy module' -Check 'EDITF_ATTRIBUTESUBJECTALTNAME2' -Setting 'On' -Severity 'High' -Recommendation 'Anyone who can enroll can add any subject alternative name, such as an admin UPN, to a request (ESC6). Run certutil -setreg policy\EditFlags -EDITF_ATTRIBUTESUBJECTALTNAME2 and restart the CA.'
+				$findingParams4 = @{
+					Area           = 'Policy module'
+					Check          = 'EDITF_ATTRIBUTESUBJECTALTNAME2'
+					Setting        = 'On'
+					Severity       = 'High'
+					Recommendation = 'Anyone who can enroll can add any subject alternative name, such as an admin UPN, to a request (ESC6). Run certutil -setreg policy\EditFlags -EDITF_ATTRIBUTESUBJECTALTNAME2 and restart the CA.'
+				}
+				Add-Finding @findingParams4
 			}
 			else { Add-Finding -Area 'Policy module' -Check 'EDITF_ATTRIBUTESUBJECTALTNAME2' -Setting 'Off' -Severity 'OK' -Recommendation '' }
 
 			$secExt = '1.3.6.1.4.1.311.25.2'
 			if (@($Data.DisableExtensionList) -contains $secExt)
 			{
-				Add-Finding -Area 'Policy module' -Check 'Security extension' -Setting "$secExt in DisableExtensionList" -Severity 'High' -Recommendation 'The CA leaves the SID security extension out of every certificate, so domain controllers fall back to weak certificate mapping (ESC16). Run certutil -setreg policy\DisableExtensionList -1.3.6.1.4.1.311.25.2 and restart the CA.'
+				$findingParams5 = @{
+					Area           = 'Policy module'
+					Check          = 'Security extension'
+					Setting        = "$secExt in DisableExtensionList"
+					Severity       = 'High'
+					Recommendation = 'The CA leaves the SID security extension out of every certificate, so domain controllers fall back to weak certificate mapping (ESC16). Run certutil -setreg policy\DisableExtensionList -1.3.6.1.4.1.311.25.2 and restart the CA.'
+				}
+				Add-Finding @findingParams5
 			}
 			else { Add-Finding -Area 'Policy module' -Check 'Security extension' -Setting 'Included' -Severity 'OK' -Recommendation '' }
 
@@ -345,7 +380,14 @@ begin
 			if ($null -eq $Data.InterfaceFlags) { Add-Finding -Area 'Interface' -Check 'Request encryption' -Setting 'InterfaceFlags not set' -Severity 'Info' -Recommendation 'InterfaceFlags could not be read.' }
 			elseif (([int64]$Data.InterfaceFlags -band 0x200) -eq 0)
 			{
-				Add-Finding -Area 'Interface' -Check 'Request encryption' -Setting 'IF_ENFORCEENCRYPTICERTREQUEST off' -Severity 'High' -Recommendation 'The CA accepts unencrypted RPC requests, so NTLM authentication to it can be relayed (ESC11). Run certutil -setreg CA\InterfaceFlags +IF_ENFORCEENCRYPTICERTREQUEST and restart the CA. Very old clients such as Windows XP can no longer enroll.'
+				$findingParams6 = @{
+					Area           = 'Interface'
+					Check          = 'Request encryption'
+					Setting        = 'IF_ENFORCEENCRYPTICERTREQUEST off'
+					Severity       = 'High'
+					Recommendation = 'The CA accepts unencrypted RPC requests, so NTLM authentication to it can be relayed (ESC11). Run certutil -setreg CA\InterfaceFlags +IF_ENFORCEENCRYPTICERTREQUEST and restart the CA. Very old clients such as Windows XP can no longer enroll.'
+				}
+				Add-Finding @findingParams6
 			}
 			else { Add-Finding -Area 'Interface' -Check 'Request encryption' -Setting 'IF_ENFORCEENCRYPTICERTREQUEST on' -Severity 'OK' -Recommendation '' }
 
@@ -359,11 +401,25 @@ begin
 			if ($missing.Count -eq 0) { Add-Finding -Area 'Auditing' -Check 'CA audit filter' -Setting "AuditFilter=$filter" -Severity 'OK' -Recommendation '' }
 			elseif ($missing.Count -eq 1 -and $missing[0] -eq 'start and stop')
 			{
-				Add-Finding -Area 'Auditing' -Check 'CA audit filter' -Setting "AuditFilter=$filter" -Severity 'Low' -Recommendation 'Start and stop events are not audited. Turning them on makes the CA hash its database at every start and stop, which can be slow on a large database.'
+				$findingParams7 = @{
+					Area           = 'Auditing'
+					Check          = 'CA audit filter'
+					Setting        = "AuditFilter=$filter"
+					Severity       = 'Low'
+					Recommendation = 'Start and stop events are not audited. Turning them on makes the CA hash its database at every start and stop, which can be slow on a large database.'
+				}
+				Add-Finding @findingParams7
 			}
 			else
 			{
-				Add-Finding -Area 'Auditing' -Check 'CA audit filter' -Setting "AuditFilter=$filter" -Severity 'Medium' -Recommendation "These CA events are not audited: $($missing -join ', '). Run certutil -setreg CA\AuditFilter 127 and restart the CA."
+				$findingParams8 = @{
+					Area           = 'Auditing'
+					Check          = 'CA audit filter'
+					Setting        = "AuditFilter=$filter"
+					Severity       = 'Medium'
+					Recommendation = "These CA events are not audited: $($missing -join ', '). Run certutil -setreg CA\AuditFilter 127 and restart the CA."
+				}
+				Add-Finding @findingParams8
 			}
 			if ($null -eq $Data.AuditPolicy) { Add-Finding -Area 'Auditing' -Check 'Audit Certification Services policy' -Setting 'Unknown' -Severity 'Info' -Recommendation 'The audit policy could not be read with auditpol.' }
 			else
@@ -386,7 +442,14 @@ begin
 					$fix = New-Object -TypeName 'System.Collections.Generic.List[string]'
 					if ($httpOpen) { $fix.Add('turn on Require SSL') }
 					if ($app.WindowsAuth -and -not $epa) { $fix.Add('set Extended Protection to Required for Windows Authentication') }
-					Add-Finding -Area 'Web enrollment' -Check $what -Setting $setting -Severity 'High' -Recommendation "NTLM authentication to this app can be relayed to get a certificate (ESC8). In IIS, $($fix -join ' and '). Remove the app if nobody uses it."
+					$findingParams9 = @{
+						Area           = 'Web enrollment'
+						Check          = $what
+						Setting        = $setting
+						Severity       = 'High'
+						Recommendation = "NTLM authentication to this app can be relayed to get a certificate (ESC8). In IIS, $($fix -join ' and '). Remove the app if nobody uses it."
+					}
+					Add-Finding @findingParams9
 				}
 				else { Add-Finding -Area 'Web enrollment' -Check $what -Setting $setting -Severity 'OK' -Recommendation '' }
 			}
@@ -396,10 +459,24 @@ begin
 			{
 				$soft = [string]$Data.Provider -match '^Microsoft (Software Key Storage Provider|.*Cryptographic Provider)'
 				$note = if ($soft) { 'The CA private key is stored in software on this server. An HSM protects it better, especially for a root or a widely trusted issuing CA.' } else { '' }
-				Add-Finding -Area 'Key storage' -Check 'Key storage provider' -Setting ([string]$Data.Provider) -Severity 'Info' -Recommendation $note
+				$findingParams10 = @{
+					Area           = 'Key storage'
+					Check          = 'Key storage provider'
+					Setting        = ([string]$Data.Provider)
+					Severity       = 'Info'
+					Recommendation = $note
+				}
+				Add-Finding @findingParams10
 			}
 			$rs = if ($null -ne $Data.RoleSeparation -and [int64]$Data.RoleSeparation -eq 1) { 'On' } else { 'Off' }
-			Add-Finding -Area 'Roles' -Check 'Role separation' -Setting $rs -Severity 'Info' -Recommendation $(if ($rs -eq 'Off') { 'One account can hold more than one CA role, such as CA administrator and certificate manager. Turn on role separation if your policy needs it.' } else { '' })
+			$findingParams11 = @{
+				Area           = 'Roles'
+				Check          = 'Role separation'
+				Setting        = $rs
+				Severity       = 'Info'
+				Recommendation = $(if ($rs -eq 'Off') { 'One account can hold more than one CA role, such as CA administrator and certificate manager. Turn on role separation if your policy needs it.' } else { '' })
+			}
+			Add-Finding @findingParams11
 
 			return , $rows.ToArray()
 		}
@@ -425,7 +502,15 @@ begin
 			foreach ($name in $names)
 			{
 				$isActive = ($name -eq $active)
-				$data = Get-CAData -Name $name -Root $root -IsActive $isActive -AuditPolicy $auditPolicy -WebApps $(if ($isActive) { $webApps } else { @() }) -ServiceStatus $status
+				$cADataParams = @{
+					Name          = $name
+					Root          = $root
+					IsActive      = $isActive
+					AuditPolicy   = $auditPolicy
+					WebApps       = $(if ($isActive) { $webApps } else { @() })
+					ServiceStatus = $status
+				}
+				$data = Get-CAData @cADataParams
 				foreach ($r in (Get-CAFinding -Data $data)) { $rows.Add($r) }
 			}
 			$out.Rows = $rows.ToArray()

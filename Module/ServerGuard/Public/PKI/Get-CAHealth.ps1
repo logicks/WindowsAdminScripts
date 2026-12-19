@@ -220,7 +220,12 @@ begin
 	}
 
 	$OutputTypeName = 'ServerGuard.CAHealth'
-	Update-TypeData -TypeName $OutputTypeName -DefaultDisplayPropertySet CertificationAuthority, Check, Status, Target, Message -Force
+	$typeDataParams = @{
+		TypeName                  = $OutputTypeName
+		DefaultDisplayPropertySet = @('CertificationAuthority', 'Check', 'Status', 'Target', 'Message')
+		Force                     = $true
+	}
+	Update-TypeData @typeDataParams
 
 	#endregion
 
@@ -683,14 +688,28 @@ begin
 		$label = Get-CrlLabel -Crl $Crl
 		if (-not $keyMatches)
 		{
-			return New-Result -CA $CA -Check $Check -Target $Url -Status 'Error' -ExpiresUtc $Crl.NextUpdate `
-				-Message "The $label at this location was not issued by this CA's key. The location may be shared with another CA, or hold a CRL from an old key."
+			$resultParams = @{
+				CA         = $CA
+				Check      = $Check
+				Target     = $Url
+				Status     = 'Error'
+				ExpiresUtc = $Crl.NextUpdate
+				Message    = "The $label at this location was not issued by this CA's key. The location may be shared with another CA, or hold a CRL from an old key."
+			}
+			return New-Result @resultParams
 		}
 		if ($Crl.IsDelta -ne $ExpectDelta)
 		{
 			$expected = if ($ExpectDelta) { 'a delta CRL' } else { 'a base CRL' }
-			return New-Result -CA $CA -Check $Check -Target $Url -Status 'Error' -ExpiresUtc $Crl.NextUpdate `
-				-Message "Expected $expected, but the location holds a $label."
+			$resultParams2 = @{
+				CA         = $CA
+				Check      = $Check
+				Target     = $Url
+				Status     = 'Error'
+				ExpiresUtc = $Crl.NextUpdate
+				Message    = "Expected $expected, but the location holds a $label."
+			}
+			return New-Result @resultParams2
 		}
 
 		$status, $message = Test-CrlTiming -Crl $Crl
@@ -704,7 +723,15 @@ begin
 				if ($status -eq 'OK') { $status = 'Warning' }
 			}
 		}
-		return New-Result -CA $CA -Check $Check -Target $Url -Status $status -ExpiresUtc $Crl.NextUpdate -Message "$label. $message"
+		$resultParams3 = @{
+			CA         = $CA
+			Check      = $Check
+			Target     = $Url
+			Status     = $status
+			ExpiresUtc = $Crl.NextUpdate
+			Message    = "$label. $message"
+		}
+		return New-Result @resultParams3
 	}
 
 	function Test-CAServer
@@ -748,46 +775,101 @@ begin
 			return $out
 		}
 
-		$run = Invoke-RemoteWorker -Worker $worker -ComputerName $CA.Server -Credential $Credential -UseSSL:$UseSSL -ReturnErrors
+		$remoteWorkerParams = @{
+			Worker       = $worker
+			ComputerName = $CA.Server
+			Credential   = $Credential
+			UseSSL       = $UseSSL
+			ReturnErrors = $true
+		}
+		$run = Invoke-RemoteWorker @remoteWorkerParams
 		if ($run.Results.Count -eq 0)
 		{
 			$reason = (@($run.Errors | ForEach-Object { $_.Message }) -join ' ').Trim()
 			if (-not $reason) { $reason = 'The server did not answer.' }
-			New-Result -CA $CA -Check 'Service' -Target $CA.Server -Status 'Warning' `
-				-Message "Can't connect over PowerShell remoting, so the service and database weren't checked: $reason Use -SkipServerCheck to leave these checks out."
+			$resultParams = @{
+				CA      = $CA
+				Check   = 'Service'
+				Target  = $CA.Server
+				Status  = 'Warning'
+				Message = "Can't connect over PowerShell remoting, so the service and database weren't checked: $reason Use -SkipServerCheck to leave these checks out."
+			}
+			New-Result @resultParams
 			return
 		}
 		$info = $run.Results[0]
 
 		if ($info.Error)
 		{
-			New-Result -CA $CA -Check 'Service' -Target $CA.Server -Status 'Warning' -Message "The server checks failed: $($info.Error)"
+			$resultParams2 = @{
+				CA      = $CA
+				Check   = 'Service'
+				Target  = $CA.Server
+				Status  = 'Warning'
+				Message = "The server checks failed: $($info.Error)"
+			}
+			New-Result @resultParams2
 		}
 
 		if (-not $info.Service)
 		{
-			New-Result -CA $CA -Check 'Service' -Target 'CertSvc' -Status 'Error' -Message 'The Certificate Services service is not installed on this server.'
+			$resultParams3 = @{
+				CA      = $CA
+				Check   = 'Service'
+				Target  = 'CertSvc'
+				Status  = 'Error'
+				Message = 'The Certificate Services service is not installed on this server.'
+			}
+			New-Result @resultParams3
 			return
 		}
 		if ($info.Service -eq 'Running')
 		{
-			New-Result -CA $CA -Check 'Service' -Target 'CertSvc' -Status 'OK' -Message "The service is running. Start type: $($info.StartType)."
+			$resultParams4 = @{
+				CA      = $CA
+				Check   = 'Service'
+				Target  = 'CertSvc'
+				Status  = 'OK'
+				Message = "The service is running. Start type: $($info.StartType)."
+			}
+			New-Result @resultParams4
 		}
 		else
 		{
-			New-Result -CA $CA -Check 'Service' -Target 'CertSvc' -Status 'Error' -Message "The service is $($info.Service). Start type: $($info.StartType). The CA can't issue certificates or publish CRLs."
+			$resultParams5 = @{
+				CA      = $CA
+				Check   = 'Service'
+				Target  = 'CertSvc'
+				Status  = 'Error'
+				Message = "The service is $($info.Service). Start type: $($info.StartType). The CA can't issue certificates or publish CRLs."
+			}
+			New-Result @resultParams5
 		}
 
 		if ($null -ne $info.DBBytes)
 		{
 			$dbMB = [math]::Round($info.DBBytes / 1MB, 1)
 			$logText = if ($null -ne $info.LogBytes) { " The log files in $($info.LogDirectory) use $([math]::Round($info.LogBytes / 1MB, 1)) MB." } else { '' }
-			New-Result -CA $CA -Check 'Database' -Target $info.DBDirectory -Status 'Info' -SizeMB $dbMB `
-				-Message "The database is $dbMB MB.$logText"
+			$resultParams6 = @{
+				CA      = $CA
+				Check   = 'Database'
+				Target  = $info.DBDirectory
+				Status  = 'Info'
+				SizeMB  = $dbMB
+				Message = "The database is $dbMB MB.$logText"
+			}
+			New-Result @resultParams6
 		}
 		elseif ($info.DBDirectory)
 		{
-			New-Result -CA $CA -Check 'Database' -Target $info.DBDirectory -Status 'Warning' -Message 'The database folder could not be read.'
+			$resultParams7 = @{
+				CA      = $CA
+				Check   = 'Database'
+				Target  = $info.DBDirectory
+				Status  = 'Warning'
+				Message = 'The database folder could not be read.'
+			}
+			New-Result @resultParams7
 		}
 
 		foreach ($d in $info.Drives)
@@ -796,8 +878,15 @@ begin
 			$freeMB = [math]::Round($d.Free / 1MB, 0)
 			$pct = [math]::Round(($d.Free / $d.Size) * 100, 1)
 			$status = if ($pct -lt $DiskWarningPercent) { 'Warning' } else { 'OK' }
-			New-Result -CA $CA -Check 'DatabaseDisk' -Target $d.Name -Status $status -SizeMB $freeMB `
-				-Message ("{0} GB free of {1} GB ({2} percent)." -f [math]::Round($d.Free / 1GB, 1), [math]::Round($d.Size / 1GB, 1), $pct)
+			$resultParams8 = @{
+				CA      = $CA
+				Check   = 'DatabaseDisk'
+				Target  = $d.Name
+				Status  = $status
+				SizeMB  = $freeMB
+				Message = ("{0} GB free of {1} GB ({2} percent)." -f [math]::Round($d.Free / 1GB, 1), [math]::Round($d.Size / 1GB, 1), $pct)
+			}
+			New-Result @resultParams8
 		}
 	}
 
@@ -823,11 +912,24 @@ begin
 		}
 		catch
 		{
-			New-Result -CA $CA -Check 'Connection' -Target $Config -Status 'Error' `
-				-Message "The CA did not answer: $($_.Exception.Message) The CA service may be stopped, or a firewall may block DCOM."
+			$resultParams9 = @{
+				CA      = $CA
+				Check   = 'Connection'
+				Target  = $Config
+				Status  = 'Error'
+				Message = "The CA did not answer: $($_.Exception.Message) The CA service may be stopped, or a firewall may block DCOM."
+			}
+			New-Result @resultParams9
 			return
 		}
-		New-Result -CA $CA -Check 'Connection' -Target $Config -Status 'OK' -Message "The CA answered. It has $count CA certificate(s)."
+		$resultParams10 = @{
+			CA      = $CA
+			Check   = 'Connection'
+			Target  = $Config
+			Status  = 'OK'
+			Message = "The CA answered. It has $count CA certificate(s)."
+		}
+		New-Result @resultParams10
 
 		# CA certificates
 		$certs = New-Object -TypeName 'System.Collections.Generic.List[object]'
@@ -835,7 +937,14 @@ begin
 		{
 			try
 			{
-				$bytes = Get-CAProperty -Request $request -Config $Config -PropId $CR_PROP_CASIGCERT -Index $i -Type $PROPTYPE_BINARY
+				$cAPropertyParams = @{
+					Request = $request
+					Config  = $Config
+					PropId  = $CR_PROP_CASIGCERT
+					Index   = $i
+					Type    = $PROPTYPE_BINARY
+				}
+				$bytes = Get-CAProperty @cAPropertyParams
 				$cert = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (, $bytes)
 				$state = 3
 				try { $state = [int](Get-CAProperty -Request $request -Config $Config -PropId $CR_PROP_CACERTSTATE -Index $i -Type $PROPTYPE_LONG) } catch { Write-Verbose "Couldn't read the state of CA certificate $i." }
@@ -843,7 +952,14 @@ begin
 			}
 			catch
 			{
-				New-Result -CA $CA -Check 'CACertificate' -Target "Certificate $i" -Status 'Warning' -Message "Can't read the CA certificate: $($_.Exception.Message)"
+				$resultParams11 = @{
+					CA      = $CA
+					Check   = 'CACertificate'
+					Target  = "Certificate $i"
+					Status  = 'Warning'
+					Message = "Can't read the CA certificate: $($_.Exception.Message)"
+				}
+				New-Result @resultParams11
 			}
 		}
 
@@ -857,34 +973,90 @@ begin
 			$stateName = if ($CertStateNames.ContainsKey($c.State)) { $CertStateNames[$c.State] } else { "State $($c.State)" }
 			if ($c.State -eq 2)
 			{
-				New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Error' -ExpiresUtc $notAfter -Message "The CA certificate $($cert.Subject) has been revoked."
+				$resultParams12 = @{
+					CA         = $CA
+					Check      = 'CACertificate'
+					Target     = $target
+					Status     = 'Error'
+					ExpiresUtc = $notAfter
+					Message    = "The CA certificate $($cert.Subject) has been revoked."
+				}
+				New-Result @resultParams12
 			}
 			elseif ($c.Index -ne $latest)
 			{
 				if ($notAfter -le $now)
 				{
-					New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Info' -ExpiresUtc $notAfter -Message ("An older CA certificate that expired on {0}. A newer one replaced it." -f (Format-Date -Utc $notAfter))
+					$resultParams13 = @{
+						CA         = $CA
+						Check      = 'CACertificate'
+						Target     = $target
+						Status     = 'Info'
+						ExpiresUtc = $notAfter
+						Message    = ("An older CA certificate that expired on {0}. A newer one replaced it." -f (Format-Date -Utc $notAfter))
+					}
+					New-Result @resultParams13
 				}
 				else
 				{
-					New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'OK' -ExpiresUtc $notAfter -Message ("An older CA certificate, valid until {0}. Certificates it signed still need its CRL." -f (Format-Date -Utc $notAfter))
+					$resultParams14 = @{
+						CA         = $CA
+						Check      = 'CACertificate'
+						Target     = $target
+						Status     = 'OK'
+						ExpiresUtc = $notAfter
+						Message    = ("An older CA certificate, valid until {0}. Certificates it signed still need its CRL." -f (Format-Date -Utc $notAfter))
+					}
+					New-Result @resultParams14
 				}
 			}
 			elseif ($notAfter -le $now)
 			{
-				New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Error' -ExpiresUtc $notAfter -Message ("The current CA certificate expired on {0}. Renew it now." -f (Format-Date -Utc $notAfter))
+				$resultParams15 = @{
+					CA         = $CA
+					Check      = 'CACertificate'
+					Target     = $target
+					Status     = 'Error'
+					ExpiresUtc = $notAfter
+					Message    = ("The current CA certificate expired on {0}. Renew it now." -f (Format-Date -Utc $notAfter))
+				}
+				New-Result @resultParams15
 			}
 			elseif ($c.State -ne 3)
 			{
-				New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Warning' -ExpiresUtc $notAfter -Message "The CA reports its current certificate as $stateName."
+				$resultParams16 = @{
+					CA         = $CA
+					Check      = 'CACertificate'
+					Target     = $target
+					Status     = 'Warning'
+					ExpiresUtc = $notAfter
+					Message    = "The CA reports its current certificate as $stateName."
+				}
+				New-Result @resultParams16
 			}
 			elseif (($notAfter - $now).TotalDays -lt $CACertificateWarningDays)
 			{
-				New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'Warning' -ExpiresUtc $notAfter -Message ("The current CA certificate expires on {0}. Certificates it issues can't be valid past that date, so renew it soon." -f (Format-Date -Utc $notAfter))
+				$resultParams17 = @{
+					CA         = $CA
+					Check      = 'CACertificate'
+					Target     = $target
+					Status     = 'Warning'
+					ExpiresUtc = $notAfter
+					Message    = ("The current CA certificate expires on {0}. Certificates it issues can't be valid past that date, so renew it soon." -f (Format-Date -Utc $notAfter))
+				}
+				New-Result @resultParams17
 			}
 			else
 			{
-				New-Result -CA $CA -Check 'CACertificate' -Target $target -Status 'OK' -ExpiresUtc $notAfter -Message ("The current CA certificate is valid until {0}." -f (Format-Date -Utc $notAfter))
+				$resultParams18 = @{
+					CA         = $CA
+					Check      = 'CACertificate'
+					Target     = $target
+					Status     = 'OK'
+					ExpiresUtc = $notAfter
+					Message    = ("The current CA certificate is valid until {0}." -f (Format-Date -Utc $notAfter))
+				}
+				New-Result @resultParams18
 			}
 		}
 
@@ -905,14 +1077,28 @@ begin
 				{
 					if (-not $kind.Delta -and $c.Index -eq $latest)
 					{
-						New-Result -CA $CA -Check 'CRL' -Target "Certificate $($c.Index)" -Status 'Warning' -Message "Can't read the base CRL from the CA: $($_.Exception.Message)"
+						$resultParams19 = @{
+							CA      = $CA
+							Check   = 'CRL'
+							Target  = "Certificate $($c.Index)"
+							Status  = 'Warning'
+							Message = "Can't read the base CRL from the CA: $($_.Exception.Message)"
+						}
+						New-Result @resultParams19
 					}
 					continue
 				}
 				try { $crl = ConvertFrom-CrlBytes -Data $bytes }
 				catch
 				{
-					New-Result -CA $CA -Check 'CRL' -Target "Certificate $($c.Index)" -Status 'Warning' -Message "Can't read the CRL the CA returned: $($_.Exception.Message)"
+					$resultParams20 = @{
+						CA      = $CA
+						Check   = 'CRL'
+						Target  = "Certificate $($c.Index)"
+						Status  = 'Warning'
+						Message = "Can't read the CRL the CA returned: $($_.Exception.Message)"
+					}
+					New-Result @resultParams20
 					continue
 				}
 				if ($seen.ContainsKey($crl.Hash)) { continue }
@@ -920,8 +1106,15 @@ begin
 				if (-not $crl.AuthorityKeyId) { $crl.AuthorityKeyId = $c.KeyId }
 				$caCrls['{0}|{1}' -f $crl.AuthorityKeyId, $crl.IsDelta] = $crl
 				$status, $message = Test-CrlTiming -Crl $crl
-				New-Result -CA $CA -Check 'CRL' -Target ("Certificate {0}: {1}" -f $c.Index, (Get-CrlLabel -Crl $crl)) -Status $status -ExpiresUtc $crl.NextUpdate `
-					-Message ("{0} It lists {1} revoked certificate(s)." -f $message, $crl.RevokedCount)
+				$resultParams21 = @{
+					CA         = $CA
+					Check      = 'CRL'
+					Target     = ("Certificate {0}: {1}" -f $c.Index, (Get-CrlLabel -Crl $crl))
+					Status     = $status
+					ExpiresUtc = $crl.NextUpdate
+					Message    = ("{0} It lists {1} revoked certificate(s)." -f $message, $crl.RevokedCount)
+				}
+				New-Result @resultParams21
 			}
 		}
 
@@ -934,13 +1127,27 @@ begin
 			try { $cdpText = [string](Get-CAProperty -Request $request -Config $Config -PropId $CR_PROP_CERTCDPURLS -Index $c.Index -Type $PROPTYPE_STRING) }
 			catch
 			{
-				New-Result -CA $CA -Check 'CDP' -Target "Certificate $($c.Index)" -Status 'Warning' -Message "Can't read the CDP URLs from the CA: $($_.Exception.Message)"
+				$resultParams22 = @{
+					CA      = $CA
+					Check   = 'CDP'
+					Target  = "Certificate $($c.Index)"
+					Status  = 'Warning'
+					Message = "Can't read the CDP URLs from the CA: $($_.Exception.Message)"
+				}
+				New-Result @resultParams22
 				continue
 			}
 			$urls = @($cdpText -split "[`r`n`0]+" | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() })
 			if ($urls.Count -eq 0 -and $c.Index -eq $latest)
 			{
-				New-Result -CA $CA -Check 'CDP' -Target "Certificate $($c.Index)" -Status 'Warning' -Message 'The CA puts no CDP URLs in the certificates it issues, so clients have no way to check revocation.'
+				$resultParams23 = @{
+					CA      = $CA
+					Check   = 'CDP'
+					Target  = "Certificate $($c.Index)"
+					Status  = 'Warning'
+					Message = 'The CA puts no CDP URLs in the certificates it issues, so clients have no way to check revocation.'
+				}
+				New-Result @resultParams23
 			}
 			foreach ($url in $urls)
 			{
@@ -949,22 +1156,53 @@ begin
 				$scheme = ([uri]$url).Scheme
 				if ($scheme -notin 'http', 'https', 'ldap', 'file')
 				{
-					New-Result -CA $CA -Check 'CDP' -Target $url -Status 'Info' -Message "URLs of type $scheme are not checked."
+					$resultParams24 = @{
+						CA      = $CA
+						Check   = 'CDP'
+						Target  = $url
+						Status  = 'Info'
+						Message = "URLs of type $scheme are not checked."
+					}
+					New-Result @resultParams24
 					continue
 				}
 				try { $contents = Get-UrlContent -Url $url -Attribute 'certificateRevocationList' }
 				catch
 				{
-					New-Result -CA $CA -Check 'CDP' -Target $url -Status 'Error' -Message (Get-DownloadErrorMessage -ErrorRecord $_ -Url $url)
+					$resultParams25 = @{
+						CA      = $CA
+						Check   = 'CDP'
+						Target  = $url
+						Status  = 'Error'
+						Message = (Get-DownloadErrorMessage -ErrorRecord $_ -Url $url)
+					}
+					New-Result @resultParams25
 					continue
 				}
 				try { $crl = ConvertFrom-CrlBytes -Data (ConvertFrom-PemOrDer -Data $contents[0] -Label 'CRL') }
 				catch
 				{
-					New-Result -CA $CA -Check 'CDP' -Target $url -Status 'Error' -Message "The file at this location is not a CRL this script can read: $($_.Exception.Message)"
+					$resultParams26 = @{
+						CA      = $CA
+						Check   = 'CDP'
+						Target  = $url
+						Status  = 'Error'
+						Message = "The file at this location is not a CRL this script can read: $($_.Exception.Message)"
+					}
+					New-Result @resultParams26
 					continue
 				}
-				Test-PublishedCrl -CA $CA -Check 'CDP' -Url $url -Crl $crl -CACrls $caCrls -CAKeyIds $keyIds -CASubjects $subjects -ExpectDelta $false
+				$publishedCrlParams = @{
+					CA          = $CA
+					Check       = 'CDP'
+					Url         = $url
+					Crl         = $crl
+					CACrls      = $caCrls
+					CAKeyIds    = $keyIds
+					CASubjects  = $subjects
+					ExpectDelta = $false
+				}
+				Test-PublishedCrl @publishedCrlParams
 
 				foreach ($deltaUrl in $crl.FreshestUris)
 				{
@@ -973,22 +1211,53 @@ begin
 					$dScheme = ([uri]$deltaUrl).Scheme
 					if ($dScheme -notin 'http', 'https', 'ldap', 'file')
 					{
-						New-Result -CA $CA -Check 'DeltaCDP' -Target $deltaUrl -Status 'Info' -Message "URLs of type $dScheme are not checked."
+						$resultParams27 = @{
+							CA      = $CA
+							Check   = 'DeltaCDP'
+							Target  = $deltaUrl
+							Status  = 'Info'
+							Message = "URLs of type $dScheme are not checked."
+						}
+						New-Result @resultParams27
 						continue
 					}
 					try { $dContents = Get-UrlContent -Url $deltaUrl -Attribute 'deltaRevocationList' }
 					catch
 					{
-						New-Result -CA $CA -Check 'DeltaCDP' -Target $deltaUrl -Status 'Error' -Message (Get-DownloadErrorMessage -ErrorRecord $_ -Url $deltaUrl)
+						$resultParams28 = @{
+							CA      = $CA
+							Check   = 'DeltaCDP'
+							Target  = $deltaUrl
+							Status  = 'Error'
+							Message = (Get-DownloadErrorMessage -ErrorRecord $_ -Url $deltaUrl)
+						}
+						New-Result @resultParams28
 						continue
 					}
 					try { $delta = ConvertFrom-CrlBytes -Data (ConvertFrom-PemOrDer -Data $dContents[0] -Label 'CRL') }
 					catch
 					{
-						New-Result -CA $CA -Check 'DeltaCDP' -Target $deltaUrl -Status 'Error' -Message "The file at this location is not a CRL this script can read: $($_.Exception.Message)"
+						$resultParams29 = @{
+							CA      = $CA
+							Check   = 'DeltaCDP'
+							Target  = $deltaUrl
+							Status  = 'Error'
+							Message = "The file at this location is not a CRL this script can read: $($_.Exception.Message)"
+						}
+						New-Result @resultParams29
 						continue
 					}
-					Test-PublishedCrl -CA $CA -Check 'DeltaCDP' -Url $deltaUrl -Crl $delta -CACrls $caCrls -CAKeyIds $keyIds -CASubjects $subjects -ExpectDelta $true
+					$publishedCrlParams2 = @{
+						CA          = $CA
+						Check       = 'DeltaCDP'
+						Url         = $deltaUrl
+						Crl         = $delta
+						CACrls      = $caCrls
+						CAKeyIds    = $keyIds
+						CASubjects  = $subjects
+						ExpectDelta = $true
+					}
+					Test-PublishedCrl @publishedCrlParams2
 				}
 			}
 		}
@@ -1000,13 +1269,27 @@ begin
 			try { $aiaText = [string](Get-CAProperty -Request $request -Config $Config -PropId $CR_PROP_CERTAIAURLS -Index $c.Index -Type $PROPTYPE_STRING) }
 			catch
 			{
-				New-Result -CA $CA -Check 'AIA' -Target "Certificate $($c.Index)" -Status 'Warning' -Message "Can't read the AIA URLs from the CA: $($_.Exception.Message)"
+				$resultParams30 = @{
+					CA      = $CA
+					Check   = 'AIA'
+					Target  = "Certificate $($c.Index)"
+					Status  = 'Warning'
+					Message = "Can't read the AIA URLs from the CA: $($_.Exception.Message)"
+				}
+				New-Result @resultParams30
 				continue
 			}
 			$urls = @($aiaText -split "[`r`n`0]+" | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() })
 			if ($urls.Count -eq 0 -and $c.Index -eq $latest)
 			{
-				New-Result -CA $CA -Check 'AIA' -Target "Certificate $($c.Index)" -Status 'Warning' -Message 'The CA puts no AIA URLs in the certificates it issues, so clients that lack the CA certificate cannot build the chain.'
+				$resultParams31 = @{
+					CA      = $CA
+					Check   = 'AIA'
+					Target  = "Certificate $($c.Index)"
+					Status  = 'Warning'
+					Message = 'The CA puts no AIA URLs in the certificates it issues, so clients that lack the CA certificate cannot build the chain.'
+				}
+				New-Result @resultParams31
 			}
 			foreach ($url in $urls)
 			{
@@ -1015,13 +1298,27 @@ begin
 				$scheme = ([uri]$url).Scheme
 				if ($scheme -notin 'http', 'https', 'ldap', 'file')
 				{
-					New-Result -CA $CA -Check 'AIA' -Target $url -Status 'Info' -Message "URLs of type $scheme are not checked."
+					$resultParams32 = @{
+						CA      = $CA
+						Check   = 'AIA'
+						Target  = $url
+						Status  = 'Info'
+						Message = "URLs of type $scheme are not checked."
+					}
+					New-Result @resultParams32
 					continue
 				}
 				try { $contents = Get-UrlContent -Url $url -Attribute 'cACertificate' }
 				catch
 				{
-					New-Result -CA $CA -Check 'AIA' -Target $url -Status 'Error' -Message (Get-DownloadErrorMessage -ErrorRecord $_ -Url $url)
+					$resultParams33 = @{
+						CA      = $CA
+						Check   = 'AIA'
+						Target  = $url
+						Status  = 'Error'
+						Message = (Get-DownloadErrorMessage -ErrorRecord $_ -Url $url)
+					}
+					New-Result @resultParams33
 					continue
 				}
 				$found = New-Object -TypeName 'System.Collections.Generic.List[object]'
@@ -1031,20 +1328,41 @@ begin
 				}
 				catch
 				{
-					New-Result -CA $CA -Check 'AIA' -Target $url -Status 'Error' -Message "The file at this location is not a certificate this script can read: $($_.Exception.Message)"
+					$resultParams34 = @{
+						CA      = $CA
+						Check   = 'AIA'
+						Target  = $url
+						Status  = 'Error'
+						Message = "The file at this location is not a certificate this script can read: $($_.Exception.Message)"
+					}
+					New-Result @resultParams34
 					continue
 				}
 				$thumbs = @($found | ForEach-Object { $_.Thumbprint })
 				if ($thumbs -contains $c.Certificate.Thumbprint)
 				{
 					$notAfter = $c.Certificate.NotAfter.ToUniversalTime()
-					New-Result -CA $CA -Check 'AIA' -Target $url -Status 'OK' -ExpiresUtc $notAfter -Message "The location has the CA certificate $($c.Certificate.Thumbprint)."
+					$resultParams35 = @{
+						CA         = $CA
+						Check      = 'AIA'
+						Target     = $url
+						Status     = 'OK'
+						ExpiresUtc = $notAfter
+						Message    = "The location has the CA certificate $($c.Certificate.Thumbprint)."
+					}
+					New-Result @resultParams35
 				}
 				else
 				{
 					$have = if ($thumbs.Count) { $thumbs -join ', ' } else { 'nothing' }
-					New-Result -CA $CA -Check 'AIA' -Target $url -Status 'Error' `
-						-Message "The location doesn't have the CA certificate $($c.Certificate.Thumbprint). It has $have. Publish the current CA certificate there."
+					$resultParams36 = @{
+						CA      = $CA
+						Check   = 'AIA'
+						Target  = $url
+						Status  = 'Error'
+						Message = "The location doesn't have the CA certificate $($c.Certificate.Thumbprint). It has $have. Publish the current CA certificate there."
+					}
+					New-Result @resultParams36
 				}
 			}
 		}
@@ -1109,7 +1427,12 @@ end
 	foreach ($config in $resolved)
 	{
 		$n++
-		Write-Progress -Activity 'Checking CA health' -Status "$config ($n of $($resolved.Count))" -PercentComplete (($n - 1) * 100 / $resolved.Count)
+		$progressParams = @{
+			Activity        = 'Checking CA health'
+			Status          = "$config ($n of $($resolved.Count))"
+			PercentComplete = (($n - 1) * 100 / $resolved.Count)
+		}
+		Write-Progress @progressParams
 		try { Test-CA -Config $config }
 		catch { Write-Warning "Checking $config failed: $($_.Exception.Message)" }
 	}

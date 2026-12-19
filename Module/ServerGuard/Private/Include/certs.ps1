@@ -87,7 +87,13 @@ function Test-Certificate([string]$Thumbprint, [string]$Store, [string]$HostName
 	$check = if ($key) { $certCheckCache[$key] } else { $null }
 	if (-not $check)
 	{
-		$check = Get-CertificateCheck -Thumbprint $Thumbprint -Store $Store -WarningDays $WarningDays -Certificate $Certificate
+		$certificateCheckParams = @{
+			Thumbprint  = $Thumbprint
+			Store       = $Store
+			WarningDays = $WarningDays
+			Certificate = $Certificate
+		}
+		$check = Get-CertificateCheck @certificateCheckParams
 		if ($key) { $certCheckCache[$key] = $check }
 	}
 	$r = $check.Result.PSObject.Copy()

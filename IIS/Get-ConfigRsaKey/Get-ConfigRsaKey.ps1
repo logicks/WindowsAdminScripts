@@ -791,7 +791,16 @@ $OutputFormats = @{
 			foreach ($folder in (Get-TopLevelFolders -Folders $folders.ToArray()))
 			{
 				$searchErrors = @()
-				Get-ChildItem -LiteralPath $folder -Filter 'web.config' -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable searchErrors |
+				$childItemParams = @{
+					LiteralPath   = $folder
+					Filter        = 'web.config'
+					Recurse       = $true
+					File          = $true
+					Force         = $true
+					ErrorAction   = 'SilentlyContinue'
+					ErrorVariable = 'searchErrors'
+				}
+				Get-ChildItem @childItemParams |
 					ForEach-Object { $files.Add($_.FullName) }
 				$shown = 0
 				foreach ($e in $searchErrors)
@@ -1109,7 +1118,14 @@ $OutputFormats = @{
 						$out.BackupFolder = $backupFolder
 					}
 					$backupName = '{0:D3}_{1}' -f ($manifest.Count + 1), (Split-Path -Path $file -Leaf)
-					Copy-Item -LiteralPath $file -Destination (Join-Path -Path $backupFolder -ChildPath $backupName) -Force -WhatIf:$false -Confirm:$false
+					$itemParams = @{
+						LiteralPath = $file
+						Destination = (Join-Path -Path $backupFolder -ChildPath $backupName)
+						Force       = $true
+						WhatIf      = $false
+						Confirm     = $false
+					}
+					Copy-Item @itemParams
 					$manifest.Add([pscustomobject]@{ File = $file; Backup = $backupName })
 					ConvertTo-Json -InputObject @{ Files = $manifest.ToArray() } | Set-Content -LiteralPath (Join-Path -Path $backupFolder -ChildPath 'manifest.json') -Encoding UTF8 -WhatIf:$false -Confirm:$false
 					try
@@ -1157,7 +1173,15 @@ end
 {
 	if (-not $accepted) { return }
 	Assert-DesktopEdition -ComputerName $computers.ToArray() -Message 'Run this from Windows PowerShell 5.1 (powershell.exe) to read this server. The RSA protected configuration provider does not work in PowerShell 7.'
-	$run = Invoke-RemoteWorker -ComputerName $computers.ToArray() -Worker $Worker -Options @{ Mode = 'Discover'; ProvidersOnly = $true } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+	$remoteWorkerParams = @{
+		ComputerName      = $computers.ToArray()
+		Worker            = $Worker
+		Options           = @{ Mode = 'Discover'; ProvidersOnly = $true }
+		Credential        = $Credential
+		UseSSL            = $UseSSL
+		ConfigurationName = $ConfigurationName
+	}
+	$run = Invoke-RemoteWorker @remoteWorkerParams
 	foreach ($m in $run.Missing) { Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
 	foreach ($r in $run.Results)
 	{

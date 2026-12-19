@@ -331,7 +331,14 @@ $Worker = {
 					$out.BackupFolder = $backupFolder
 				}
 				$backupName = '{0:D3}_{1}' -f ($manifest.Count + 1), (Split-Path -Path $file -Leaf)
-				Copy-Item -LiteralPath $file -Destination (Join-Path -Path $backupFolder -ChildPath $backupName) -Force -WhatIf:$false -Confirm:$false
+				$itemParams = @{
+					LiteralPath = $file
+					Destination = (Join-Path -Path $backupFolder -ChildPath $backupName)
+					Force       = $true
+					WhatIf      = $false
+					Confirm     = $false
+				}
+				Copy-Item @itemParams
 				$manifest.Add([pscustomobject]@{ File = $file; Backup = $backupName })
 				ConvertTo-Json -InputObject @{ Files = $manifest.ToArray() } | Set-Content -LiteralPath (Join-Path -Path $backupFolder -ChildPath 'manifest.json') -Encoding UTF8 -WhatIf:$false -Confirm:$false
 				try

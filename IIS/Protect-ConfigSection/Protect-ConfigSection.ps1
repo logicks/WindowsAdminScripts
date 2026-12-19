@@ -863,7 +863,16 @@ $OutputFormats = @{
 			foreach ($folder in (Get-TopLevelFolders -Folders $folders.ToArray()))
 			{
 				$searchErrors = @()
-				Get-ChildItem -LiteralPath $folder -Filter 'web.config' -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable searchErrors |
+				$childItemParams = @{
+					LiteralPath   = $folder
+					Filter        = 'web.config'
+					Recurse       = $true
+					File          = $true
+					Force         = $true
+					ErrorAction   = 'SilentlyContinue'
+					ErrorVariable = 'searchErrors'
+				}
+				Get-ChildItem @childItemParams |
 					ForEach-Object { $files.Add($_.FullName) }
 				$shown = 0
 				foreach ($e in $searchErrors)
@@ -1082,7 +1091,14 @@ $OutputFormats = @{
 					$out.BackupFolder = $backupFolder
 				}
 				$backupName = '{0:D3}_{1}' -f ($manifest.Count + 1), (Split-Path -Path $file -Leaf)
-				Copy-Item -LiteralPath $file -Destination (Join-Path -Path $backupFolder -ChildPath $backupName) -Force -WhatIf:$false -Confirm:$false
+				$itemParams = @{
+					LiteralPath = $file
+					Destination = (Join-Path -Path $backupFolder -ChildPath $backupName)
+					Force       = $true
+					WhatIf      = $false
+					Confirm     = $false
+				}
+				Copy-Item @itemParams
 				$manifest.Add([pscustomobject]@{ File = $file; Backup = $backupName })
 				ConvertTo-Json -InputObject @{ Files = $manifest.ToArray() } | Set-Content -LiteralPath (Join-Path -Path $backupFolder -ChildPath 'manifest.json') -Encoding UTF8 -WhatIf:$false -Confirm:$false
 				try
@@ -1168,7 +1184,15 @@ end
 			$only = @($t.Only)
 			$sections = if ($only.Count -gt 0) { @($only | ForEach-Object { ($_ -split '\|')[-1] } | Sort-Object -Unique) } else { $Section }
 			$options = @{ Mode = $Mode; Path = @($t.Paths); Section = $sections; Only = $only; ProviderName = $ProviderName; Unprotect = [bool]$Unprotect; GrantAppPoolAccess = [bool]$GrantAppPoolAccess; Stamp = $stamp }
-			$run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object { $_ }) -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+			$remoteWorkerParams = @{
+				ComputerName      = @($g.Group | Where-Object { $_ })
+				Worker            = $Worker
+				Options           = $options
+				Credential        = $Credential
+				UseSSL            = $UseSSL
+				ConfigurationName = $ConfigurationName
+			}
+			$run = Invoke-RemoteWorker @remoteWorkerParams
 			foreach ($r in $run.Results) { foreach ($row in @($r.Rows)) { $row | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.ComputerName -Force }; $all.Add($r) }
 			foreach ($m in $run.Missing) { $missing.Add($m) }
 		}
@@ -1229,7 +1253,14 @@ end
 		if ($r.BackupFolder) { Write-Host "  Backups: $($r.BackupFolder)" -ForegroundColor DarkGray }
 	}
 	$rows = @($applied.Results | ForEach-Object { $_.Rows })
-	$logFile = Write-ResultLog -Path $LogFolder -BaseName 'ProtectConfigSection' -Stamp $stamp -Rows $rows -Property ComputerName, Server, File, Section, Provider, Action
+	$resultLogParams = @{
+		Path     = $LogFolder
+		BaseName = 'ProtectConfigSection'
+		Stamp    = $stamp
+		Rows     = $rows
+		Property = @('ComputerName', 'Server', 'File', 'Section', 'Provider', 'Action')
+	}
+	$logFile = Write-ResultLog @resultLogParams
 	Write-Host "Log: $logFile" -ForegroundColor Cyan
 	Get-Output -Rows $rows
 

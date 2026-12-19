@@ -852,7 +852,16 @@ $OutputFormats = @{
 			foreach ($folder in (Get-TopLevelFolders -Folders $folders.ToArray()))
 			{
 				$searchErrors = @()
-				Get-ChildItem -LiteralPath $folder -Filter 'web.config' -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable searchErrors |
+				$childItemParams = @{
+					LiteralPath   = $folder
+					Filter        = 'web.config'
+					Recurse       = $true
+					File          = $true
+					Force         = $true
+					ErrorAction   = 'SilentlyContinue'
+					ErrorVariable = 'searchErrors'
+				}
+				Get-ChildItem @childItemParams |
 					ForEach-Object { $files.Add($_.FullName) }
 				$shown = 0
 				foreach ($e in $searchErrors)
@@ -1079,7 +1088,14 @@ $OutputFormats = @{
 						$temp = "$file.mkrevert.tmp"
 						try
 						{
-							Copy-Item -LiteralPath (Join-Path -Path $folder -ChildPath ([string]$entry.Backup)) -Destination $temp -Force -WhatIf:$false -Confirm:$false
+							$itemParams = @{
+								LiteralPath = (Join-Path -Path $folder -ChildPath ([string]$entry.Backup))
+								Destination = $temp
+								Force       = $true
+								WhatIf      = $false
+								Confirm     = $false
+							}
+							Copy-Item @itemParams
 							if ((Get-FileSha256 -File $temp) -ne [string]$entry.BackupHash) { throw 'the copy of the backup did not match its hash' }
 							if (Test-Path -LiteralPath $file -PathType Leaf) { [IO.File]::Replace($temp, $file, [NullString]::Value) }
 							else { Move-Item -LiteralPath $temp -Destination $file -WhatIf:$false -Confirm:$false }
@@ -1271,7 +1287,14 @@ $OutputFormats = @{
 					{
 						if (-not (Test-Path -LiteralPath $backupFolder))
 						{
-							New-Item -ItemType Directory -Path $backupFolder -Force -WhatIf:$false -Confirm:$false | Out-Null
+							$itemParams2 = @{
+								ItemType = 'Directory'
+								Path     = $backupFolder
+								Force    = $true
+								WhatIf   = $false
+								Confirm  = $false
+							}
+							New-Item @itemParams2 | Out-Null
 							# The backups hold the old keys: Administrators and SYSTEM only.
 							& icacls.exe $backupFolder '/inheritance:r' '/grant:r' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
 							if ($LASTEXITCODE -ne 0) { $warnings.Add("Could not restrict permissions on $backupFolder (icacls exit code $LASTEXITCODE). It holds the old keys, so make sure only administrators can read it.") }
@@ -1360,7 +1383,12 @@ $OutputFormats = @{
 	function Import-KeyLinks
  {
 		if (-not (Test-Path -LiteralPath $LogFolder -PathType Container)) { return }
-		foreach ($f in @(Get-ChildItem -LiteralPath $LogFolder -Filter 'MachineKeyRotation-*.links.json' -File | Sort-Object -Property Name))
+		$childItemParams = @{
+			LiteralPath = $LogFolder
+			Filter      = 'MachineKeyRotation-*.links.json'
+			File        = $true
+		}
+		foreach ($f in @(Get-ChildItem @childItemParams | Sort-Object -Property Name))
 		{
 			try { $links = Get-Content -LiteralPath $f.FullName -Raw | ConvertFrom-Json }
 			catch { Write-Warning "Could not read $($f.FullName): $($_.Exception.Message)"; continue }
@@ -1484,7 +1512,15 @@ $OutputFormats = @{
 	function Invoke-OnTargets([hashtable]$Options)
  {
 		# Returns Results (one per server that answered) and Missing (the servers that did not).
-		$run = Invoke-RemoteWorker -ComputerName $ComputerName -Worker $Worker -Options $Options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+		$remoteWorkerParams = @{
+			ComputerName      = $ComputerName
+			Worker            = $Worker
+			Options           = $Options
+			Credential        = $Credential
+			UseSSL            = $UseSSL
+			ConfigurationName = $ConfigurationName
+		}
+		$run = Invoke-RemoteWorker @remoteWorkerParams
 		# Each element gets the server name the caller used, for the output and the next command in a pipeline.
 		foreach ($r in $run.Results) { foreach ($e in @($r.Elements)) { $e | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.ComputerName -Force } }
 		return $run
@@ -1778,7 +1814,14 @@ end
 	}
 
 	# Combined log on this machine (no key values)
-	$logFile = Write-ResultLog -Path $LogFolder -BaseName 'MachineKeyRotation' -Stamp $stamp -Rows @($applied | Sort-Object -Property ComputerName, File) -Property $resultProperties
+	$resultLogParams = @{
+		Path     = $LogFolder
+		BaseName = 'MachineKeyRotation'
+		Stamp    = $stamp
+		Rows     = @($applied | Sort-Object -Property ComputerName, File)
+		Property = $resultProperties
+	}
+	$logFile = Write-ResultLog @resultLogParams
 	Write-Host "Log: $logFile" -ForegroundColor Cyan
 	if ($WebFarm -and -not $useKeyFile)
 	{

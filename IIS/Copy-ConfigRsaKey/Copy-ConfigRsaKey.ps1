@@ -740,10 +740,24 @@ $OutputFormats = @{
 					else { [void]$providers.AppendChild($add) }
 					if (-not (Test-Path -LiteralPath $backupFolder))
 					{
-						New-Item -ItemType Directory -Path $backupFolder -Force -WhatIf:$false -Confirm:$false | Out-Null
+						$itemParams = @{
+							ItemType = 'Directory'
+							Path     = $backupFolder
+							Force    = $true
+							WhatIf   = $false
+							Confirm  = $false
+						}
+						New-Item @itemParams | Out-Null
 						& icacls.exe $backupFolder '/inheritance:r' '/grant:r' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
 					}
-					Copy-Item -LiteralPath $f -Destination (Join-Path -Path $backupFolder -ChildPath (($f -replace '^.*Microsoft\.NET\\', '') -replace '\\', '_')) -Force -WhatIf:$false -Confirm:$false
+					$itemParams2 = @{
+						LiteralPath = $f
+						Destination = (Join-Path -Path $backupFolder -ChildPath (($f -replace '^.*Microsoft\.NET\\', '') -replace '\\', '_'))
+						Force       = $true
+						WhatIf      = $false
+						Confirm     = $false
+					}
+					Copy-Item @itemParams2
 					Save-XmlPreservingFormat -Doc $doc -File $f
 				}
 				$out.ProviderState = 'Registered'
@@ -794,7 +808,15 @@ end
 
 	function Invoke-Worker([string[]]$Targets, [hashtable]$Options)
 	{
-		$run = Invoke-RemoteWorker -ComputerName $Targets -Worker $Worker -Options $Options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+		$remoteWorkerParams = @{
+			ComputerName      = $Targets
+			Worker            = $Worker
+			Options           = $Options
+			Credential        = $Credential
+			UseSSL            = $UseSSL
+			ConfigurationName = $ConfigurationName
+		}
+		$run = Invoke-RemoteWorker @remoteWorkerParams
 		foreach ($m in $run.Missing) { throw "$m did not answer. Nothing was changed." }
 		return , @($run.Results)
 	}
@@ -857,7 +879,14 @@ end
 	$imported | Format-Table -AutoSize -Property ComputerName, Action, ProviderState, @{ Name = 'Read access'; Expression = { $_.Accounts -join ', ' } }, Error | Out-String -Width 220 | Write-Host
 	foreach ($r in $imported) { foreach ($w in $r.Warnings) { Write-Warning "$($r.ComputerName): $w" } }
 	if ($KeyFile) { Write-Host "Delete $KeyFile once every server has the key. It holds the private key." -ForegroundColor Yellow }
-	$logFile = Write-ResultLog -Path $LogFolder -BaseName 'CopyConfigRsaKey' -Stamp $stamp -Rows $imported -Property ComputerName, Server, Container, Action, ProviderState, Accounts, Error
+	$resultLogParams = @{
+		Path     = $LogFolder
+		BaseName = 'CopyConfigRsaKey'
+		Stamp    = $stamp
+		Rows     = $imported
+		Property = @('ComputerName', 'Server', 'Container', 'Action', 'ProviderState', 'Accounts', 'Error')
+	}
+	$logFile = Write-ResultLog @resultLogParams
 	Write-Host "Log: $logFile" -ForegroundColor Cyan
 	Get-Output -Results $imported
 	$failed = @($imported | Where-Object { $_.Error })

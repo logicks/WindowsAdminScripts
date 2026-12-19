@@ -262,7 +262,14 @@ begin
 				}
 				elseif ($b.HasRuntime)
 				{
-					New-Result -App $file -Kind 'SingleFileSelfContained' -Framework $null -Tfm '' -BundleVersion $b.Version
+					$resultParams = @{
+						App           = $file
+						Kind          = 'SingleFileSelfContained'
+						Framework     = $null
+						Tfm           = ''
+						BundleVersion = $b.Version
+					}
+					New-Result @resultParams
 				}
 				elseif ($Options.IncludeFrameworkDependent)
 				{
@@ -288,5 +295,11 @@ process
 end
 {
 	if ($cancelled) { return }
-	Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude; IncludeFrameworkDependent = [bool]$IncludeFrameworkDependent } | Add-OutputType -TypeName 'ServerGuard.DotNetSelfContainedApp'
+	$pathGroupParams = @{
+		Groups   = $groups
+		Worker   = $Worker
+		Remoting = $remoting
+		Options  = @{ Exclude = $Exclude; IncludeFrameworkDependent = [bool]$IncludeFrameworkDependent }
+	}
+	Invoke-PathGroup @pathGroupParams | Add-OutputType -TypeName 'ServerGuard.DotNetSelfContainedApp'
 }

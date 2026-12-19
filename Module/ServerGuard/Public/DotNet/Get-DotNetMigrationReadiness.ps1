@@ -190,7 +190,13 @@ begin
 		function Test-Binaries([hashtable]$Findings, [string]$Bin)
 		{
 			if (-not (Test-Path -LiteralPath $Bin -PathType Container)) { return }
-			$dlls = @(Get-ChildItem -LiteralPath $Bin -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.dll', '.exe') })
+			$childItemParams = @{
+				LiteralPath = $Bin
+				File        = $true
+				Force       = $true
+				ErrorAction = 'SilentlyContinue'
+			}
+			$dlls = @(Get-ChildItem @childItemParams | Where-Object { $_.Extension -in @('.dll', '.exe') })
 			foreach ($c in $checks)
 			{
 				foreach ($n in $c[3]) { if ($dlls | Where-Object { $_.BaseName -eq $n }) { Add-Finding -Findings $Findings -Level $c[0] -Text $c[1] } }
@@ -286,7 +292,15 @@ begin
 						}
 					}
 					$done[$proj.DirectoryName] = $true
-					Out-Result -Kind 'Project' -Item $proj.FullName -Name $proj.BaseName -Tfm $tfm -Style $style -Findings $f
+					$resultParams = @{
+						Kind     = 'Project'
+						Item     = $proj.FullName
+						Name     = $proj.BaseName
+						Tfm      = $tfm
+						Style    = $style
+						Findings = $f
+					}
+					Out-Result @resultParams
 				}
 				catch { Write-Warning "${computer}: could not read $($proj.FullName) ($($_.Exception.GetBaseException().Message))" }
 			}
@@ -333,7 +347,15 @@ begin
 						Test-Binaries -Findings $f -Bin (Join-Path -Path $dir -ChildPath 'bin')
 					}
 					$done[$dir] = $true
-					Out-Result -Kind 'WebApp' -Item $dir -Name (Split-Path -Path $dir -Leaf) -Tfm $tfm -Style '' -Findings $f
+					$resultParams2 = @{
+						Kind     = 'WebApp'
+						Item     = $dir
+						Name     = (Split-Path -Path $dir -Leaf)
+						Tfm      = $tfm
+						Style    = ''
+						Findings = $f
+					}
+					Out-Result @resultParams2
 				}
 				catch { Write-Warning "${computer}: could not read $($webConfig.FullName) ($($_.Exception.GetBaseException().Message))" }
 				continue
@@ -366,7 +388,15 @@ begin
 						if ($x.SelectSingleNode('/configuration/system.runtime.remoting')) { Add-Finding -Findings $f -Level 'Blocker' -Text '.NET Remoting' }
 						Test-Binaries -Findings $f -Bin $dir
 					}
-					Out-Result -Kind 'App' -Item $exe -Name ([IO.Path]::GetFileNameWithoutExtension($exe)) -Tfm $tfm -Style '' -Findings $f
+					$resultParams3 = @{
+						Kind     = 'App'
+						Item     = $exe
+						Name     = ([IO.Path]::GetFileNameWithoutExtension($exe))
+						Tfm      = $tfm
+						Style    = ''
+						Findings = $f
+					}
+					Out-Result @resultParams3
 				}
 				catch { Write-Warning "${computer}: could not read $($cfg.FullName) ($($_.Exception.GetBaseException().Message))" }
 			}
@@ -387,5 +417,11 @@ process
 end
 {
 	if ($cancelled) { return }
-	Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude } | Add-OutputType -TypeName 'ServerGuard.DotNetMigrationReadiness'
+	$pathGroupParams = @{
+		Groups   = $groups
+		Worker   = $Worker
+		Remoting = $remoting
+		Options  = @{ Exclude = $Exclude }
+	}
+	Invoke-PathGroup @pathGroupParams | Add-OutputType -TypeName 'ServerGuard.DotNetMigrationReadiness'
 }

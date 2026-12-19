@@ -430,11 +430,11 @@ function ConvertFrom-TemplatePermissions
 function ConvertFrom-PkiPeriod
 {
 	<#
-	.SYNOPSIS
-		Converts an AD pKIExpirationPeriod/pKIOverlapPeriod byte array to a [TimeSpan].
-		The attribute is stored as a little-endian 64-bit negative value in 100-nanosecond intervals.
-		Returns $null for invalid or missing values.
-	#>
+			.SYNOPSIS
+				Converts an AD pKIExpirationPeriod/pKIOverlapPeriod byte array to a [TimeSpan].
+				The attribute is stored as a little-endian 64-bit negative value in 100-nanosecond intervals.
+				Returns $null for invalid or missing values.
+			#>
 	param([byte[]]$Value)
 	if ($null -eq $Value -or $Value.Count -ne 8) { return $null }
 	try
@@ -449,10 +449,10 @@ function ConvertFrom-PkiPeriod
 function Format-TimeSpan
 {
 	<#
-	.SYNOPSIS
-		Formats a [TimeSpan] into a human-readable period string (e.g. "1 Year", "6 Months").
-		Returns $null for a $null input.
-	#>
+			.SYNOPSIS
+				Formats a [TimeSpan] into a human-readable period string (e.g. "1 Year", "6 Months").
+				Returns $null for a $null input.
+			#>
 	param([Nullable[TimeSpan]]$Value)
 	if ($null -eq $Value) { return $null }
 	$totalDays  = $Value.TotalDays
@@ -477,10 +477,10 @@ function Format-TimeSpan
 function ConvertFrom-FlagBitmask
 {
 	<#
-	.SYNOPSIS
-		Decodes an integer bitmask against a provided ordered map of bit -> name,
-		returning the matching flag names as a string array.
-	#>
+			.SYNOPSIS
+				Decodes an integer bitmask against a provided ordered map of bit -> name,
+				returning the matching flag names as a string array.
+			#>
 	param([long]$Value, [System.Collections.Specialized.OrderedDictionary]$Map)
 	$names = [System.Collections.Generic.List[string]]::new()
 	foreach ($bit in $Map.Keys)
@@ -512,11 +512,11 @@ function ConvertFrom-PrivateKeyFlag
 function ConvertFrom-EkuList
 {
 	<#
-	.SYNOPSIS
-		Converts a list of EKU OIDs to a semicolon-separated string of friendly names,
-		falling back to the raw OID for any unrecognised entries. An empty list means the
-		certificate has no EKU extension, which makes it valid for any purpose.
-	#>
+			.SYNOPSIS
+				Converts a list of EKU OIDs to a semicolon-separated string of friendly names,
+				falling back to the raw OID for any unrecognised entries. An empty list means the
+				certificate has no EKU extension, which makes it valid for any purpose.
+			#>
 	param([string[]]$OidList)
 	if ($null -eq $OidList -or $OidList.Count -eq 0) { return 'None (any purpose)' }
 	$names = foreach ($oid in $OidList)
@@ -547,8 +547,13 @@ function Get-CertificateTemplatesFromAD
 		'msPKI-Enrollment-Flag', 'msPKI-Private-Key-Flag', 'msPKI-Certificate-Name-Flag',
 		'flags', 'msPKI-Supersede-Templates', 'nTSecurityDescriptor'
 	)
-	$searcher = New-AdSearcher -Path "LDAP://CN=Certificate Templates,CN=Public Key Services,CN=Services,$ConfigContext" `
-		-Filter '(objectClass=pKICertificateTemplate)' -Properties $attributes -SecurityMasks Dacl
+	$adSearcherParams = @{
+		Path          = "LDAP://CN=Certificate Templates,CN=Public Key Services,CN=Services,$ConfigContext"
+		Filter        = '(objectClass=pKICertificateTemplate)'
+		Properties    = $attributes
+		SecurityMasks = 'Dacl'
+	}
+	$searcher = New-AdSearcher @adSearcherParams
 
 	$oidLookup = @{}
 	$cnLookup  = @{}
@@ -614,8 +619,12 @@ function Get-EnrollmentServicesFromAD
 	# Returns one object per enterprise CA with its host name, CA name, cn and published templates.
 	param([string]$ConfigContext)
 
-	$searcher = New-AdSearcher -Path "LDAP://CN=Enrollment Services,CN=Public Key Services,CN=Services,$ConfigContext" `
-		-Filter '(objectClass=pKIEnrollmentService)' -Properties @('cn', 'displayName', 'dNSHostName', 'certificateTemplates')
+	$adSearcherParams2 = @{
+		Path       = "LDAP://CN=Enrollment Services,CN=Public Key Services,CN=Services,$ConfigContext"
+		Filter     = '(objectClass=pKIEnrollmentService)'
+		Properties = @('cn', 'displayName', 'dNSHostName', 'certificateTemplates')
+	}
+	$searcher = New-AdSearcher @adSearcherParams2
 
 	$results = $searcher.FindAll()
 	try
@@ -641,11 +650,11 @@ function Get-EnrollmentServicesFromAD
 function Find-EnrollmentService
 {
 	<#
-	.SYNOPSIS
-		Finds the enrollment service object for a CA config string. AD can change some
-		characters in the object's cn, so the match goes by host name and the CA's display
-		name first, then display name alone, then cn.
-	#>
+			.SYNOPSIS
+				Finds the enrollment service object for a CA config string. AD can change some
+				characters in the object's cn, so the match goes by host name and the CA's display
+				name first, then display name alone, then cn.
+			#>
 	param([object[]]$Services, [string]$ComputerName, [string]$CAName)
 
 	$shortHost = $ComputerName.Split('.')[0]
@@ -667,11 +676,11 @@ function Find-EnrollmentService
 function Invoke-CaViewPage
 {
 	<#
-	.SYNOPSIS
-		Reads up to PageSize issued, unexpired certificates with a RequestID above
-		RequestCursor, adds them to CountTable, and returns the number of rows read and the
-		highest RequestID seen.
-	#>
+			.SYNOPSIS
+				Reads up to PageSize issued, unexpired certificates with a RequestID above
+				RequestCursor, adds them to CountTable, and returns the number of rows read and the
+				highest RequestID seen.
+			#>
 	param(
 		[string]$ConfigString,
 		[hashtable]$CountTable,
@@ -853,7 +862,12 @@ function New-OutputRow
 
 # Short default table in the console. Every property is still there for Select-Object,
 # Format-List * and the export.
-Update-TypeData -TypeName $OutputTypeName -DefaultDisplayPropertySet TemplateDisplayName, CertificationAuthority, Issued, ValidityPeriod -Force
+$typeDataParams = @{
+	TypeName                  = $OutputTypeName
+	DefaultDisplayPropertySet = @('TemplateDisplayName', 'CertificationAuthority', 'Issued', 'ValidityPeriod')
+	Force                     = $true
+}
+Update-TypeData @typeDataParams
 
 # Step 1: Load template lookup tables from AD
 Write-Verbose 'Loading certificate templates from Active Directory...'
@@ -931,9 +945,14 @@ foreach ($configString in $caConfigStrings)
 			Write-Progress -Id 1 -Activity $activity -Status "$totalRows certificates read"
 			Write-Verbose ("{0}: reading page after RequestID {1}" -f $configString, $pageCursor)
 
-			$page = Invoke-CaViewPage -ConfigString $configString -CountTable $counts `
-				-RequestCursor $pageCursor -PageSize $PageSize `
-				-NotAfterMax $(if ($PSBoundParameters.ContainsKey('NotAfterMax')) { $NotAfterMax } else { $null })
+			$caViewPageParams = @{
+				ConfigString  = $configString
+				CountTable    = $counts
+				RequestCursor = $pageCursor
+				PageSize      = $PageSize
+				NotAfterMax   = $(if ($PSBoundParameters.ContainsKey('NotAfterMax')) { $NotAfterMax } else { $null })
+			}
+			$page = Invoke-CaViewPage @caViewPageParams
 
 			$totalRows += $page.RowsRead
 			# Stop if the view didn't move forward, so a bad page can't loop forever
@@ -973,7 +992,12 @@ foreach ($ca in $caResults)
 
 	if ($IncludeUnused)
 	{
-		$service = Find-EnrollmentService -Services $enrollmentServices -ComputerName $ca.ComputerName -CAName $ca.CAName
+		$enrollmentServiceParams = @{
+			Services     = $enrollmentServices
+			ComputerName = $ca.ComputerName
+			CAName       = $ca.CAName
+		}
+		$service = Find-EnrollmentService @enrollmentServiceParams
 		if ($null -eq $service)
 		{
 			Write-Warning ("Could not find {0} in AD Enrollment Services, so its unused templates are not listed." -f $ca.ConfigString)

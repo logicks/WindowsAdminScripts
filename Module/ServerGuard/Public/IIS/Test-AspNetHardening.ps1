@@ -252,7 +252,15 @@ begin
 						if ($rule.ContainsKey('Also') -and -not (& $rule.Also $n)) { continue }
 						$severity = if ($retail -and $rule.ContainsKey('Retail') -and $file -notlike '*\inetsrv\config\*') { 'Info' } else { $rule.Severity }
 						$title = if ($severity -eq 'Info') { "$($rule.Title) (ignored: deployment retail=""true"")" } else { $rule.Title }
-						Add-Finding -Severity $severity -Title $title -File $file -Where "$(Get-SectionName -Node $n) $($rule.Attribute)" -Value $v -Fix $rule.Fix
+						$findingParams = @{
+							Severity = $severity
+							Title    = $title
+							File     = $file
+							Where    = "$(Get-SectionName -Node $n) $($rule.Attribute)"
+							Value    = $v
+							Fix      = $rule.Fix
+						}
+						Add-Finding @findingParams
 					}
 				}
 				foreach ($rule in $settingRules)
@@ -261,7 +269,15 @@ begin
 					{
 						if ($n.GetAttribute('key') -ieq $rule.Key -and (& $rule.Bad $n.GetAttribute('value')))
 						{
-							Add-Finding -Severity $rule.Severity -Title $rule.Title -File $file -Where "appSettings key='$($rule.Key)'" -Value $n.GetAttribute('value') -Fix $rule.Fix
+							$findingParams2 = @{
+								Severity = $rule.Severity
+								Title    = $rule.Title
+								File     = $file
+								Where    = "appSettings key='$($rule.Key)'"
+								Value    = $n.GetAttribute('value')
+								Fix      = $rule.Fix
+							}
+							Add-Finding @findingParams2
 						}
 					}
 				}
@@ -270,7 +286,15 @@ begin
 				{
 					if ($n.GetAttribute('name') -ieq 'X-Powered-By')
 					{
-						Add-Finding -Severity 'Low' -Title 'The X-Powered-By header is sent' -File $file -Where (Get-SectionName -Node $n.ParentNode) -Value $n.GetAttribute('value') -Fix 'Remove the X-Powered-By custom header in IIS.'
+						$findingParams3 = @{
+							Severity = 'Low'
+							Title    = 'The X-Powered-By header is sent'
+							File     = $file
+							Where    = (Get-SectionName -Node $n.ParentNode)
+							Value    = $n.GetAttribute('value')
+							Fix      = 'Remove the X-Powered-By custom header in IIS.'
+						}
+						Add-Finding @findingParams3
 					}
 				}
 			}
@@ -311,7 +335,15 @@ end
 	# One remoting call for every group of servers that have the same paths.
 	foreach ($g in @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' }))
 	{
-		$run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object { $_ }) -Worker $Worker -Options @{ Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+		$remoteWorkerParams = @{
+			ComputerName      = @($g.Group | Where-Object { $_ })
+			Worker            = $Worker
+			Options           = @{ Path = @($targets[$g.Group[0]]) }
+			Credential        = $Credential
+			UseSSL            = $UseSSL
+			ConfigurationName = $ConfigurationName
+		}
+		$run = Invoke-RemoteWorker @remoteWorkerParams
 		foreach ($m in $run.Missing) { $failed.Add($m); Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
 		foreach ($r in $run.Results)
 		{

@@ -262,7 +262,14 @@ begin
 			$hostNames = @($targets | Where-Object { $_.HostName -and -not $_.Ccs } | ForEach-Object { $_.HostName } | Select-Object -Unique)
 			if ($cert -or $pfxCert)
 			{
-				$check = Test-Certificate -Thumbprint $New -Store $Store -HostName '' -WarningDays 0 -Certificate $(if ($cert) { $cert } else { $pfxCert })
+				$certificateParams = @{
+					Thumbprint  = $New
+					Store       = $Store
+					HostName    = ''
+					WarningDays = 0
+					Certificate = $(if ($cert) { $cert } else { $pfxCert })
+				}
+				$check = Test-Certificate @certificateParams
 				$out.Certificate = "$($check.Subject), expires $($check.NotAfter.ToString('yyyy-MM-dd'))"
 				foreach ($x in $check.Findings) { if ($x[0] -eq 'High') { $problems.Add("New certificate: $($x[1])") } elseif ($x[0] -eq 'Medium') { $warnings.Add("New certificate: $($x[1])") } }
 				foreach ($h in $hostNames)
@@ -287,7 +294,14 @@ begin
 				$backup = Join-Path -Path $env:ProgramData -ChildPath "UpdateIisBindingCertificate\$Stamp"
 				New-Item -ItemType Directory -Path $backup -Force -WhatIf:$false -Confirm:$false | Out-Null
 				& icacls.exe $backup '/inheritance:r' '/grant:r' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
-				Copy-Item -LiteralPath $iis.BaseURI.Replace('file:///', '').Replace('/', '\') -Destination $backup -Force -WhatIf:$false -Confirm:$false
+				$itemParams = @{
+					LiteralPath = $iis.BaseURI.Replace('file:///', '').Replace('/', '\')
+					Destination = $backup
+					Force       = $true
+					WhatIf      = $false
+					Confirm     = $false
+				}
+				Copy-Item @itemParams
 				$targets | ForEach-Object { [pscustomobject]@{ Site = $_.Site; Binding = $_.Binding; ConfigHash = $_.Info.ConfigHash; HttpSysKey = $_.HttpSys.Key; HttpSysHash = $_.HttpSys.Hash; HttpSysStore = $_.HttpSys.Store } } |
 					ConvertTo-Json | Set-Content -LiteralPath (Join-Path -Path $backup -ChildPath 'bindings.json') -Encoding UTF8 -WhatIf:$false -Confirm:$false
 				$out.Backup = $backup
@@ -361,7 +375,15 @@ begin
 		foreach ($batch in $batches)
 		{
 			$options = @{ Mode = $Mode; Old = $batch.Old; New = $NewThumbprint; Store = $CertificateStore; Sites = $batch.Sites; Bindings = $batch.Bindings; Force = [bool]$Force; Stamp = $stamp; Pfx = $pfxBase64; PfxPassword = $PfxPassword }
-			$run = Invoke-RemoteWorker -ComputerName $batch.Computers -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+			$remoteWorkerParams = @{
+				ComputerName      = $batch.Computers
+				Worker            = $Worker
+				Options           = $options
+				Credential        = $Credential
+				UseSSL            = $UseSSL
+				ConfigurationName = $ConfigurationName
+			}
+			$run = Invoke-RemoteWorker @remoteWorkerParams
 			foreach ($r in $run.Results) { $r | Add-Member -NotePropertyName Old -NotePropertyValue $batch.Old -Force; $all.Add($r) }
 			foreach ($m in $run.Missing) { $missing.Add($m) }
 		}
@@ -443,7 +465,14 @@ end
 		foreach ($b in @($r.Bindings)) { $rows.Add([pscustomobject]@{ PSTypeName = 'ServerGuard.IisBindingUpdate'; ComputerName = $r.ComputerName; Site = $b.Site; Binding = $b.Binding; HostName = $b.HostName; Action = $b.Action; Before = $b.Before; Now = $b.Now }) }
 	}
 	if (-not $LogFolder) { $LogFolder = Join-Path -Path (Get-Location).Path -ChildPath 'IisCertificateUpdateLogs' }
-	$logFile = Write-ResultLog -Path $LogFolder -BaseName 'IisCertificateUpdate' -Stamp $stamp -Rows $rows.ToArray() -Property ComputerName, Site, Binding, HostName, Action, Before, Now
+	$resultLogParams = @{
+		Path     = $LogFolder
+		BaseName = 'IisCertificateUpdate'
+		Stamp    = $stamp
+		Rows     = $rows.ToArray()
+		Property = @('ComputerName', 'Site', 'Binding', 'HostName', 'Action', 'Before', 'Now')
+	}
+	$logFile = Write-ResultLog @resultLogParams
 	Write-Host "Log: $logFile. The old certificate is still in the store. Remove it when you no longer need it." -ForegroundColor Cyan
 	$rows
 
