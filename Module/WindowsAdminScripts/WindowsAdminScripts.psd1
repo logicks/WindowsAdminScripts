@@ -30,6 +30,8 @@
         'Update-IisBindingCertificate'
     )
     FormatsToProcess     = @(
+        'Formats\WindowsAdminScripts.AppPoolIdentity.Format.ps1xml'
+        'Formats\WindowsAdminScripts.AspNetHardeningFinding.Format.ps1xml'
         'Formats\WindowsAdminScripts.ConfigRsaKey.Format.ps1xml'
         'Formats\WindowsAdminScripts.ConfigRsaKeyCopy.Format.ps1xml'
         'Formats\WindowsAdminScripts.ConfigRsaKeyMove.Format.ps1xml'
@@ -38,6 +40,7 @@
         'Formats\WindowsAdminScripts.IisApplication.Format.ps1xml'
         'Formats\WindowsAdminScripts.IisBindingCertificate.Format.ps1xml'
         'Formats\WindowsAdminScripts.IisBindingUpdate.Format.ps1xml'
+        'Formats\WindowsAdminScripts.IisTlsSetting.Format.ps1xml'
         'Formats\WindowsAdminScripts.MachineKey.Format.ps1xml'
         'Formats\WindowsAdminScripts.MachineKeyBackup.Format.ps1xml'
         'Formats\WindowsAdminScripts.MachineKeyExposure.Format.ps1xml'

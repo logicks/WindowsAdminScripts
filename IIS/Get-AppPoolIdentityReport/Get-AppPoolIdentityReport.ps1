@@ -25,8 +25,12 @@
     domain group, such as Domain Admins, is not found. The report says which groups are in Administrators so you
     can check them.
 
+    It returns one object per app pool, with its findings. Filter with Where-Object, for example on Severity,
+    and pipe to Export-Csv to keep a report. It writes no files of its own.
+
 .PARAMETER ComputerName
-    Servers to check through PowerShell remoting. Without it the local server is checked.
+    Servers to check through PowerShell remoting. Without it the local server is checked. Accepts pipeline
+    input, including objects with a ComputerName property such as the output of Get-IisApplication.
 
 .PARAMETER Credential
     Optional. Domain account with local administrator rights on every target server.
@@ -37,12 +41,6 @@
 .PARAMETER ConfigurationName
     Optional remoting endpoint (session configuration). Default: microsoft.powershell.
 
-.PARAMETER LogFolder
-    Where the CSV log is written on the machine running the script.
-
-.PARAMETER PassThru
-    Also return one object per app pool.
-
 .PARAMETER AcceptDisclaimer
     Skips the disclaimer prompt so the script can run unattended.
 
@@ -52,8 +50,12 @@
 
 .EXAMPLE
     $farm = @('WEB01.contoso.com', 'WEB02.contoso.com')
-    .\Get-AppPoolIdentityReport.ps1 -ComputerName $farm -PassThru | Where-Object Severity -eq 'High'
+    .\Get-AppPoolIdentityReport.ps1 -ComputerName $farm | Where-Object Severity -eq 'High'
     Returns only the pools on either server that run as LocalSystem or as an administrator.
+
+.EXAMPLE
+    Get-AppPoolIdentityReport -ComputerName $farm | Where-Object IdentityType -eq 'SpecificUser' | Select-Object ComputerName, Pool, Account
+    Lists the app pools that run as a named account.
 
 .NOTES
     Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
@@ -61,6 +63,8 @@
 #>
 [CmdletBinding()]
 param(
+    [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
+    [Alias('Server', 'PSComputerName', 'CN')]
     [string[]]$ComputerName,
 
     [System.Management.Automation.PSCredential]$Credential,
@@ -69,12 +73,11 @@ param(
 
     [string]$ConfigurationName,
 
-    [string]$LogFolder = (Join-Path -Path (Get-Location).Path -ChildPath 'AppPoolIdentityLogs'),
-
-    [switch]$PassThru,
 
     [switch]$AcceptDisclaimer
 )
+
+begin {
 
 #region Shared helpers (from Module/WindowsAdminScripts/Private)
 function Confirm-Disclaimer {
@@ -105,16 +108,130 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
     $script:DisclaimerAccepted = $true
     return $true
 }
-#endregion
 
+function Invoke-RemoteWorker {
+    # Runs a worker script block on each computer: locally for this computer, through Invoke-Command for the rest.
+    # Every result gets a ComputerName property with the name the caller used, so it can be piped to the next
+    # command. Returns the results and the computers that did not answer.
+    param(
+        [string[]]$ComputerName,
+
+        [Parameter(Mandatory = $true)]
+        [scriptblock]$Worker,
+
+        [hashtable]$Options = @{},
+
+        [System.Management.Automation.PSCredential]$Credential,
+
+        [switch]$UseSSL,
+
+        [string]$ConfigurationName
+    )
+    $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
+    $targets = @($ComputerName | Where-Object -FilterScript { $_ } | Select-Object -Unique)
+    $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $remoteTargets = @($targets | Where-Object -FilterScript { $localNames -notcontains $_ })
+    if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
+        $name = @($targets | Where-Object -FilterScript { $localNames -contains $_ } | Select-Object -First 1)
+        $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
+        foreach ($r in @(& $Worker -Options $Options)) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
+            $results.Add($r)
+        }
+    }
+    if ($remoteTargets.Count -gt 0) {
+        $icm = @{ ComputerName = $remoteTargets; ScriptBlock = $Worker; ArgumentList = @(, $Options); ErrorAction = 'SilentlyContinue'; ErrorVariable = 'icmErrors' }
+        if ($Credential) { $icm.Credential = $Credential }
+        if ($UseSSL) { $icm.UseSSL = $true }
+        if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
+        $remoteResults = @(Invoke-Command @icm)
+        foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+        foreach ($r in $remoteResults) {
+            $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
+            $results.Add($r)
+        }
+        $answered = @($remoteResults | ForEach-Object -Process { $_.PSComputerName })
+        foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
+    }
+    return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
+}
+
+function Register-OutputFormat {
+    # Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
+    # folder when it is imported, so this does nothing there. A standalone script carries the views it needs in
+    # $OutputFormats (added by Module/build.ps1) and loads them for the current session.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$TypeName
+    )
+    $formats = Get-Variable -Name OutputFormats -ValueOnly -ErrorAction SilentlyContinue
+    foreach ($t in $TypeName) {
+        if (Get-FormatData -TypeName $t -ErrorAction SilentlyContinue) { continue }
+        if (-not $formats -or -not $formats.Contains($t)) { continue }
+        # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
+        # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object -Process { $_.ToString('x2') }) }
+        finally { $sha.Dispose() }
+        $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
+        $file = Join-Path -Path $folder -ChildPath "$t.$hash.Format.ps1xml"
+        if (-not (Test-Path -LiteralPath $file)) { [IO.File]::WriteAllText($file, $formats[$t]) }
+        Update-FormatData -PrependPath $file
+    }
+}
+
+$OutputFormats = @{
+    'WindowsAdminScripts.AppPoolIdentity' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+    <ViewDefinitions>
+        <View>
+            <Name>WindowsAdminScripts.AppPoolIdentity</Name>
+            <ViewSelectedBy><TypeName>WindowsAdminScripts.AppPoolIdentity</TypeName></ViewSelectedBy>
+            <TableControl>
+                <TableHeaders>
+                    <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Severity</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Pool</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>IdentityType</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Account</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Runtime</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>32-bit</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Apps</Label></TableColumnHeader>
+                </TableHeaders>
+                <TableRowEntries>
+                    <TableRowEntry>
+                        <Wrap/>
+                        <TableColumnItems>
+                            <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Severity</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Pool</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>IdentityType</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Account</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Runtime</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Enable32Bit</PropertyName></TableColumnItem>
+                            <TableColumnItem><ScriptBlock>$_.Apps -join &apos;, &apos;</ScriptBlock></TableColumnItem>
+                        </TableColumnItems>
+                    </TableRowEntry>
+                </TableRowEntries>
+            </TableControl>
+        </View>
+    </ViewDefinitions>
+</Configuration>
+'@
+}
+#endregion
+# Errors for single servers follow the caller's -ErrorAction, while the script itself stops on any error.
+$callerErrorAction = $ErrorActionPreference
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-if (-not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)) {
-    return
-}
-
-$remote = [bool]$ComputerName
+$accepted = Confirm-Disclaimer -Accepted:$AcceptDisclaimer
+Register-OutputFormat -TypeName 'WindowsAdminScripts.AppPoolIdentity'
+# Computer name -> the paths piped in for it. An empty list means automatic discovery.
+$targets = [ordered]@{}
 $severityRank = @{ '' = 0; Info = 1; Low = 2; Medium = 3; High = 4 }
 
 #region Worker: runs on each target server (locally or through Invoke-Command) -------------------------------
@@ -333,64 +450,37 @@ $Worker = {
 }
 #endregion
 
-#region Main --------------------------------------------------------------------------------------------------
-function Invoke-OnTargets([hashtable]$Options) {
-    if (-not $remote) { return , @(& $Worker -Options $Options) }
-    $icm = @{
-        ComputerName  = $ComputerName
-        ScriptBlock   = $Worker
-        ArgumentList  = @(, $Options)
-        ErrorAction   = 'SilentlyContinue'
-        ErrorVariable = 'icmErrors'
+}
+
+process {
+    $names = if ($ComputerName) { @($ComputerName) } else { @('') }
+    foreach ($c in $names) {
+        if (-not $targets.Contains($c)) { $targets[$c] = New-Object -TypeName 'System.Collections.Generic.List[string]' }
+        foreach ($p in @()) { if ($p -and -not $targets[$c].Contains($p)) { $targets[$c].Add($p) } }
     }
-    if ($Credential) { $icm.Credential = $Credential }
-    if ($UseSSL) { $icm.UseSSL = $true }
-    if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
-    $results = @(Invoke-Command @icm)
-    foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-    return , $results
 }
 
-function Get-MissingTargets([object[]]$Results) {
-    if (-not $remote) { return @() }
-    $answered = @($Results | ForEach-Object -Process { $_.PSComputerName })
-    @($ComputerName | Where-Object -FilterScript { $answered -notcontains $_ })
-}
-
-$targetsText = if ($remote) { $ComputerName -join ', ' } else { "$env:COMPUTERNAME (local)" }
-Write-Host -Object "Checking $targetsText ..." -ForegroundColor Cyan
-$results = Invoke-OnTargets -Options @{}
-
-$rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
-foreach ($r in $results) {
-    Write-Host -Object ''
-    Write-Host -Object "=== $($r.Server) ===" -ForegroundColor Cyan
-    if ($r.Error) { Write-Host -Object "Error: $($r.Error)" -ForegroundColor Red; continue }
-    $r.Pools | Sort-Object -Property @{ Expression = { $severityRank[$_.Severity] }; Descending = $true }, Pool |
-        Format-Table -AutoSize -Wrap -Property Severity, Pool, IdentityType, Account, Runtime, @{ Name = '32-bit'; Expression = { $_.Enable32Bit } }, @{ Name = 'Apps'; Expression = { $_.Apps -join ', ' } } |
-        Out-String -Width 240 | Write-Host
-    foreach ($p in @($r.Pools | Where-Object -FilterScript { $_.Findings.Count -gt 0 } | Sort-Object -Property Pool)) {
-        foreach ($x in $p.Findings) {
-            $color = if ($x -like 'High:*') { 'Red' } elseif ($x -like 'Medium:*') { 'Yellow' } else { 'Gray' }
-            Write-Host -Object "  $($p.Pool) $x" -ForegroundColor $color
+end {
+    if (-not $accepted) { return }
+    $output = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    $failed = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    # One remoting call for every group of servers that have the same paths.
+    foreach ($g in @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' })) {
+        $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object -FilterScript { $_ }) -Worker $Worker -Options @{ Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+        foreach ($m in $run.Missing) { $failed.Add($m); Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
+        foreach ($r in $run.Results) {
+            foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.ComputerName): $w" } }
+            if ($r.Error) { $failed.Add($r.ComputerName); Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
+            if (@($r.AdminGroups).Count -gt 0) { Write-Warning -Message "$($r.ComputerName): groups in the local Administrators group (their members were not checked): $($r.AdminGroups -join ', ')" }
+            foreach ($x in @($r.Pools | Sort-Object -Property @{ Expression = { $severityRank[$_.Severity] }; Descending = $true }, Pool)) {
+                $output.Add([pscustomobject]@{
+                    PSTypeName = 'WindowsAdminScripts.AppPoolIdentity'
+                    ComputerName = $r.ComputerName; Server = $x.Server; Pool = $x.Pool; Severity = $x.Severity; IdentityType = $x.IdentityType; Account = $x.Account
+                    Runtime = $x.Runtime; Pipeline = $x.Pipeline; Enable32Bit = $x.Enable32Bit; LoadUserProfile = $x.LoadUserProfile; Apps = @($x.Apps); Findings = @($x.Findings)
+                })
+            }
         }
     }
-    if (@($r.AdminGroups).Count -gt 0) { Write-Host -Object "  Groups in the local Administrators group (their members were not checked): $($r.AdminGroups -join ', ')" -ForegroundColor DarkYellow }
-    foreach ($w in $r.Warnings) { Write-Host -Object "  $w" -ForegroundColor DarkYellow }
-    foreach ($p in $r.Pools) { $rows.Add($p) }
+    foreach ($x in $output) { $x }
+
 }
-$missing = @(Get-MissingTargets -Results $results)
-foreach ($m in $missing) { Write-Warning -Message "$m did not answer." }
-
-if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force | Out-Null }
-$logFile = Join-Path -Path $LogFolder -ChildPath "AppPoolIdentity-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv"
-$rows | Select-Object -Property Server, Pool, Severity, IdentityType, Account, Runtime, Pipeline, Enable32Bit, LoadUserProfile,
-    @{ Name = 'Apps'; Expression = { $_.Apps -join '; ' } }, @{ Name = 'Findings'; Expression = { $_.Findings -join ' | ' } } |
-    Export-Csv -LiteralPath $logFile -NoTypeInformation
-Write-Host -Object ''
-Write-Host -Object "$($rows.Count) app pools, $(@($rows | Where-Object -FilterScript { $_.Severity -eq 'High' }).Count) with High findings. Log: $logFile" -ForegroundColor Cyan
-if ($PassThru) { $rows | Select-Object -Property Server, Pool, Severity, IdentityType, Account, Runtime, Pipeline, Enable32Bit, LoadUserProfile, Apps, Findings }
-
-$failedServers = @($missing) + @($results | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { $_.Server })
-if ($failedServers.Count -gt 0) { throw "The check did not finish on: $($failedServers -join ', ')." }
-#endregion
