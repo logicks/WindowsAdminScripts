@@ -702,7 +702,51 @@ $Worker = {
         return @($poolAccounts[$best.Pool] | Where-Object { $_ })
     }
 
+    function Read-Folder([string]$Path, [string[]]$Exclude = @()) {
+        # Lists one folder: its files, and the subfolders to walk next. Subfolders named in $Exclude and reparse
+        # points (junctions, symbolic links) are left out. [IO.DirectoryInfo] is many times faster than
+        # Get-ChildItem on big trees. Returns $null when the folder can't be read.
+        # .NET resolves a relative path from the process folder, not the PowerShell location, so resolve it here.
+        if (-not [IO.Path]::IsPathRooted($Path)) { $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) }
+        try { $entries = (New-Object -TypeName System.IO.DirectoryInfo -ArgumentList $Path).GetFileSystemInfos() }
+        catch { Write-Verbose -Message "Skipped $Path ($($_.Exception.Message))"; return $null }
+        $files = New-Object -TypeName 'System.Collections.Generic.List[System.IO.FileInfo]'
+        $folders = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        foreach ($e in $entries) {
+            if ($e -is [System.IO.FileInfo]) { $files.Add($e); continue }
+            if ($Exclude -contains $e.Name) { continue }
+            if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            $folders.Add($e.FullName)
+        }
+        return [pscustomobject]@{ Path = $Path; Files = $files.ToArray(); Folders = $folders.ToArray() }
+    }
+
+    function Get-FolderTree([string[]]$Root, [string[]]$Exclude = @()) {
+        # Every folder under the roots, one Read-Folder result at a time, for scans that look at a folder's files
+        # together. A folder is read once, also when the roots overlap.
+        $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
+        # Folder names ignore case on Windows only.
+        $comparer = if ([IO.Path]::DirectorySeparatorChar -eq '\') { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
+        $seen = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, $comparer)
+        foreach ($r in $Root) { $stack.Push($r) }
+        while ($stack.Count -gt 0) {
+            $path = $stack.Pop()
+            if (-not $seen.Add($path.TrimEnd('\', '/'))) { continue }
+            $folder = Read-Folder -Path $path -Exclude $Exclude
+            if (-not $folder) { continue }
+            foreach ($d in $folder.Folders) { $stack.Push($d) }
+            $folder
+        }
+    }
+
+    function Get-FolderFile([string[]]$Root, [string[]]$Exclude = @()) {
+        # Every file under the roots.
+        Get-FolderTree -Root $Root -Exclude $Exclude | ForEach-Object { $_.Files }
+    }
+
     function Get-TopLevelFolders([string[]]$Folders) {
+        # Drops folders that sit inside another folder in the list, so each tree is searched once. Applications usually
+        # live under their site's folder, and a search of the site already covers them.
         $kept = New-Object -TypeName 'System.Collections.Generic.List[string]'
         foreach ($f in ($Folders | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
             $covered = $false
@@ -764,6 +808,8 @@ $Worker = {
     }
 
     function Get-FileEncoding([string]$File, [System.Xml.XmlDocument]$Doc) {
+        # The byte order mark decides. Without one, the encoding named in the XML declaration is used, so a file
+        # declared as (for example) windows-1252 is written back in that encoding and not as UTF-8.
         $b = New-Object -TypeName 'byte[]' -ArgumentList 3
         $fs = [IO.File]::OpenRead($File)
         try { $n = $fs.Read($b, 0, 3) } finally { $fs.Dispose() }
@@ -772,19 +818,30 @@ $Worker = {
         if ($n -ge 2 -and $b[0] -eq 0xFE -and $b[1] -eq 0xFF) { return New-Object -TypeName System.Text.UnicodeEncoding -ArgumentList @($true, $true) }
         $declared = ''
         if ($Doc -and ($Doc.FirstChild -is [System.Xml.XmlDeclaration])) { $declared = [string]$Doc.FirstChild.Encoding }
-        if ($declared -and $declared -notmatch '^(?i)utf-?8$') { return [Text.Encoding]::GetEncoding($declared) }
+        if ($declared -and $declared -notmatch '^(?i)utf-?8$') {
+            try {
+                # PowerShell 7 needs the code pages provider for encodings such as windows-1252.
+                if ('System.Text.CodePagesEncodingProvider' -as [type]) { [Text.Encoding]::RegisterProvider([Text.CodePagesEncodingProvider]::Instance) }
+                return [Text.Encoding]::GetEncoding($declared)
+            }
+            catch { throw "the file declares the encoding '$declared', which is not available in this PowerShell version" }
+        }
         return New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false
     }
 
-    function Save-XmlPreservingFormat([System.Xml.XmlDocument]$Doc, [string]$File) {
+    function Save-XmlPreservingFormat([System.Xml.XmlDocument]$Doc, [string]$File, [Text.Encoding]$Encoding) {
         # Writes to a temporary file in the same folder, reads it back to check it, then swaps it in. If anything
-        # fails the original file is still complete. The swap keeps the permissions of the original file.
+        # fails, or the run is interrupted, the original file is still complete. The swap keeps the permissions of
+        # the original file. Without -Encoding the file's own encoding is kept.
         $settings = New-Object -TypeName System.Xml.XmlWriterSettings
-        $settings.Encoding = Get-FileEncoding -File $File -Doc $Doc
+        $settings.Encoding = if ($Encoding) { $Encoding } else { Get-FileEncoding -File $File -Doc $Doc }
         $settings.Indent = $false
+        # Keep the file's own line endings (the writer would otherwise turn LF into CRLF on Windows).
         $settings.NewLineChars = if ($Doc.OuterXml.Contains("`r`n")) { "`r`n" } else { "`n" }
+        # The writer would replace the XML declaration with its own, so it writes none and the file's own
+        # declaration is written as it is.
         $settings.OmitXmlDeclaration = $true
-        $temp = "$File.rsakey.tmp"
+        $temp = "$File.serverguard.tmp"
         try {
             $writer = [System.Xml.XmlWriter]::Create($temp, $settings)
             try {

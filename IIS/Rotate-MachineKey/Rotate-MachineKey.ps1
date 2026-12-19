@@ -544,6 +544,18 @@ $Worker = {
         switch -Regex ($Algorithm) { '^HMACSHA(384|512)$' { return 128 } default { return 64 } }
     }
 
+    function Get-SectionName([System.Xml.XmlElement]$Node) {
+        $parts = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        $location = ''
+        $n = $Node
+        while ($n -and $n -is [System.Xml.XmlElement] -and $n.LocalName -ne 'configuration') {
+            if ($n.LocalName -eq 'location') { if (-not $location -and $n.GetAttribute('path')) { $location = " (location '$($n.GetAttribute('path'))')" } }
+            else { $parts.Insert(0, $n.LocalName) }
+            $n = $n.ParentNode
+        }
+        return ($parts -join '/') + $location
+    }
+
     function Get-FileEncoding([string]$File, [System.Xml.XmlDocument]$Doc) {
         # The byte order mark decides. Without one, the encoding named in the XML declaration is used, so a file
         # declared as (for example) windows-1252 is written back in that encoding and not as UTF-8.
@@ -567,18 +579,18 @@ $Worker = {
     }
 
     function Save-XmlPreservingFormat([System.Xml.XmlDocument]$Doc, [string]$File, [Text.Encoding]$Encoding) {
-        # Writes the new content to a temporary file in the same folder, reads it back to check it, and then swaps
-        # it in with a single replace operation. If anything fails, or the run is interrupted, the original file
-        # is still complete. The replace keeps the permissions of the original file.
+        # Writes to a temporary file in the same folder, reads it back to check it, then swaps it in. If anything
+        # fails, or the run is interrupted, the original file is still complete. The swap keeps the permissions of
+        # the original file. Without -Encoding the file's own encoding is kept.
         $settings = New-Object -TypeName System.Xml.XmlWriterSettings
-        $settings.Encoding = $Encoding
+        $settings.Encoding = if ($Encoding) { $Encoding } else { Get-FileEncoding -File $File -Doc $Doc }
         $settings.Indent = $false
         # Keep the file's own line endings (the writer would otherwise turn LF into CRLF on Windows).
         $settings.NewLineChars = if ($Doc.OuterXml.Contains("`r`n")) { "`r`n" } else { "`n" }
-        # The writer would replace the XML declaration with its own (adding encoding="utf-8" to <?xml version="1.0"?>),
-        # so it writes none and the file's own declaration is written as it is.
+        # The writer would replace the XML declaration with its own, so it writes none and the file's own
+        # declaration is written as it is.
         $settings.OmitXmlDeclaration = $true
-        $temp = "$File.mkrotate.tmp"
+        $temp = "$File.serverguard.tmp"
         try {
             $writer = [System.Xml.XmlWriter]::Create($temp, $settings)
             try {
@@ -598,56 +610,51 @@ $Worker = {
         }
     }
 
-    function Get-IisPhysicalPaths {
-        # Reads applicationHost.config directly. This works the same in Windows PowerShell 5.1 and PowerShell 7,
-        # where loading Microsoft.Web.Administration.dll is not reliable. Sysnative covers a 32-bit host process.
-        $fallback = @("$env:SystemDrive\inetpub")
-        $config = $null
-        foreach ($dir in @('System32', 'Sysnative')) {
-            $candidate = Join-Path -Path $env:windir -ChildPath "$dir\inetsrv\config\applicationHost.config"
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $config = $candidate; break }
+    function Read-Folder([string]$Path, [string[]]$Exclude = @()) {
+        # Lists one folder: its files, and the subfolders to walk next. Subfolders named in $Exclude and reparse
+        # points (junctions, symbolic links) are left out. [IO.DirectoryInfo] is many times faster than
+        # Get-ChildItem on big trees. Returns $null when the folder can't be read.
+        # .NET resolves a relative path from the process folder, not the PowerShell location, so resolve it here.
+        if (-not [IO.Path]::IsPathRooted($Path)) { $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) }
+        try { $entries = (New-Object -TypeName System.IO.DirectoryInfo -ArgumentList $Path).GetFileSystemInfos() }
+        catch { Write-Verbose -Message "Skipped $Path ($($_.Exception.Message))"; return $null }
+        $files = New-Object -TypeName 'System.Collections.Generic.List[System.IO.FileInfo]'
+        $folders = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        foreach ($e in $entries) {
+            if ($e -is [System.IO.FileInfo]) { $files.Add($e); continue }
+            if ($Exclude -contains $e.Name) { continue }
+            if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            $folders.Add($e.FullName)
         }
-        if (-not $config) {
-            $warnings.Add("applicationHost.config was not found, so the IIS site list could not be read. Only $($fallback -join ', ') was searched. Use -Path if sites live elsewhere.")
-            return $fallback
+        return [pscustomobject]@{ Path = $Path; Files = $files.ToArray(); Folders = $folders.ToArray() }
+    }
+
+    function Get-FolderTree([string[]]$Root, [string[]]$Exclude = @()) {
+        # Every folder under the roots, one Read-Folder result at a time, for scans that look at a folder's files
+        # together. A folder is read once, also when the roots overlap.
+        $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
+        # Folder names ignore case on Windows only.
+        $comparer = if ([IO.Path]::DirectorySeparatorChar -eq '\') { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
+        $seen = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, $comparer)
+        foreach ($r in $Root) { $stack.Push($r) }
+        while ($stack.Count -gt 0) {
+            $path = $stack.Pop()
+            if (-not $seen.Add($path.TrimEnd('\', '/'))) { continue }
+            $folder = Read-Folder -Path $path -Exclude $Exclude
+            if (-not $folder) { continue }
+            foreach ($d in $folder.Folders) { $stack.Push($d) }
+            $folder
         }
-        # IIS shared configuration: the real applicationHost.config is in another folder, often on a share.
-        $redirection = Join-Path -Path (Split-Path -Path $config -Parent) -ChildPath 'redirection.config'
-        if (Test-Path -LiteralPath $redirection -PathType Leaf) {
-            try {
-                $redirDoc = New-Object -TypeName System.Xml.XmlDocument
-                $redirDoc.Load($redirection)
-                $redirNode = $redirDoc.SelectSingleNode('/configuration/configurationRedirection')
-                if ($redirNode -and $redirNode.GetAttribute('enabled') -eq 'true') {
-                    $sharedFolder = [Environment]::ExpandEnvironmentVariables($redirNode.GetAttribute('path'))
-                    $sharedConfig = if ($sharedFolder) { Join-Path -Path $sharedFolder -ChildPath 'applicationHost.config' } else { '' }
-                    if ($sharedConfig -and (Test-Path -LiteralPath $sharedConfig -PathType Leaf)) { $config = $sharedConfig }
-                    else { $warnings.Add("IIS shared configuration is turned on ($sharedFolder), but it can't be read from this session. The site list came from the local applicationHost.config and may be incomplete. Use -Path to name the site folders.") }
-                }
-            }
-            catch { $warnings.Add("redirection.config could not be read ($($_.Exception.GetBaseException().Message)). If IIS shared configuration is in use, the site list may be incomplete.") }
-        }
-        try {
-            $doc = New-Object -TypeName System.Xml.XmlDocument
-            $doc.Load($config)
-            $paths = @($doc.SelectNodes('/configuration/system.applicationHost/sites/site/application/virtualDirectory/@physicalPath') |
-                ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.Value) } |
-                Where-Object { $_ })
-        }
-        catch {
-            $warnings.Add("$config could not be read ($($_.Exception.GetBaseException().Message)), so the IIS site list is unknown. Only $($fallback -join ', ') was searched. Use -Path if sites live elsewhere.")
-            return $fallback
-        }
-        if ($paths.Count -eq 0) {
-            $warnings.Add("No sites were found in $config. Only $($fallback -join ', ') was searched.")
-            return $fallback
-        }
-        return $paths
+    }
+
+    function Get-FolderFile([string[]]$Root, [string[]]$Exclude = @()) {
+        # Every file under the roots.
+        Get-FolderTree -Root $Root -Exclude $Exclude | ForEach-Object { $_.Files }
     }
 
     function Get-TopLevelFolders([string[]]$Folders) {
-        # Drops folders that sit inside another folder in the list, so each tree is only searched once.
-        # (Applications usually live under their site's folder, and a recursive search of the site already covers them.)
+        # Drops folders that sit inside another folder in the list, so each tree is searched once. Applications usually
+        # live under their site's folder, and a search of the site already covers them.
         $kept = New-Object -TypeName 'System.Collections.Generic.List[string]'
         foreach ($f in ($Folders | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
             $covered = $false
@@ -657,6 +664,69 @@ $Worker = {
             if (-not $covered) { $kept.Add($f) }
         }
         return $kept.ToArray()
+    }
+
+    function Get-FrameworkConfigFiles([string[]]$Names) {
+        foreach ($fw in @('Framework64', 'Framework')) {
+            foreach ($ver in @('v4.0.30319', 'v2.0.50727')) {
+                foreach ($name in $Names) {
+                    $f = Join-Path -Path $env:windir -ChildPath "Microsoft.NET\$fw\$ver\Config\$name"
+                    if (Test-Path -LiteralPath $f -PathType Leaf) { $f }
+                }
+            }
+        }
+    }
+
+    # ---- IIS: applicationHost.config, or the shared configuration when that is turned on ----
+    function Get-IisConfig {
+        $config = $null
+        foreach ($dir in @('System32', 'Sysnative')) {
+            $candidate = Join-Path -Path $env:windir -ChildPath "$dir\inetsrv\config\applicationHost.config"
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $config = $candidate; break }
+        }
+        if (-not $config) { return $null }
+        $redirection = Join-Path -Path (Split-Path -Path $config -Parent) -ChildPath 'redirection.config'
+        if (Test-Path -LiteralPath $redirection -PathType Leaf) {
+            try {
+                $r = New-Object -TypeName System.Xml.XmlDocument
+                $r.Load($redirection)
+                $node = $r.SelectSingleNode('/configuration/configurationRedirection')
+                if ($node -and $node.GetAttribute('enabled') -eq 'true') {
+                    $shared = Join-Path -Path ([Environment]::ExpandEnvironmentVariables($node.GetAttribute('path'))) -ChildPath 'applicationHost.config'
+                    if (Test-Path -LiteralPath $shared -PathType Leaf) { $config = $shared }
+                    else { $warnings.Add("IIS shared configuration is turned on, but $shared can't be read from this session. The local applicationHost.config was read instead and may be incomplete.") }
+                }
+            }
+            catch { $warnings.Add("redirection.config could not be read ($($_.Exception.GetBaseException().Message)).") }
+        }
+        try {
+            $doc = New-Object -TypeName System.Xml.XmlDocument
+            $doc.Load($config)
+            return $doc
+        }
+        catch {
+            $warnings.Add("$config could not be read ($($_.Exception.GetBaseException().Message)).")
+            return $null
+        }
+    }
+
+    function Get-IisPhysicalPaths {
+        # Reads applicationHost.config directly. This works the same in Windows PowerShell 5.1 and PowerShell 7,
+        # where loading Microsoft.Web.Administration.dll is not reliable. Sysnative covers a 32-bit host process.
+        $fallback = @("$env:SystemDrive\inetpub")
+        $doc = Get-IisConfig
+        if (-not $doc) {
+            $warnings.Add("The IIS site list could not be read. Only $($fallback -join ', ') was searched. Use -Path if sites live elsewhere.")
+            return $fallback
+        }
+        $paths = @($doc.SelectNodes('/configuration/system.applicationHost/sites/site/application/virtualDirectory/@physicalPath') |
+            ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.Value) } |
+            Where-Object { $_ })
+        if ($paths.Count -eq 0) {
+            $warnings.Add("No sites were found in applicationHost.config. Only $($fallback -join ', ') was searched.")
+            return $fallback
+        }
+        return $paths
     }
 
     function Get-ConfigFiles {
@@ -678,14 +748,7 @@ $Worker = {
             }
         }
         else {
-            foreach ($fw in @('Framework', 'Framework64')) {
-                foreach ($ver in @('v2.0.50727', 'v4.0.30319')) {
-                    foreach ($name in @('machine.config', 'web.config')) {
-                        $f = Join-Path -Path $env:windir -ChildPath "Microsoft.NET\$fw\$ver\Config\$name"
-                        if (Test-Path -LiteralPath $f) { $files.Add($f) }
-                    }
-                }
-            }
+            foreach ($f in @(Get-FrameworkConfigFiles -Names @('machine.config', 'web.config'))) { $files.Add($f) }
             foreach ($p in (Get-IisPhysicalPaths | Sort-Object -Unique)) {
                 if (Test-Path -LiteralPath $p -PathType Container) { $folders.Add($p) }
                 else { $warnings.Add("The IIS folder $p can't be reached from this session, so it was not searched. (Content on a file share is not reachable through PowerShell remoting. Run the script on the server itself for that content.)") }

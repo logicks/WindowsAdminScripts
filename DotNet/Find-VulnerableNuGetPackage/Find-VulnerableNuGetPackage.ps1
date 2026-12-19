@@ -533,6 +533,20 @@ $OutputFormats = @{
         Get-FolderTree -Root $Root -Exclude $Exclude | ForEach-Object { $_.Files }
     }
 
+    function Get-TopLevelFolders([string[]]$Folders) {
+        # Drops folders that sit inside another folder in the list, so each tree is searched once. Applications usually
+        # live under their site's folder, and a search of the site already covers them.
+        $kept = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        foreach ($f in ($Folders | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
+            $covered = $false
+            foreach ($k in $kept) {
+                if ($f.Equals($k, [StringComparison]::OrdinalIgnoreCase) -or $f.StartsWith($k + '\', [StringComparison]::OrdinalIgnoreCase)) { $covered = $true; break }
+            }
+            if (-not $covered) { $kept.Add($f) }
+        }
+        return $kept.ToArray()
+    }
+
         foreach ($folder in @(Get-FolderTree -Root $roots -Exclude $exclude)) {
             $dir = $folder.Path
             $files = $folder.Files
