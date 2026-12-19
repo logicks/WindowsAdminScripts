@@ -25,6 +25,7 @@
         'Rotate-MachineKey'
         'Set-ConfigRsaKey'
         'Test-AspNetHardening'
+        'Test-CATemplateVulnerability'
         'Test-IisTlsConfig'
         'Test-MachineKeyExposure'
         'Update-IisBindingCertificate'
@@ -32,6 +33,7 @@
     FormatsToProcess     = @(
         'Formats\WindowsAdminScripts.AppPoolIdentity.Format.ps1xml'
         'Formats\WindowsAdminScripts.AspNetHardeningFinding.Format.ps1xml'
+        'Formats\WindowsAdminScripts.CATemplateFinding.Format.ps1xml'
         'Formats\WindowsAdminScripts.ConfigRsaKey.Format.ps1xml'
         'Formats\WindowsAdminScripts.ConfigRsaKeyCopy.Format.ps1xml'
         'Formats\WindowsAdminScripts.ConfigRsaKeyMove.Format.ps1xml'
