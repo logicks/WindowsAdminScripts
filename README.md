@@ -50,6 +50,7 @@ Many of them change server configuration, sometimes on several servers at once. 
 | PKI | [Get-CATemplateDetails.ps1](PKI/Get-CATemplateDetails) | Counts valid issued certificates per template on your ADCS CAs and shows each template's settings and permissions. |
 | PKI | [Get-IssuedCertificate.ps1](PKI/Get-IssuedCertificate) | Lists certificates from your ADCS CA databases by template, requester or expiry date, so you can find what is about to expire. |
 | PKI | [Get-LdapsCertificate.ps1](PKI/Get-LdapsCertificate) | Checks the LDAPS certificate each domain controller presents and flags ones that are expired, expiring, untrusted or wrong for the server. |
+| PKI | [Get-RdpCertificate.ps1](PKI/Get-RdpCertificate) | Checks the certificate behind each Remote Desktop listener on one or more servers and flags certificates that are self-signed, expiring or weak. |
 | PKI | [Get-ServerCertificate.ps1](PKI/Get-ServerCertificate) | Lists the certificates in the machine stores on one or more servers, with expiry, key size, signature algorithm and whether the private key can be exported. |
 | PKI | [Test-CAConfiguration.ps1](PKI/Test-CAConfiguration) | Checks ADCS CAs for weak settings such as SHA-1 signing, small CA keys, the EDITF_ATTRIBUTESUBJECTALTNAME2 flag and missing auditing. |
 | PKI | [Test-CATemplateVulnerability.ps1](PKI/Test-CATemplateVulnerability) | Checks AD CS templates and CAs for known misconfigurations such as ESC1 to ESC8 that let a normal user get a certificate they can abuse. |
@@ -114,6 +115,9 @@ PKI/
         README.md
     Get-LdapsCertificate/
         Get-LdapsCertificate.ps1
+        README.md
+    Get-RdpCertificate/
+        Get-RdpCertificate.ps1
         README.md
     Get-ServerCertificate/
         Get-ServerCertificate.ps1
