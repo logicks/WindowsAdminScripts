@@ -205,6 +205,14 @@ Describe 'Standalone scripts' {
         { & $build -Check 6>$null } | Should -Not -Throw
     }
 
+    It 'have every include expanded, also includes inside includes' {
+        $root = Join-Path -Path $PSScriptRoot -ChildPath '..\..'
+        $left = @(Get-ChildItem -Path $root -Filter '*.ps1' -Recurse | Where-Object { $_.FullName -notmatch '\\Module\\' } | Select-String -Pattern '^\s*#@include\s' | ForEach-Object { "$($_.Filename):$($_.LineNumber)" })
+        $left | Should -BeNullOrEmpty
+        $module = @(Get-Command -Module WindowsAdminScripts -CommandType Function | Where-Object { $_.Definition -match '(?m)^\s*#@include\s' } | ForEach-Object Name)
+        $module | Should -BeNullOrEmpty
+    }
+
     It 'carry the table view for the objects they return' {
         $script = Join-Path -Path $PSScriptRoot -ChildPath '..\..\IIS\Get-IisBindingCertificate\Get-IisBindingCertificate.ps1'
         (Get-Content -LiteralPath $script -Raw) | Should -Match "'WindowsAdminScripts.IisBindingCertificate' = @'"
