@@ -1,271 +1,292 @@
 <#
 .SYNOPSIS
-    Finds .NET apps that ship their own copy of the runtime, so installing .NET updates on the server does not patch
-    them.
+	Finds .NET apps that ship their own copy of the runtime, so installing .NET updates on the server does not patch
+	them.
 
 .DESCRIPTION
-    A self-contained .NET app carries the runtime inside its own folder, or inside its own exe when it is published
-    as a single file. Windows Update, apt, dnf and the .NET installers never touch that copy. The only way to patch
-    it is to rebuild and redeploy the app. This script finds those apps and returns the runtime version each one
-    carries. Nothing is changed.
+	A self-contained .NET app carries the runtime inside its own folder, or inside its own exe when it is published
+	as a single file. Windows Update, apt, dnf and the .NET installers never touch that copy. The only way to patch
+	it is to rebuild and redeploy the app. This script finds those apps and returns the runtime version each one
+	carries. Nothing is changed.
 
-    What it looks for:
-      SelfContained             A folder with a *.runtimeconfig.json that lists includedFrameworks.
-      SingleFileSelfContained   A single-file bundle (exe on Windows, executable on Linux) that holds the runtime.
-      SingleFileFrameworkDependent
-                                A single-file bundle that uses the shared runtime. It is only returned with
-                                -IncludeFrameworkDependent, because the shared runtime gets patched normally.
+	What it looks for:
+	  SelfContained             A folder with a *.runtimeconfig.json that lists includedFrameworks.
+	  SingleFileSelfContained   A single-file bundle (exe on Windows, executable on Linux) that holds the runtime.
+	  SingleFileFrameworkDependent
+								A single-file bundle that uses the shared runtime. It is only returned with
+								-IncludeFrameworkDependent, because the shared runtime gets patched normally.
 
-    The script returns one object for each framework an app carries, with Product and Version properties. Pipe it
-    to Test-DotNetPatchLevel.ps1 to see which security fixes each app is missing.
+	The script returns one object for each framework an app carries, with Product and Version properties. Pipe it
+	to Test-DotNetPatchLevel.ps1 to see which security fixes each app is missing.
 
-    Bundles are read in place. The script reads only the bundle header and the runtimeconfig.json inside it, and
-    never runs or loads the app.
+	Bundles are read in place. The script reads only the bundle header and the runtimeconfig.json inside it, and
+	never runs or loads the app.
 
 .PARAMETER Path
-    Folders to search on each target. Accepts pipeline input. Default on Windows: Program Files, Program Files (x86)
-    and C:\inetpub. Default on Linux: /opt, /srv, /var/www, /usr/local and /home.
+	Folders to search on each target. Accepts pipeline input. Default on Windows: Program Files, Program Files (x86)
+	and C:\inetpub. Default on Linux: /opt, /srv, /var/www, /usr/local and /home.
 
 .PARAMETER Exclude
-    Folder names to skip anywhere in the tree. Default: .git, node_modules, obj.
+	Folder names to skip anywhere in the tree. Default: .git, node_modules, obj.
 
 .PARAMETER IncludeFrameworkDependent
-    Also return single-file apps that use the shared runtime.
+	Also return single-file apps that use the shared runtime.
 
 .PARAMETER ComputerName
-    Windows machines to search through PowerShell remoting (WinRM). The paths are paths on those machines.
+	Windows machines to search through PowerShell remoting (WinRM). The paths are paths on those machines.
 
 .PARAMETER HostName
-    Linux, macOS or Windows machines to search through PowerShell remoting over SSH. Needs PowerShell 7.
+	Linux, macOS or Windows machines to search through PowerShell remoting over SSH. Needs PowerShell 7.
 
 .PARAMETER UserName
-    User name for -HostName connections.
+	User name for -HostName connections.
 
 .PARAMETER KeyFilePath
-    SSH private key for -HostName connections.
+	SSH private key for -HostName connections.
 
 .PARAMETER Credential
-    Account for -ComputerName connections.
+	Account for -ComputerName connections.
 
 .PARAMETER UseSSL
-    Connect to WinRM over HTTPS.
+	Connect to WinRM over HTTPS.
 
 .PARAMETER ConfigurationName
-    Optional WinRM endpoint (session configuration).
+	Optional WinRM endpoint (session configuration).
 
 .PARAMETER AcceptDisclaimer
-    Skips the disclaimer prompt so the script can run unattended.
+	Skips the disclaimer prompt so the script can run unattended.
 
 .EXAMPLE
-    .\Find-SelfContainedApp.ps1 -Path D:\Apps
-    Lists the self-contained apps under D:\Apps and the runtime version each one carries.
+	.\Find-SelfContainedApp.ps1 -Path D:\Apps
+	Lists the self-contained apps under D:\Apps and the runtime version each one carries.
 
 .EXAMPLE
-    .\Find-SelfContainedApp.ps1 -HostName app01 -UserName admin | .\Test-DotNetPatchLevel.ps1 | Where-Object { $_.Status -ne 'Current' }
-    Finds self-contained apps on a Linux server that carry an unpatched runtime.
+	.\Find-SelfContainedApp.ps1 -HostName app01 -UserName admin | .\Test-DotNetPatchLevel.ps1 | Where-Object { $_.Status -ne 'Current' }
+	Finds self-contained apps on a Linux server that carry an unpatched runtime.
 
 .EXAMPLE
-    .\Get-IisApplication.ps1 -ComputerName WEB01, WEB02 | .\Find-SelfContainedApp.ps1 | .\Test-DotNetPatchLevel.ps1 | Where-Object { $_.Status -eq 'SecurityMissing' }
-    Finds the self-contained apps of every IIS site on two servers and shows the ones whose bundled runtime is missing security patches.
+	.\Get-IisApplication.ps1 -ComputerName WEB01, WEB02 | .\Find-SelfContainedApp.ps1 | .\Test-DotNetPatchLevel.ps1 | Where-Object { $_.Status -eq 'SecurityMissing' }
+	Finds the self-contained apps of every IIS site on two servers and shows the ones whose bundled runtime is missing security patches.
 
 .NOTES
-    Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
-    and test it thoroughly in a non-production environment first.
+	Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
+	and test it thoroughly in a non-production environment first.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
-    [Alias('FullName', 'PhysicalPath', 'Folder')]
-    [string[]]$Path,
+	[Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
+	[Alias('FullName', 'PhysicalPath', 'Folder')]
+	[string[]]$Path,
 
-    [string[]]$Exclude = @('.git', 'node_modules', 'obj'),
+	[string[]]$Exclude = @('.git', 'node_modules', 'obj'),
 
-    [switch]$IncludeFrameworkDependent,
+	[switch]$IncludeFrameworkDependent,
 
-    [Parameter(ValueFromPipelineByPropertyName = $true)]
-    [string[]]$ComputerName,
+	[Parameter(ValueFromPipelineByPropertyName = $true)]
+	[string[]]$ComputerName,
 
-    [string[]]$HostName,
+	[string[]]$HostName,
 
-    [string]$UserName,
+	[string]$UserName,
 
-    [string]$KeyFilePath,
+	[string]$KeyFilePath,
 
-    [System.Management.Automation.PSCredential]$Credential,
+	[System.Management.Automation.PSCredential]$Credential,
 
-    [switch]$UseSSL,
+	[switch]$UseSSL,
 
-    [string]$ConfigurationName,
+	[string]$ConfigurationName,
 
-    [switch]$AcceptDisclaimer
+	[switch]$AcceptDisclaimer
 )
 
-begin {
-    Set-StrictMode -Version 2.0
-    $ErrorActionPreference = 'Stop'
+begin
+{
+	Set-StrictMode -Version 2.0
+	$ErrorActionPreference = 'Stop'
 
-    $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
-    Register-OutputFormat -TypeName 'ServerGuard.DotNetSelfContainedApp'
-    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
+	$cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+	Register-OutputFormat -TypeName 'ServerGuard.DotNetSelfContainedApp'
+	$remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
-    $groups = [ordered]@{}
+	$groups = [ordered]@{}
 
-    #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
-    $Worker = {
-        param([hashtable]$Options)
-        Set-StrictMode -Version 2.0
-        $ErrorActionPreference = 'Stop'
+	#region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
+	$Worker = {
+		param([hashtable]$Options)
+		Set-StrictMode -Version 2.0
+		$ErrorActionPreference = 'Stop'
 
-        $computer = [Environment]::MachineName
-        $onWindows = [Environment]::OSVersion.Platform -eq 'Win32NT'
-        $roots = @($Options.Path)
-        if ($roots.Count -eq 0) {
-            if ($onWindows) {
-                $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path -Path $env:SystemDrive -ChildPath 'inetpub'))
-            }
-            else { $roots = @('/opt', '/srv', '/var/www', '/usr/local', '/home') }
-        }
-        $roots = @($roots | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) })
-        $exclude = @($Options.Exclude)
+		$computer = [Environment]::MachineName
+		$onWindows = [Environment]::OSVersion.Platform -eq 'Win32NT'
+		$roots = @($Options.Path)
+		if ($roots.Count -eq 0)
+		{
+			if ($onWindows)
+			{
+				$roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path -Path $env:SystemDrive -ChildPath 'inetpub'))
+			}
+			else { $roots = @('/opt', '/srv', '/var/www', '/usr/local', '/home') }
+		}
+		$roots = @($roots | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) })
+		$exclude = @($Options.Exclude)
 
-        # The .NET host looks for this 32-byte marker in the app host. The 8 bytes in front of it hold the offset
-        # of the bundle header, which is zero when the file is not a bundle.
-        $signature = [byte[]](0x8b, 0x12, 0x02, 0xb9, 0x6a, 0x61, 0x20, 0x38, 0x72, 0x7b, 0x93, 0x02, 0x14, 0xd7, 0xa0, 0x32,
-            0x13, 0xf5, 0xb9, 0xe6, 0xef, 0xae, 0x33, 0x18, 0xee, 0x3b, 0x2d, 0xce, 0x24, 0xb3, 0x6a, 0xae)
-        $latin1 = [Text.Encoding]::GetEncoding(28591)
-        $sigText = $latin1.GetString($signature)
+		# The .NET host looks for this 32-byte marker in the app host. The 8 bytes in front of it hold the offset
+		# of the bundle header, which is zero when the file is not a bundle.
+		$signature = [byte[]](0x8b, 0x12, 0x02, 0xb9, 0x6a, 0x61, 0x20, 0x38, 0x72, 0x7b, 0x93, 0x02, 0x14, 0xd7, 0xa0, 0x32,
+			0x13, 0xf5, 0xb9, 0xe6, 0xef, 0xae, 0x33, 0x18, 0xee, 0x3b, 0x2d, 0xce, 0x24, 0xb3, 0x6a, 0xae)
+		$latin1 = [Text.Encoding]::GetEncoding(28591)
+		$sigText = $latin1.GetString($signature)
 
-#@include folders
+		#@include folders
 
-        function Read-RuntimeConfig([string]$Json) {
-            $Json = [regex]::Replace($Json, '(?m)^\s*//.*$', '')
-            $cfg = $Json | ConvertFrom-Json
-            $ro = $null
-            if ($cfg.PSObject.Properties.Name -contains 'runtimeOptions') { $ro = $cfg.runtimeOptions }
-            if (-not $ro) { return $null }
-            $included = New-Object -TypeName 'System.Collections.Generic.List[object]'
-            $shared = New-Object -TypeName 'System.Collections.Generic.List[object]'
-            if ($ro.PSObject.Properties.Name -contains 'includedFrameworks') { foreach ($f in @($ro.includedFrameworks)) { $included.Add($f) } }
-            if ($ro.PSObject.Properties.Name -contains 'framework') { $shared.Add($ro.framework) }
-            if ($ro.PSObject.Properties.Name -contains 'frameworks') { foreach ($f in @($ro.frameworks)) { $shared.Add($f) } }
-            $tfm = if ($ro.PSObject.Properties.Name -contains 'tfm') { [string]$ro.tfm } else { '' }
-            return [pscustomobject]@{ Included = $included.ToArray(); Shared = $shared.ToArray(); Tfm = $tfm }
-        }
+		function Read-RuntimeConfig([string]$Json)
+		{
+			$Json = [regex]::Replace($Json, '(?m)^\s*//.*$', '')
+			$cfg = $Json | ConvertFrom-Json
+			$ro = $null
+			if ($cfg.PSObject.Properties.Name -contains 'runtimeOptions') { $ro = $cfg.runtimeOptions }
+			if (-not $ro) { return $null }
+			$included = New-Object -TypeName 'System.Collections.Generic.List[object]'
+			$shared = New-Object -TypeName 'System.Collections.Generic.List[object]'
+			if ($ro.PSObject.Properties.Name -contains 'includedFrameworks') { foreach ($f in @($ro.includedFrameworks)) { $included.Add($f) } }
+			if ($ro.PSObject.Properties.Name -contains 'framework') { $shared.Add($ro.framework) }
+			if ($ro.PSObject.Properties.Name -contains 'frameworks') { foreach ($f in @($ro.frameworks)) { $shared.Add($f) } }
+			$tfm = if ($ro.PSObject.Properties.Name -contains 'tfm') { [string]$ro.tfm } else { '' }
+			return [pscustomobject]@{ Included = $included.ToArray(); Shared = $shared.ToArray(); Tfm = $tfm }
+		}
 
-        function Read-Bundle([IO.FileInfo]$File) {
-            $fs = $null
-            try {
-                $fs = [IO.File]::Open($File.FullName, 'Open', 'Read', 'ReadWrite')
-                # The marker sits in the app host part, which is well inside the first 16 MB.
-                $limit = [int][math]::Min($fs.Length, 16MB)
-                $buffer = New-Object -TypeName byte[] -ArgumentList $limit
-                $read = 0
-                while ($read -lt $limit) {
-                    $n = $fs.Read($buffer, $read, $limit - $read)
-                    if ($n -le 0) { break }
-                    $read += $n
-                }
-                $pos = $latin1.GetString($buffer, 0, $read).IndexOf($sigText, [StringComparison]::Ordinal)
-                if ($pos -lt 8) { return $null }
-                $headerOffset = [BitConverter]::ToInt64($buffer, $pos - 8)
-                if ($headerOffset -le 0 -or $headerOffset -ge $fs.Length) { return $null }
+		function Read-Bundle([IO.FileInfo]$File)
+		{
+			$fs = $null
+			try
+			{
+				$fs = [IO.File]::Open($File.FullName, 'Open', 'Read', 'ReadWrite')
+				# The marker sits in the app host part, which is well inside the first 16 MB.
+				$limit = [int][math]::Min($fs.Length, 16MB)
+				$buffer = New-Object -TypeName byte[] -ArgumentList $limit
+				$read = 0
+				while ($read -lt $limit)
+				{
+					$n = $fs.Read($buffer, $read, $limit - $read)
+					if ($n -le 0) { break }
+					$read += $n
+				}
+				$pos = $latin1.GetString($buffer, 0, $read).IndexOf($sigText, [StringComparison]::Ordinal)
+				if ($pos -lt 8) { return $null }
+				$headerOffset = [BitConverter]::ToInt64($buffer, $pos - 8)
+				if ($headerOffset -le 0 -or $headerOffset -ge $fs.Length) { return $null }
 
-                $br = New-Object -TypeName IO.BinaryReader -ArgumentList $fs, ([Text.Encoding]::UTF8), $true
-                $fs.Position = $headerOffset
-                $major = $br.ReadUInt32()
-                $minor = $br.ReadUInt32()
-                $count = $br.ReadInt32()
-                $null = $br.ReadString()
-                if ($major -ge 2) { $null = $br.ReadBytes(40) }
-                $entries = New-Object -TypeName 'System.Collections.Generic.List[object]'
-                for ($i = 0; $i -lt $count; $i++) {
-                    $offset = $br.ReadInt64()
-                    $size = $br.ReadInt64()
-                    $compressed = 0
-                    if ($major -ge 6) { $compressed = $br.ReadInt64() }
-                    $type = $br.ReadByte()
-                    $rel = $br.ReadString()
-                    $entries.Add([pscustomobject]@{ Offset = $offset; Size = $size; Compressed = $compressed; Type = $type; Path = $rel })
-                }
-                $config = $null
-                $rc = $entries | Where-Object { $_.Path -like '*.runtimeconfig.json' -and $_.Compressed -eq 0 } | Select-Object -First 1
-                if ($rc -and $rc.Size -gt 0 -and $rc.Size -lt 1MB) {
-                    $fs.Position = $rc.Offset
-                    $config = Read-RuntimeConfig -Json ([Text.Encoding]::UTF8.GetString($br.ReadBytes([int]$rc.Size)))
-                }
-                $hasRuntime = [bool]($entries | Where-Object { $_.Path -match '(^|/)(System\.Private\.CoreLib\.dll|coreclr\.dll|libcoreclr\.so|libcoreclr\.dylib)$' })
-                return [pscustomobject]@{ Version = "$major.$minor"; Config = $config; HasRuntime = $hasRuntime }
-            }
-            catch {
-                Write-Verbose "Could not read $($File.FullName) ($($_.Exception.Message))"
-                return $null
-            }
-            finally { if ($fs) { $fs.Dispose() } }
-        }
+				$br = New-Object -TypeName IO.BinaryReader -ArgumentList $fs, ([Text.Encoding]::UTF8), $true
+				$fs.Position = $headerOffset
+				$major = $br.ReadUInt32()
+				$minor = $br.ReadUInt32()
+				$count = $br.ReadInt32()
+				$null = $br.ReadString()
+				if ($major -ge 2) { $null = $br.ReadBytes(40) }
+				$entries = New-Object -TypeName 'System.Collections.Generic.List[object]'
+				for ($i = 0; $i -lt $count; $i++)
+				{
+					$offset = $br.ReadInt64()
+					$size = $br.ReadInt64()
+					$compressed = 0
+					if ($major -ge 6) { $compressed = $br.ReadInt64() }
+					$type = $br.ReadByte()
+					$rel = $br.ReadString()
+					$entries.Add([pscustomobject]@{ Offset = $offset; Size = $size; Compressed = $compressed; Type = $type; Path = $rel })
+				}
+				$config = $null
+				$rc = $entries | Where-Object { $_.Path -like '*.runtimeconfig.json' -and $_.Compressed -eq 0 } | Select-Object -First 1
+				if ($rc -and $rc.Size -gt 0 -and $rc.Size -lt 1MB)
+				{
+					$fs.Position = $rc.Offset
+					$config = Read-RuntimeConfig -Json ([Text.Encoding]::UTF8.GetString($br.ReadBytes([int]$rc.Size)))
+				}
+				$hasRuntime = [bool]($entries | Where-Object { $_.Path -match '(^|/)(System\.Private\.CoreLib\.dll|coreclr\.dll|libcoreclr\.so|libcoreclr\.dylib)$' })
+				return [pscustomobject]@{ Version = "$major.$minor"; Config = $config; HasRuntime = $hasRuntime }
+			}
+			catch
+			{
+				Write-Verbose "Could not read $($File.FullName) ($($_.Exception.Message))"
+				return $null
+			}
+			finally { if ($fs) { $fs.Dispose() } }
+		}
 
-        function New-Result($App, [string]$Kind, $Framework, [string]$Tfm, [string]$BundleVersion) {
-            $name = ''
-            $ver = ''
-            if ($Framework) { $name = [string]$Framework.name; $ver = [string]$Framework.version }
-            [pscustomobject]@{
-                ComputerName  = $computer
-                Path          = $App.FullName
-                AppName       = $App.Name -replace '\.runtimeconfig\.json$', ''
-                Kind          = $Kind
-                Product       = $name
-                Version       = $ver
-                TargetFramework = $Tfm
-                BundleVersion = $BundleVersion
-                LastWriteTime = $App.LastWriteTime
-            }
-        }
+		function New-Result($App, [string]$Kind, $Framework, [string]$Tfm, [string]$BundleVersion)
+		{
+			$name = ''
+			$ver = ''
+			if ($Framework) { $name = [string]$Framework.name; $ver = [string]$Framework.version }
+			[pscustomobject]@{
+				ComputerName  = $computer
+				Path          = $App.FullName
+				AppName       = $App.Name -replace '\.runtimeconfig\.json$', ''
+				Kind          = $Kind
+				Product       = $name
+				Version       = $ver
+				TargetFramework = $Tfm
+				BundleVersion = $BundleVersion
+				LastWriteTime = $App.LastWriteTime
+			}
+		}
 
-        $seen = @{}
-        foreach ($root in $roots) {
-            foreach ($file in @(Get-FolderFile -Root $root -Exclude $exclude)) {
-                if ($seen.ContainsKey($file.FullName)) { continue }
-                $seen[$file.FullName] = $true
+		$seen = @{}
+		foreach ($root in $roots)
+		{
+			foreach ($file in @(Get-FolderFile -Root $root -Exclude $exclude))
+			{
+				if ($seen.ContainsKey($file.FullName)) { continue }
+				$seen[$file.FullName] = $true
 
-                if ($file.Name -like '*.runtimeconfig.json') {
-                    try { $cfg = Read-RuntimeConfig -Json ([IO.File]::ReadAllText($file.FullName)) }
-                    catch { Write-Verbose "Could not read $($file.FullName) ($($_.Exception.Message))"; continue }
-                    if ($cfg -and $cfg.Included.Count -gt 0) {
-                        foreach ($f in $cfg.Included) { New-Result -App $file -Kind 'SelfContained' -Framework $f -Tfm $cfg.Tfm -BundleVersion '' }
-                    }
-                    continue
-                }
+				if ($file.Name -like '*.runtimeconfig.json')
+				{
+					try { $cfg = Read-RuntimeConfig -Json ([IO.File]::ReadAllText($file.FullName)) }
+					catch { Write-Verbose "Could not read $($file.FullName) ($($_.Exception.Message))"; continue }
+					if ($cfg -and $cfg.Included.Count -gt 0)
+					{
+						foreach ($f in $cfg.Included) { New-Result -App $file -Kind 'SelfContained' -Framework $f -Tfm $cfg.Tfm -BundleVersion '' }
+					}
+					continue
+				}
 
-                # Candidate single-file bundles: .exe files (Windows) and files with no extension (Linux and macOS).
-                if ($file.Length -lt 65536) { continue }
-                if ($file.Extension -and $file.Extension -ne '.exe') { continue }
+				# Candidate single-file bundles: .exe files (Windows) and files with no extension (Linux and macOS).
+				if ($file.Length -lt 65536) { continue }
+				if ($file.Extension -and $file.Extension -ne '.exe') { continue }
 
-                $b = Read-Bundle -File $file
-                if (-not $b) { continue }
-                if ($b.Config -and $b.Config.Included.Count -gt 0) {
-                    foreach ($f in $b.Config.Included) { New-Result -App $file -Kind 'SingleFileSelfContained' -Framework $f -Tfm $b.Config.Tfm -BundleVersion $b.Version }
-                }
-                elseif ($b.HasRuntime) {
-                    New-Result -App $file -Kind 'SingleFileSelfContained' -Framework $null -Tfm '' -BundleVersion $b.Version
-                }
-                elseif ($Options.IncludeFrameworkDependent) {
-                    if ($b.Config -and $b.Config.Shared.Count -gt 0) {
-                        foreach ($f in $b.Config.Shared) { New-Result -App $file -Kind 'SingleFileFrameworkDependent' -Framework $f -Tfm $b.Config.Tfm -BundleVersion $b.Version }
-                    }
-                    else { New-Result -App $file -Kind 'SingleFileFrameworkDependent' -Framework $null -Tfm '' -BundleVersion $b.Version }
-                }
-            }
-        }
-    }
-    #endregion
+				$b = Read-Bundle -File $file
+				if (-not $b) { continue }
+				if ($b.Config -and $b.Config.Included.Count -gt 0)
+				{
+					foreach ($f in $b.Config.Included) { New-Result -App $file -Kind 'SingleFileSelfContained' -Framework $f -Tfm $b.Config.Tfm -BundleVersion $b.Version }
+				}
+				elseif ($b.HasRuntime)
+				{
+					New-Result -App $file -Kind 'SingleFileSelfContained' -Framework $null -Tfm '' -BundleVersion $b.Version
+				}
+				elseif ($Options.IncludeFrameworkDependent)
+				{
+					if ($b.Config -and $b.Config.Shared.Count -gt 0)
+					{
+						foreach ($f in $b.Config.Shared) { New-Result -App $file -Kind 'SingleFileFrameworkDependent' -Framework $f -Tfm $b.Config.Tfm -BundleVersion $b.Version }
+					}
+					else { New-Result -App $file -Kind 'SingleFileFrameworkDependent' -Framework $null -Tfm '' -BundleVersion $b.Version }
+				}
+			}
+		}
+	}
+	#endregion
 }
 
-process {
-    if ($cancelled) { return }
-    # Paths are kept per server, so piped apps and services are scanned where they are.
-    Add-PathGroup -Groups $groups -ComputerName $ComputerName -Path $Path
+process
+{
+	if ($cancelled) { return }
+	# Paths are kept per server, so piped apps and services are scanned where they are.
+	Add-PathGroup -Groups $groups -ComputerName $ComputerName -Path $Path
 }
 
-end {
-    if ($cancelled) { return }
-    Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude; IncludeFrameworkDependent = [bool]$IncludeFrameworkDependent } | Add-OutputType -TypeName 'ServerGuard.DotNetSelfContainedApp'
+end
+{
+	if ($cancelled) { return }
+	Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude; IncludeFrameworkDependent = [bool]$IncludeFrameworkDependent } | Add-OutputType -TypeName 'ServerGuard.DotNetSelfContainedApp'
 }

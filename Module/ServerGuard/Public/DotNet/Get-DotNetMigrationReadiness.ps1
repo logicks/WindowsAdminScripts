@@ -1,360 +1,391 @@
 <#
 .SYNOPSIS
-    Rates how hard it would be to move each .NET Framework app or project to modern .NET, and lists what stands in
-    the way.
+	Rates how hard it would be to move each .NET Framework app or project to modern .NET, and lists what stands in
+	the way.
 
 .DESCRIPTION
-    Finds .NET Framework projects, deployed web apps and deployed desktop or service apps under the folders you give,
-    and looks for the technologies that modern .NET does not have or that need a rewrite. Use it to size a migration
-    or to find the apps that will be stuck on .NET Framework. Nothing is changed.
+	Finds .NET Framework projects, deployed web apps and deployed desktop or service apps under the folders you give,
+	and looks for the technologies that modern .NET does not have or that need a rewrite. Use it to size a migration
+	or to find the apps that will be stuck on .NET Framework. Nothing is changed.
 
-    What it finds:
-      Project   A .csproj or .vbproj file. Its source files are searched as well.
-      WebApp    A folder with a web.config and ASP.NET content or a bin folder.
-      App       An .exe with an .exe.config next to it.
-    Apps that already run on .NET Core or .NET 5 and later are returned with Readiness AlreadyModern.
+	What it finds:
+	  Project   A .csproj or .vbproj file. Its source files are searched as well.
+	  WebApp    A folder with a web.config and ASP.NET content or a bin folder.
+	  App       An .exe with an .exe.config next to it.
+	Apps that already run on .NET Core or .NET 5 and later are returned with Readiness AlreadyModern.
 
-    Blockers (Readiness Hard). Modern .NET has no direct replacement:
-      ASP.NET Web Forms, WCF services (server side), .NET Remoting, Windows Workflow Foundation, COM+ through
-      System.EnterpriseServices, extra AppDomains, Code Access Security.
+	Blockers (Readiness Hard). Modern .NET has no direct replacement:
+	  ASP.NET Web Forms, WCF services (server side), .NET Remoting, Windows Workflow Foundation, COM+ through
+	  System.EnterpriseServices, extra AppDomains, Code Access Security.
 
-    Work items (Readiness Moderate). A replacement exists but code has to change:
-      ASP.NET MVC and Web API (move to ASP.NET Core), ASMX web services, OWIN, ASP.NET Membership and Role
-      providers, System.Web references, legacy project files, packages.config.
+	Work items (Readiness Moderate). A replacement exists but code has to change:
+	  ASP.NET MVC and Web API (move to ASP.NET Core), ASMX web services, OWIN, ASP.NET Membership and Role
+	  providers, System.Web references, legacy project files, packages.config.
 
-    Notes (no effect on the rating):
-      Entity Framework 6, WCF clients, Windows Forms and WPF (Windows only), System.Drawing (Windows only),
-      the registry (Windows only), ConfigurationManager.
+	Notes (no effect on the rating):
+	  Entity Framework 6, WCF clients, Windows Forms and WPF (Windows only), System.Drawing (Windows only),
+	  the registry (Windows only), ConfigurationManager.
 
-    For deployed apps the script checks the content files, web.config and the names in the assembly metadata of
-    the bin folder. It finds most uses but not all of them. A source tree gives better results than a deployed app.
+	For deployed apps the script checks the content files, web.config and the names in the assembly metadata of
+	the bin folder. It finds most uses but not all of them. A source tree gives better results than a deployed app.
 
 .PARAMETER Path
-    Folders to search on each target. Accepts pipeline input. Default on Windows: C:\inetpub, Program Files and
-    Program Files (x86). Default on Linux: /opt, /srv and /var/www.
+	Folders to search on each target. Accepts pipeline input. Default on Windows: C:\inetpub, Program Files and
+	Program Files (x86). Default on Linux: /opt, /srv and /var/www.
 
 .PARAMETER Exclude
-    Folder names to skip anywhere in the tree. Default: .git, node_modules, obj, packages.
+	Folder names to skip anywhere in the tree. Default: .git, node_modules, obj, packages.
 
 .PARAMETER ComputerName
-    Windows machines to search through PowerShell remoting (WinRM). The paths are paths on those machines.
+	Windows machines to search through PowerShell remoting (WinRM). The paths are paths on those machines.
 
 .PARAMETER HostName
-    Linux, macOS or Windows machines to search through PowerShell remoting over SSH. Needs PowerShell 7.
+	Linux, macOS or Windows machines to search through PowerShell remoting over SSH. Needs PowerShell 7.
 
 .PARAMETER UserName
-    User name for -HostName connections.
+	User name for -HostName connections.
 
 .PARAMETER KeyFilePath
-    SSH private key for -HostName connections.
+	SSH private key for -HostName connections.
 
 .PARAMETER Credential
-    Account for -ComputerName connections.
+	Account for -ComputerName connections.
 
 .PARAMETER UseSSL
-    Connect to WinRM over HTTPS.
+	Connect to WinRM over HTTPS.
 
 .PARAMETER ConfigurationName
-    Optional WinRM endpoint (session configuration).
+	Optional WinRM endpoint (session configuration).
 
 .PARAMETER AcceptDisclaimer
-    Skips the disclaimer prompt so the script can run unattended.
+	Skips the disclaimer prompt so the script can run unattended.
 
 .EXAMPLE
-    .\Get-DotNetMigrationReadiness.ps1 -Path D:\Repos
-    Rates every project under D:\Repos.
+	.\Get-DotNetMigrationReadiness.ps1 -Path D:\Repos
+	Rates every project under D:\Repos.
 
 .EXAMPLE
-    .\Get-DotNetMigrationReadiness.ps1 -ComputerName WEB01 | Group-Object -Property Readiness
-    Counts the IIS apps on WEB01 by how hard they are to move.
+	.\Get-DotNetMigrationReadiness.ps1 -ComputerName WEB01 | Group-Object -Property Readiness
+	Counts the IIS apps on WEB01 by how hard they are to move.
 
 .EXAMPLE
-    .\Get-IisApplication.ps1 -ComputerName WEB01 | .\Get-DotNetMigrationReadiness.ps1 | Sort-Object -Property Readiness
-    Rates every IIS app on WEB01.
+	.\Get-IisApplication.ps1 -ComputerName WEB01 | .\Get-DotNetMigrationReadiness.ps1 | Sort-Object -Property Readiness
+	Rates every IIS app on WEB01.
 
 .NOTES
-    Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
-    and test it thoroughly in a non-production environment first.
+	Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
+	and test it thoroughly in a non-production environment first.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
-    [Alias('FullName', 'PhysicalPath', 'Folder')]
-    [string[]]$Path,
+	[Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
+	[Alias('FullName', 'PhysicalPath', 'Folder')]
+	[string[]]$Path,
 
-    [string[]]$Exclude = @('.git', 'node_modules', 'obj', 'packages'),
+	[string[]]$Exclude = @('.git', 'node_modules', 'obj', 'packages'),
 
-    [Parameter(ValueFromPipelineByPropertyName = $true)]
-    [string[]]$ComputerName,
+	[Parameter(ValueFromPipelineByPropertyName = $true)]
+	[string[]]$ComputerName,
 
-    [string[]]$HostName,
+	[string[]]$HostName,
 
-    [string]$UserName,
+	[string]$UserName,
 
-    [string]$KeyFilePath,
+	[string]$KeyFilePath,
 
-    [System.Management.Automation.PSCredential]$Credential,
+	[System.Management.Automation.PSCredential]$Credential,
 
-    [switch]$UseSSL,
+	[switch]$UseSSL,
 
-    [string]$ConfigurationName,
+	[string]$ConfigurationName,
 
-    [switch]$AcceptDisclaimer
+	[switch]$AcceptDisclaimer
 )
 
-begin {
-    Set-StrictMode -Version 2.0
-    $ErrorActionPreference = 'Stop'
+begin
+{
+	Set-StrictMode -Version 2.0
+	$ErrorActionPreference = 'Stop'
 
-    $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
-    Register-OutputFormat -TypeName 'ServerGuard.DotNetMigrationReadiness'
-    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
+	$cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+	Register-OutputFormat -TypeName 'ServerGuard.DotNetMigrationReadiness'
+	$remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
-    $groups = [ordered]@{}
+	$groups = [ordered]@{}
 
-    #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
-    $Worker = {
-        param([hashtable]$Options)
-        Set-StrictMode -Version 2.0
-        $ErrorActionPreference = 'Stop'
+	#region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
+	$Worker = {
+		param([hashtable]$Options)
+		Set-StrictMode -Version 2.0
+		$ErrorActionPreference = 'Stop'
 
-        $computer = [Environment]::MachineName
-        $onWindows = [Environment]::OSVersion.Platform -eq 'Win32NT'
-        $roots = @($Options.Path)
-        if ($roots.Count -eq 0) {
-            if ($onWindows) { $roots = @((Join-Path -Path $env:SystemDrive -ChildPath 'inetpub'), $env:ProgramFiles, ${env:ProgramFiles(x86)}) }
-            else { $roots = @('/opt', '/srv', '/var/www') }
-        }
-        $roots = @($roots | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) })
-        $exclude = @($Options.Exclude)
-        $latin1 = [Text.Encoding]::GetEncoding(28591)
+		$computer = [Environment]::MachineName
+		$onWindows = [Environment]::OSVersion.Platform -eq 'Win32NT'
+		$roots = @($Options.Path)
+		if ($roots.Count -eq 0)
+		{
+			if ($onWindows) { $roots = @((Join-Path -Path $env:SystemDrive -ChildPath 'inetpub'), $env:ProgramFiles, ${env:ProgramFiles(x86)}) }
+			else { $roots = @('/opt', '/srv', '/var/www') }
+		}
+		$roots = @($roots | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) })
+		$exclude = @($Options.Exclude)
+		$latin1 = [Text.Encoding]::GetEncoding(28591)
 
-        # Each check: level (Blocker, Work, Note), label, regex for source code, names for assembly metadata.
-        $checks = @(
-            @('Blocker', 'ASP.NET Web Forms', 'System\.Web\.UI\.(Page|UserControl|WebControls)\b', @()),
-            @('Blocker', 'WCF service (server side)', '\bServiceHost\b|\[ServiceContract\]|ServiceHostFactory', @()),
-            @('Blocker', '.NET Remoting', 'System\.Runtime\.Remoting|MarshalByRefObject', @('System.Runtime.Remoting')),
-            @('Blocker', 'Windows Workflow Foundation', 'System\.Activities|System\.Workflow', @('System.Activities', 'System.Workflow.Runtime', 'System.Workflow.Activities')),
-            @('Blocker', 'COM+ (System.EnterpriseServices)', 'System\.EnterpriseServices|ServicedComponent', @('System.EnterpriseServices')),
-            @('Blocker', 'Extra AppDomains', 'AppDomain\.CreateDomain|AppDomainSetup', @('CreateDomain')),
-            @('Blocker', 'Code Access Security', 'AllowPartiallyTrustedCallers|SecurityPermission\(|CodeAccessPermission|PermissionSet\b', @()),
-            @('Work', 'ASP.NET MVC (move to ASP.NET Core MVC)', 'System\.Web\.Mvc', @('System.Web.Mvc')),
-            @('Work', 'ASP.NET Web API (move to ASP.NET Core)', 'System\.Web\.Http', @('System.Web.Http')),
-            @('Work', 'OWIN / Katana', 'Microsoft\.Owin|IAppBuilder', @('Microsoft.Owin')),
-            @('Work', 'ASP.NET Membership or Role providers', 'System\.Web\.Security\.(Membership|Roles)\b', @()),
-            @('Work', 'System.Web (HttpContext.Current and similar)', 'HttpContext\.Current|System\.Web\.HttpContext', @()),
-            @('Note', 'Entity Framework 6 (runs on modern .NET, or move to EF Core)', 'System\.Data\.Entity\b', @('EntityFramework')),
-            @('Note', 'WCF client (use the System.ServiceModel client packages)', 'ClientBase<|ChannelFactory<', @()),
-            @('Note', 'Windows Forms (Windows only)', 'System\.Windows\.Forms', @('System.Windows.Forms')),
-            @('Note', 'WPF (Windows only)', 'System\.Windows\.Markup|PresentationFramework', @('PresentationFramework')),
-            @('Note', 'System.Drawing (Windows only on modern .NET)', 'System\.Drawing\b', @('System.Drawing')),
-            @('Note', 'Windows registry (Windows only)', 'Microsoft\.Win32\.Registry', @()),
-            @('Note', 'ConfigurationManager (needs the System.Configuration.ConfigurationManager package)', 'ConfigurationManager\.', @())
-        )
+		# Each check: level (Blocker, Work, Note), label, regex for source code, names for assembly metadata.
+		$checks = @(
+			@('Blocker', 'ASP.NET Web Forms', 'System\.Web\.UI\.(Page|UserControl|WebControls)\b', @()),
+			@('Blocker', 'WCF service (server side)', '\bServiceHost\b|\[ServiceContract\]|ServiceHostFactory', @()),
+			@('Blocker', '.NET Remoting', 'System\.Runtime\.Remoting|MarshalByRefObject', @('System.Runtime.Remoting')),
+			@('Blocker', 'Windows Workflow Foundation', 'System\.Activities|System\.Workflow', @('System.Activities', 'System.Workflow.Runtime', 'System.Workflow.Activities')),
+			@('Blocker', 'COM+ (System.EnterpriseServices)', 'System\.EnterpriseServices|ServicedComponent', @('System.EnterpriseServices')),
+			@('Blocker', 'Extra AppDomains', 'AppDomain\.CreateDomain|AppDomainSetup', @('CreateDomain')),
+			@('Blocker', 'Code Access Security', 'AllowPartiallyTrustedCallers|SecurityPermission\(|CodeAccessPermission|PermissionSet\b', @()),
+			@('Work', 'ASP.NET MVC (move to ASP.NET Core MVC)', 'System\.Web\.Mvc', @('System.Web.Mvc')),
+			@('Work', 'ASP.NET Web API (move to ASP.NET Core)', 'System\.Web\.Http', @('System.Web.Http')),
+			@('Work', 'OWIN / Katana', 'Microsoft\.Owin|IAppBuilder', @('Microsoft.Owin')),
+			@('Work', 'ASP.NET Membership or Role providers', 'System\.Web\.Security\.(Membership|Roles)\b', @()),
+			@('Work', 'System.Web (HttpContext.Current and similar)', 'HttpContext\.Current|System\.Web\.HttpContext', @()),
+			@('Note', 'Entity Framework 6 (runs on modern .NET, or move to EF Core)', 'System\.Data\.Entity\b', @('EntityFramework')),
+			@('Note', 'WCF client (use the System.ServiceModel client packages)', 'ClientBase<|ChannelFactory<', @()),
+			@('Note', 'Windows Forms (Windows only)', 'System\.Windows\.Forms', @('System.Windows.Forms')),
+			@('Note', 'WPF (Windows only)', 'System\.Windows\.Markup|PresentationFramework', @('PresentationFramework')),
+			@('Note', 'System.Drawing (Windows only on modern .NET)', 'System\.Drawing\b', @('System.Drawing')),
+			@('Note', 'Windows registry (Windows only)', 'Microsoft\.Win32\.Registry', @()),
+			@('Note', 'ConfigurationManager (needs the System.Configuration.ConfigurationManager package)', 'ConfigurationManager\.', @())
+		)
 
-#@include folders
+		#@include folders
 
-        function Get-Tree([string]$Root, [int]$Max) {
-            # The files under a project or app folder, without its bin folders, up to about $Max files.
-            $list = New-Object -TypeName 'System.Collections.Generic.List[object]'
-            $treeExclude = @($exclude) + 'bin'
-            $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
-            $stack.Push($Root)
-            while ($stack.Count -gt 0 -and $list.Count -lt $Max) {
-                $folder = Read-Folder -Path $stack.Pop() -Exclude $treeExclude
-                if (-not $folder) { continue }
-                foreach ($d in $folder.Folders) { $stack.Push($d) }
-                foreach ($file in $folder.Files) { $list.Add($file) }
-            }
-            return $list.ToArray()
-        }
+		function Get-Tree([string]$Root, [int]$Max)
+		{
+			# The files under a project or app folder, without its bin folders, up to about $Max files.
+			$list = New-Object -TypeName 'System.Collections.Generic.List[object]'
+			$treeExclude = @($exclude) + 'bin'
+			$stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
+			$stack.Push($Root)
+			while ($stack.Count -gt 0 -and $list.Count -lt $Max)
+			{
+				$folder = Read-Folder -Path $stack.Pop() -Exclude $treeExclude
+				if (-not $folder) { continue }
+				foreach ($d in $folder.Folders) { $stack.Push($d) }
+				foreach ($file in $folder.Files) { $list.Add($file) }
+			}
+			return $list.ToArray()
+		}
 
-        function Read-Xml([string]$File) {
-            $x = New-Object -TypeName System.Xml.XmlDocument
-            $x.XmlResolver = $null
-            $x.Load($File)
-            return $x
-        }
+		function Read-Xml([string]$File)
+		{
+			$x = New-Object -TypeName System.Xml.XmlDocument
+			$x.XmlResolver = $null
+			$x.Load($File)
+			return $x
+		}
 
-        function New-Finding {
-            return @{ Blocker = (New-Object -TypeName 'System.Collections.Generic.List[string]'); Work = (New-Object -TypeName 'System.Collections.Generic.List[string]'); Note = (New-Object -TypeName 'System.Collections.Generic.List[string]') }
-        }
-        function Add-Finding([hashtable]$Findings, [string]$Level, [string]$Text) { if (-not $Findings[$Level].Contains($Text)) { $Findings[$Level].Add($Text) } }
+		function New-Finding
+		{
+			return @{ Blocker = (New-Object -TypeName 'System.Collections.Generic.List[string]'); Work = (New-Object -TypeName 'System.Collections.Generic.List[string]'); Note = (New-Object -TypeName 'System.Collections.Generic.List[string]') }
+		}
+		function Add-Finding([hashtable]$Findings, [string]$Level, [string]$Text) { if (-not $Findings[$Level].Contains($Text)) { $Findings[$Level].Add($Text) } }
 
-        function Test-Binaries([hashtable]$Findings, [string]$Bin) {
-            if (-not (Test-Path -LiteralPath $Bin -PathType Container)) { return }
-            $dlls = @(Get-ChildItem -LiteralPath $Bin -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.dll', '.exe') })
-            foreach ($c in $checks) {
-                foreach ($n in $c[3]) { if ($dlls | Where-Object { $_.BaseName -eq $n }) { Add-Finding -Findings $Findings -Level $c[0] -Text $c[1] } }
-            }
-            foreach ($d in $dlls) {
-                if ($d.Length -gt 50MB) { continue }
-                if ($d.BaseName -match '^(System|Microsoft|EntityFramework|Newtonsoft)\.') { continue }
-                $text = ''
-                try { $text = $latin1.GetString([IO.File]::ReadAllBytes($d.FullName)) } catch { continue }
-                foreach ($c in $checks) {
-                    foreach ($n in $c[3]) { if ($text.IndexOf("`0$n`0", [StringComparison]::Ordinal) -ge 0) { Add-Finding -Findings $Findings -Level $c[0] -Text $c[1] } }
-                }
-            }
-        }
+		function Test-Binaries([hashtable]$Findings, [string]$Bin)
+		{
+			if (-not (Test-Path -LiteralPath $Bin -PathType Container)) { return }
+			$dlls = @(Get-ChildItem -LiteralPath $Bin -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.dll', '.exe') })
+			foreach ($c in $checks)
+			{
+				foreach ($n in $c[3]) { if ($dlls | Where-Object { $_.BaseName -eq $n }) { Add-Finding -Findings $Findings -Level $c[0] -Text $c[1] } }
+			}
+			foreach ($d in $dlls)
+			{
+				if ($d.Length -gt 50MB) { continue }
+				if ($d.BaseName -match '^(System|Microsoft|EntityFramework|Newtonsoft)\.') { continue }
+				$text = ''
+				try { $text = $latin1.GetString([IO.File]::ReadAllBytes($d.FullName)) } catch { continue }
+				foreach ($c in $checks)
+				{
+					foreach ($n in $c[3]) { if ($text.IndexOf("`0$n`0", [StringComparison]::Ordinal) -ge 0) { Add-Finding -Findings $Findings -Level $c[0] -Text $c[1] } }
+				}
+			}
+		}
 
-        function Get-Readiness([hashtable]$Findings, [string]$Tfm) {
-            if ($Tfm -match '^(net\d+\.\d+|netcoreapp|netstandard)' -and $Tfm -notmatch '^net\d{2,3}$') { return 'AlreadyModern' }
-            if ($Findings.Blocker.Count -gt 0) { return 'Hard' }
-            if ($Findings.Work.Count -gt 0) { return 'Moderate' }
-            return 'Straightforward'
-        }
+		function Get-Readiness([hashtable]$Findings, [string]$Tfm)
+		{
+			if ($Tfm -match '^(net\d+\.\d+|netcoreapp|netstandard)' -and $Tfm -notmatch '^net\d{2,3}$') { return 'AlreadyModern' }
+			if ($Findings.Blocker.Count -gt 0) { return 'Hard' }
+			if ($Findings.Work.Count -gt 0) { return 'Moderate' }
+			return 'Straightforward'
+		}
 
-        function Out-Result([string]$Kind, [string]$Item, [string]$Name, [string]$Tfm, [string]$Style, [hashtable]$Findings) {
-            [pscustomobject]@{
-                ComputerName    = $computer
-                Kind            = $Kind
-                Name            = $Name
-                Path            = $Item
-                TargetFramework = $Tfm
-                ProjectStyle    = $Style
-                Readiness       = Get-Readiness -Findings $Findings -Tfm $Tfm
-                Blockers        = $Findings.Blocker.ToArray()
-                Work            = $Findings.Work.ToArray()
-                Notes           = $Findings.Note.ToArray()
-            }
-        }
+		function Out-Result([string]$Kind, [string]$Item, [string]$Name, [string]$Tfm, [string]$Style, [hashtable]$Findings)
+		{
+			[pscustomobject]@{
+				ComputerName    = $computer
+				Kind            = $Kind
+				Name            = $Name
+				Path            = $Item
+				TargetFramework = $Tfm
+				ProjectStyle    = $Style
+				Readiness       = Get-Readiness -Findings $Findings -Tfm $Tfm
+				Blockers        = $Findings.Blocker.ToArray()
+				Work            = $Findings.Work.ToArray()
+				Notes           = $Findings.Note.ToArray()
+			}
+		}
 
-        $done = @{}
-        $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
-        foreach ($r in $roots) { $stack.Push($r) }
-        while ($stack.Count -gt 0) {
-            $dir = $stack.Pop()
-            $folder = Read-Folder -Path $dir -Exclude $exclude
-            if (-not $folder) { continue }
-            $files = $folder.Files
+		$done = @{}
+		$stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
+		foreach ($r in $roots) { $stack.Push($r) }
+		while ($stack.Count -gt 0)
+		{
+			$dir = $stack.Pop()
+			$folder = Read-Folder -Path $dir -Exclude $exclude
+			if (-not $folder) { continue }
+			$files = $folder.Files
 
-            # ---- Projects ----
-            $projects = @($files | Where-Object { $_.Extension -in @('.csproj', '.vbproj') })
-            foreach ($proj in $projects) {
-                try {
-                    $f = New-Finding
-                    $x = Read-Xml -File $proj.FullName
-                    $root = $x.DocumentElement
-                    $style = if ($root.GetAttribute('Sdk')) { 'Sdk' } else { 'Legacy' }
-                    $tfmNode = $x.SelectSingleNode("//*[local-name()='TargetFramework' or local-name()='TargetFrameworks' or local-name()='TargetFrameworkVersion']")
-                    $tfm = if ($tfmNode) { $tfmNode.InnerText.Trim() } else { '' }
-                    if ($tfm -match '^v(\d)\.(\d)(\.(\d))?$') { $tfm = "net$($Matches[1])$($Matches[2])$($Matches[4])" }
-                    if ($tfm -match ';') {
-                        # Multi-targeted: rate the oldest .NET Framework target, if any.
-                        $fx = @($tfm.Split(';') | Where-Object { $_ -match '^net\d{2,3}$' })
-                        $tfm = if ($fx.Count) { $fx[0] } else { $tfm.Split(';')[0] }
-                    }
-                    if ($style -eq 'Legacy') { Add-Finding -Findings $f -Level 'Work' -Text 'Legacy project file (convert to SDK style)' }
-                    if (Test-Path -LiteralPath (Join-Path -Path $proj.DirectoryName -ChildPath 'packages.config')) { Add-Finding -Findings $f -Level 'Work' -Text 'packages.config (move to PackageReference)' }
-                    foreach ($ref in @($x.SelectNodes("//*[local-name()='Reference']"))) {
-                        $inc = ($ref.GetAttribute('Include') -split ',')[0]
-                        if ($inc -eq 'System.Web') { Add-Finding -Findings $f -Level 'Work' -Text 'System.Web (HttpContext.Current and similar)' }
-                        foreach ($c in $checks) { if ($c[3] -contains $inc) { Add-Finding -Findings $f -Level $c[0] -Text $c[1] } }
-                    }
-                    foreach ($src in @(Get-Tree -Root $proj.DirectoryName -Max 5000)) {
-                        switch -Regex ($src.Extension) {
-                            '^\.(aspx|ascx|master)$' { Add-Finding -Findings $f -Level 'Blocker' -Text 'ASP.NET Web Forms'; break }
-                            '^\.svc$' { Add-Finding -Findings $f -Level 'Blocker' -Text 'WCF service (server side)'; break }
-                            '^\.asmx$' { Add-Finding -Findings $f -Level 'Work' -Text 'ASMX web services (move to ASP.NET Core or gRPC)'; break }
-                            '^\.(xoml|xamlx)$' { Add-Finding -Findings $f -Level 'Blocker' -Text 'Windows Workflow Foundation'; break }
-                            '^\.(cs|vb)$' {
-                                if ($src.Length -gt 2MB) { break }
-                                $code = [IO.File]::ReadAllText($src.FullName)
-                                foreach ($c in $checks) { if ($code -match $c[2]) { Add-Finding -Findings $f -Level $c[0] -Text $c[1] } }
-                            }
-                        }
-                    }
-                    $done[$proj.DirectoryName] = $true
-                    Out-Result -Kind 'Project' -Item $proj.FullName -Name $proj.BaseName -Tfm $tfm -Style $style -Findings $f
-                }
-                catch { Write-Warning "${computer}: could not read $($proj.FullName) ($($_.Exception.GetBaseException().Message))" }
-            }
-            if ($projects.Count -gt 0) { continue }
+			# ---- Projects ----
+			$projects = @($files | Where-Object { $_.Extension -in @('.csproj', '.vbproj') })
+			foreach ($proj in $projects)
+			{
+				try
+				{
+					$f = New-Finding
+					$x = Read-Xml -File $proj.FullName
+					$root = $x.DocumentElement
+					$style = if ($root.GetAttribute('Sdk')) { 'Sdk' } else { 'Legacy' }
+					$tfmNode = $x.SelectSingleNode("//*[local-name()='TargetFramework' or local-name()='TargetFrameworks' or local-name()='TargetFrameworkVersion']")
+					$tfm = if ($tfmNode) { $tfmNode.InnerText.Trim() } else { '' }
+					if ($tfm -match '^v(\d)\.(\d)(\.(\d))?$') { $tfm = "net$($Matches[1])$($Matches[2])$($Matches[4])" }
+					if ($tfm -match ';')
+					{
+						# Multi-targeted: rate the oldest .NET Framework target, if any.
+						$fx = @($tfm.Split(';') | Where-Object { $_ -match '^net\d{2,3}$' })
+						$tfm = if ($fx.Count) { $fx[0] } else { $tfm.Split(';')[0] }
+					}
+					if ($style -eq 'Legacy') { Add-Finding -Findings $f -Level 'Work' -Text 'Legacy project file (convert to SDK style)' }
+					if (Test-Path -LiteralPath (Join-Path -Path $proj.DirectoryName -ChildPath 'packages.config')) { Add-Finding -Findings $f -Level 'Work' -Text 'packages.config (move to PackageReference)' }
+					foreach ($ref in @($x.SelectNodes("//*[local-name()='Reference']")))
+					{
+						$inc = ($ref.GetAttribute('Include') -split ',')[0]
+						if ($inc -eq 'System.Web') { Add-Finding -Findings $f -Level 'Work' -Text 'System.Web (HttpContext.Current and similar)' }
+						foreach ($c in $checks) { if ($c[3] -contains $inc) { Add-Finding -Findings $f -Level $c[0] -Text $c[1] } }
+					}
+					foreach ($src in @(Get-Tree -Root $proj.DirectoryName -Max 5000))
+					{
+						switch -Regex ($src.Extension)
+						{
+							'^\.(aspx|ascx|master)$' { Add-Finding -Findings $f -Level 'Blocker' -Text 'ASP.NET Web Forms'; break }
+							'^\.svc$' { Add-Finding -Findings $f -Level 'Blocker' -Text 'WCF service (server side)'; break }
+							'^\.asmx$' { Add-Finding -Findings $f -Level 'Work' -Text 'ASMX web services (move to ASP.NET Core or gRPC)'; break }
+							'^\.(xoml|xamlx)$' { Add-Finding -Findings $f -Level 'Blocker' -Text 'Windows Workflow Foundation'; break }
+							'^\.(cs|vb)$'
+							{
+								if ($src.Length -gt 2MB) { break }
+								$code = [IO.File]::ReadAllText($src.FullName)
+								foreach ($c in $checks) { if ($code -match $c[2]) { Add-Finding -Findings $f -Level $c[0] -Text $c[1] } }
+							}
+						}
+					}
+					$done[$proj.DirectoryName] = $true
+					Out-Result -Kind 'Project' -Item $proj.FullName -Name $proj.BaseName -Tfm $tfm -Style $style -Findings $f
+				}
+				catch { Write-Warning "${computer}: could not read $($proj.FullName) ($($_.Exception.GetBaseException().Message))" }
+			}
+			if ($projects.Count -gt 0) { continue }
 
-            # ---- Deployed web apps ----
-            $webConfig = $files | Where-Object { $_.Name -eq 'web.config' } | Select-Object -First 1
-            $hasBin = Test-Path -LiteralPath (Join-Path -Path $dir -ChildPath 'bin') -PathType Container
-            $content = @($files | Where-Object { $_.Extension -in @('.aspx', '.ascx', '.master', '.svc', '.asmx', '.asax', '.cshtml', '.vbhtml', '.xamlx') })
-            if ($webConfig -and ($hasBin -or $content.Count -gt 0) -and -not $done.ContainsKey($dir)) {
-                try {
-                    $f = New-Finding
-                    $x = Read-Xml -File $webConfig.FullName
-                    $tfm = ''
-                    $comp = $x.SelectSingleNode('/configuration/system.web/compilation')
-                    $rt = $x.SelectSingleNode('/configuration/system.web/httpRuntime')
-                    if ($rt -and $rt.GetAttribute('targetFramework')) { $tfm = $rt.GetAttribute('targetFramework') }
-                    elseif ($comp -and $comp.GetAttribute('targetFramework')) { $tfm = $comp.GetAttribute('targetFramework') }
-                    if ($tfm -match '^(\d)\.(\d)(\.(\d))?$') { $tfm = "net$($Matches[1])$($Matches[2])$($Matches[4])" }
-                    if ($x.SelectSingleNode("/configuration/system.webServer/handlers/add[starts-with(@modules,'AspNetCoreModule')] | /configuration/location/system.webServer/handlers/add[starts-with(@modules,'AspNetCoreModule')]")) {
-                        $rc = @($files | Where-Object { $_.Name -like '*.runtimeconfig.json' }) | Select-Object -First 1
-                        $tfm = 'netcoreapp'
-                        if ($rc) {
-                            try { $j = Get-Content -LiteralPath $rc.FullName -Raw | ConvertFrom-Json; if ($j.runtimeOptions.PSObject.Properties.Name -contains 'tfm') { $tfm = [string]$j.runtimeOptions.tfm } } catch { }
-                        }
-                    }
-                    else {
-                        $tree = @(Get-Tree -Root $dir -Max 20000)
-                        if ($tree | Where-Object { $_.Extension -in @('.aspx', '.ascx', '.master') }) { Add-Finding -Findings $f -Level 'Blocker' -Text 'ASP.NET Web Forms' }
-                        if ($tree | Where-Object { $_.Extension -eq '.svc' }) { Add-Finding -Findings $f -Level 'Blocker' -Text 'WCF service (server side)' }
-                        if ($tree | Where-Object { $_.Extension -eq '.asmx' }) { Add-Finding -Findings $f -Level 'Work' -Text 'ASMX web services (move to ASP.NET Core or gRPC)' }
-                        if ($tree | Where-Object { $_.Extension -in @('.xamlx', '.xoml') }) { Add-Finding -Findings $f -Level 'Blocker' -Text 'Windows Workflow Foundation' }
-                        if ($x.SelectSingleNode('/configuration/system.serviceModel/services/service')) { Add-Finding -Findings $f -Level 'Blocker' -Text 'WCF service (server side)' }
-                        if ($x.SelectSingleNode('/configuration/system.serviceModel/client/endpoint')) { Add-Finding -Findings $f -Level 'Note' -Text 'WCF client (use the System.ServiceModel client packages)' }
-                        if ($x.SelectSingleNode("/configuration/system.web/membership[@defaultProvider] | /configuration/system.web/roleManager[@enabled='true']")) { Add-Finding -Findings $f -Level 'Work' -Text 'ASP.NET Membership or Role providers' }
-                        if ($x.SelectSingleNode('/configuration/system.web/trust[@level]') -and $x.SelectSingleNode('/configuration/system.web/trust').GetAttribute('level') -ne 'Full') { Add-Finding -Findings $f -Level 'Blocker' -Text 'Code Access Security' }
-                        if ($x.SelectSingleNode('/configuration/system.runtime.remoting')) { Add-Finding -Findings $f -Level 'Blocker' -Text '.NET Remoting' }
-                        Add-Finding -Findings $f -Level 'Work' -Text 'System.Web (HttpContext.Current and similar)'
-                        Test-Binaries -Findings $f -Bin (Join-Path -Path $dir -ChildPath 'bin')
-                    }
-                    $done[$dir] = $true
-                    Out-Result -Kind 'WebApp' -Item $dir -Name (Split-Path -Path $dir -Leaf) -Tfm $tfm -Style '' -Findings $f
-                }
-                catch { Write-Warning "${computer}: could not read $($webConfig.FullName) ($($_.Exception.GetBaseException().Message))" }
-                continue
-            }
+			# ---- Deployed web apps ----
+			$webConfig = $files | Where-Object { $_.Name -eq 'web.config' } | Select-Object -First 1
+			$hasBin = Test-Path -LiteralPath (Join-Path -Path $dir -ChildPath 'bin') -PathType Container
+			$content = @($files | Where-Object { $_.Extension -in @('.aspx', '.ascx', '.master', '.svc', '.asmx', '.asax', '.cshtml', '.vbhtml', '.xamlx') })
+			if ($webConfig -and ($hasBin -or $content.Count -gt 0) -and -not $done.ContainsKey($dir))
+			{
+				try
+				{
+					$f = New-Finding
+					$x = Read-Xml -File $webConfig.FullName
+					$tfm = ''
+					$comp = $x.SelectSingleNode('/configuration/system.web/compilation')
+					$rt = $x.SelectSingleNode('/configuration/system.web/httpRuntime')
+					if ($rt -and $rt.GetAttribute('targetFramework')) { $tfm = $rt.GetAttribute('targetFramework') }
+					elseif ($comp -and $comp.GetAttribute('targetFramework')) { $tfm = $comp.GetAttribute('targetFramework') }
+					if ($tfm -match '^(\d)\.(\d)(\.(\d))?$') { $tfm = "net$($Matches[1])$($Matches[2])$($Matches[4])" }
+					if ($x.SelectSingleNode("/configuration/system.webServer/handlers/add[starts-with(@modules,'AspNetCoreModule')] | /configuration/location/system.webServer/handlers/add[starts-with(@modules,'AspNetCoreModule')]"))
+					{
+						$rc = @($files | Where-Object { $_.Name -like '*.runtimeconfig.json' }) | Select-Object -First 1
+						$tfm = 'netcoreapp'
+						if ($rc)
+						{
+							try { $j = Get-Content -LiteralPath $rc.FullName -Raw | ConvertFrom-Json; if ($j.runtimeOptions.PSObject.Properties.Name -contains 'tfm') { $tfm = [string]$j.runtimeOptions.tfm } } catch { }
+						}
+					}
+					else
+					{
+						$tree = @(Get-Tree -Root $dir -Max 20000)
+						if ($tree | Where-Object { $_.Extension -in @('.aspx', '.ascx', '.master') }) { Add-Finding -Findings $f -Level 'Blocker' -Text 'ASP.NET Web Forms' }
+						if ($tree | Where-Object { $_.Extension -eq '.svc' }) { Add-Finding -Findings $f -Level 'Blocker' -Text 'WCF service (server side)' }
+						if ($tree | Where-Object { $_.Extension -eq '.asmx' }) { Add-Finding -Findings $f -Level 'Work' -Text 'ASMX web services (move to ASP.NET Core or gRPC)' }
+						if ($tree | Where-Object { $_.Extension -in @('.xamlx', '.xoml') }) { Add-Finding -Findings $f -Level 'Blocker' -Text 'Windows Workflow Foundation' }
+						if ($x.SelectSingleNode('/configuration/system.serviceModel/services/service')) { Add-Finding -Findings $f -Level 'Blocker' -Text 'WCF service (server side)' }
+						if ($x.SelectSingleNode('/configuration/system.serviceModel/client/endpoint')) { Add-Finding -Findings $f -Level 'Note' -Text 'WCF client (use the System.ServiceModel client packages)' }
+						if ($x.SelectSingleNode("/configuration/system.web/membership[@defaultProvider] | /configuration/system.web/roleManager[@enabled='true']")) { Add-Finding -Findings $f -Level 'Work' -Text 'ASP.NET Membership or Role providers' }
+						if ($x.SelectSingleNode('/configuration/system.web/trust[@level]') -and $x.SelectSingleNode('/configuration/system.web/trust').GetAttribute('level') -ne 'Full') { Add-Finding -Findings $f -Level 'Blocker' -Text 'Code Access Security' }
+						if ($x.SelectSingleNode('/configuration/system.runtime.remoting')) { Add-Finding -Findings $f -Level 'Blocker' -Text '.NET Remoting' }
+						Add-Finding -Findings $f -Level 'Work' -Text 'System.Web (HttpContext.Current and similar)'
+						Test-Binaries -Findings $f -Bin (Join-Path -Path $dir -ChildPath 'bin')
+					}
+					$done[$dir] = $true
+					Out-Result -Kind 'WebApp' -Item $dir -Name (Split-Path -Path $dir -Leaf) -Tfm $tfm -Style '' -Findings $f
+				}
+				catch { Write-Warning "${computer}: could not read $($webConfig.FullName) ($($_.Exception.GetBaseException().Message))" }
+				continue
+			}
 
-            # ---- Deployed exe apps (.NET Framework apps have an .exe.config) ----
-            foreach ($cfg in @($files | Where-Object { $_.Name -like '*.exe.config' })) {
-                $exe = Join-Path -Path $dir -ChildPath ($cfg.Name -replace '\.config$', '')
-                if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }
-                $rcPath = Join-Path -Path $dir -ChildPath (($cfg.Name -replace '\.exe\.config$', '') + '.runtimeconfig.json')
-                try {
-                    $f = New-Finding
-                    $tfm = ''
-                    if (Test-Path -LiteralPath $rcPath -PathType Leaf) {
-                        $tfm = 'netcoreapp'
-                        try { $j = Get-Content -LiteralPath $rcPath -Raw | ConvertFrom-Json; if ($j.runtimeOptions.PSObject.Properties.Name -contains 'tfm') { $tfm = [string]$j.runtimeOptions.tfm } } catch { }
-                    }
-                    else {
-                        $x = Read-Xml -File $cfg.FullName
-                        $sr = $x.SelectSingleNode('/configuration/startup/supportedRuntime[@sku]')
-                        if ($sr -and $sr.GetAttribute('sku') -match 'Version=v(\d)\.(\d)(\.(\d))?') { $tfm = "net$($Matches[1])$($Matches[2])$($Matches[4])" }
-                        elseif ($x.SelectSingleNode("/configuration/startup/supportedRuntime[@version='v2.0.50727']")) { $tfm = 'net35' }
-                        else { $tfm = 'net4x' }
-                        if ($x.SelectSingleNode('/configuration/system.serviceModel/services/service')) { Add-Finding -Findings $f -Level 'Blocker' -Text 'WCF service (server side)' }
-                        if ($x.SelectSingleNode('/configuration/system.serviceModel/client/endpoint')) { Add-Finding -Findings $f -Level 'Note' -Text 'WCF client (use the System.ServiceModel client packages)' }
-                        if ($x.SelectSingleNode('/configuration/system.runtime.remoting')) { Add-Finding -Findings $f -Level 'Blocker' -Text '.NET Remoting' }
-                        Test-Binaries -Findings $f -Bin $dir
-                    }
-                    Out-Result -Kind 'App' -Item $exe -Name ([IO.Path]::GetFileNameWithoutExtension($exe)) -Tfm $tfm -Style '' -Findings $f
-                }
-                catch { Write-Warning "${computer}: could not read $($cfg.FullName) ($($_.Exception.GetBaseException().Message))" }
-            }
-            # A project or web app was handled above with its whole tree. Anything else: keep looking further down.
-            foreach ($d in $folder.Folders) { $stack.Push($d) }
-        }
-    }
-    #endregion
+			# ---- Deployed exe apps (.NET Framework apps have an .exe.config) ----
+			foreach ($cfg in @($files | Where-Object { $_.Name -like '*.exe.config' }))
+			{
+				$exe = Join-Path -Path $dir -ChildPath ($cfg.Name -replace '\.config$', '')
+				if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { continue }
+				$rcPath = Join-Path -Path $dir -ChildPath (($cfg.Name -replace '\.exe\.config$', '') + '.runtimeconfig.json')
+				try
+				{
+					$f = New-Finding
+					$tfm = ''
+					if (Test-Path -LiteralPath $rcPath -PathType Leaf)
+					{
+						$tfm = 'netcoreapp'
+						try { $j = Get-Content -LiteralPath $rcPath -Raw | ConvertFrom-Json; if ($j.runtimeOptions.PSObject.Properties.Name -contains 'tfm') { $tfm = [string]$j.runtimeOptions.tfm } } catch { }
+					}
+					else
+					{
+						$x = Read-Xml -File $cfg.FullName
+						$sr = $x.SelectSingleNode('/configuration/startup/supportedRuntime[@sku]')
+						if ($sr -and $sr.GetAttribute('sku') -match 'Version=v(\d)\.(\d)(\.(\d))?') { $tfm = "net$($Matches[1])$($Matches[2])$($Matches[4])" }
+						elseif ($x.SelectSingleNode("/configuration/startup/supportedRuntime[@version='v2.0.50727']")) { $tfm = 'net35' }
+						else { $tfm = 'net4x' }
+						if ($x.SelectSingleNode('/configuration/system.serviceModel/services/service')) { Add-Finding -Findings $f -Level 'Blocker' -Text 'WCF service (server side)' }
+						if ($x.SelectSingleNode('/configuration/system.serviceModel/client/endpoint')) { Add-Finding -Findings $f -Level 'Note' -Text 'WCF client (use the System.ServiceModel client packages)' }
+						if ($x.SelectSingleNode('/configuration/system.runtime.remoting')) { Add-Finding -Findings $f -Level 'Blocker' -Text '.NET Remoting' }
+						Test-Binaries -Findings $f -Bin $dir
+					}
+					Out-Result -Kind 'App' -Item $exe -Name ([IO.Path]::GetFileNameWithoutExtension($exe)) -Tfm $tfm -Style '' -Findings $f
+				}
+				catch { Write-Warning "${computer}: could not read $($cfg.FullName) ($($_.Exception.GetBaseException().Message))" }
+			}
+			# A project or web app was handled above with its whole tree. Anything else: keep looking further down.
+			foreach ($d in $folder.Folders) { $stack.Push($d) }
+		}
+	}
+	#endregion
 }
 
-process {
-    if ($cancelled) { return }
-    # Paths are kept per server, so piped apps and services are scanned where they are.
-    Add-PathGroup -Groups $groups -ComputerName $ComputerName -Path $Path
+process
+{
+	if ($cancelled) { return }
+	# Paths are kept per server, so piped apps and services are scanned where they are.
+	Add-PathGroup -Groups $groups -ComputerName $ComputerName -Path $Path
 }
 
-end {
-    if ($cancelled) { return }
-    Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude } | Add-OutputType -TypeName 'ServerGuard.DotNetMigrationReadiness'
+end
+{
+	if ($cancelled) { return }
+	Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude } | Add-OutputType -TypeName 'ServerGuard.DotNetMigrationReadiness'
 }
