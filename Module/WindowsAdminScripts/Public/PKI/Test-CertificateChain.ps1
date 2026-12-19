@@ -1,0 +1,816 @@
+<#
+.SYNOPSIS
+    Checks that a certificate chains to a trusted root and is not revoked. The certificate can come from a
+    certificate store, a file, the pipeline or a remote TLS endpoint.
+
+.DESCRIPTION
+    For each certificate, this script builds the chain with the Windows chain engine on the server that does the
+    check, the same way Windows and .NET apps build it. It checks revocation for every certificate in the chain and
+    returns one object per certificate with what it found. Nothing is changed.
+
+    You can give it certificates in four ways:
+      - A thumbprint, or a whole store, with -Thumbprint and -StoreName. With no input at all, it checks every
+        certificate in the local machine Personal (My) store.
+      - Certificate files with -Path. DER and Base64 (PEM) .cer and .crt files and .p7b bundles are read. When a
+        file holds several certificates, the ones that issued another certificate in the file are used as
+        intermediates and only the others are checked.
+      - Certificate objects from the pipeline, for example from Get-ChildItem Cert:\LocalMachine\My.
+      - A TLS endpoint with -Endpoint, such as a web site, an LDAPS port or any other service that starts TLS
+        straight away. The script connects, reads the certificate the server sends, and checks it with the
+        intermediates the server sent, like a client would. It also checks that the host name is in the
+        certificate.
+
+    With -ComputerName, the check runs on each of those servers through PowerShell remoting. That tells you
+    whether those servers trust the chain and can reach the CRL and OCSP addresses. A thumbprint or store is read
+    on the remote server. Files and certificate objects are read locally and sent to the remote server. An
+    endpoint is contacted from the remote server.
+
+    What it flags:
+      High    The chain doesn't build to a trusted root, a certificate in the chain is revoked, expired or not yet
+              valid, a signature is invalid, or the certificate is not valid for -Purpose.
+      High    The host name of an endpoint is not in its certificate.
+      High    The certificate, file or endpoint can't be read.
+      Medium  Revocation could not be checked, usually because a CRL or OCSP address can't be reached.
+      Medium  A certificate in the chain expires within -WarningDays days.
+      Medium  A certificate below the root is signed with SHA-1 or MD5, or has an RSA key under 2048 bits.
+      Medium  An endpoint didn't send its intermediate CA certificates. Clients that can't download them fail.
+              This is only checked in PowerShell 7.
+      Info    Revocation was not checked because -RevocationMode is NoCheck.
+
+    Severity is OK when nothing was found.
+
+    Each object has these properties:
+      Server, Source, Target, Subject, Issuer, Thumbprint, NotBefore, NotAfter, DaysLeft, HasPrivateKey,
+      Severity, Findings, ChainValid, ChainStatus, Chain, Purpose, RevocationMode, DnsNames, HostName,
+      HostNameMatch, TlsProtocol, SentCertificates, CrlUrls, OcspUrls, CAIssuerUrls, Error
+
+    Chain lists every certificate from the one checked up to the root, with its own status. The console shows a
+    short table. Use Format-List * or Select-Object to see the rest.
+
+.PARAMETER Thumbprint
+    Thumbprints of certificates to check. Without -StoreName, every store in -StoreLocation is searched. Also
+    taken from the Thumbprint property of piped objects.
+
+.PARAMETER StoreName
+    The store to read, such as My, WebHosting or "Remote Desktop". Without -Thumbprint, every certificate in the
+    store is checked. Default: My.
+
+.PARAMETER StoreLocation
+    LocalMachine (default) or CurrentUser.
+
+.PARAMETER Path
+    Certificate files to check. Also taken from the FullName property of piped files.
+
+.PARAMETER Certificate
+    Certificate objects to check, usually from the pipeline.
+
+.PARAMETER Endpoint
+    TLS endpoints to connect to, as host, host:port or a URL such as https://www.contoso.com or ldaps://dc01.
+    Without a port, -Port is used. A URL uses the usual port for its scheme (https 443, ldaps 636, smtps 465,
+    imaps 993, pop3s 995, ftps 990) unless it names one.
+
+.PARAMETER Port
+    Port for endpoints that don't name one. Default: 443.
+
+.PARAMETER ServerName
+    The host name to send in SNI and to check against the certificate, when it differs from the address you
+    connect to. For example, connect to a load balancer member by IP address and check the site name.
+
+.PARAMETER Purpose
+    What the certificate must be valid for: Any, ServerAuth, ClientAuth, CodeSigning or SmartcardLogon. Default:
+    ServerAuth for endpoints and Any for everything else.
+
+.PARAMETER RevocationMode
+    Online (default) fetches CRLs and OCSP answers when needed. Offline uses only what the server has cached.
+    NoCheck skips revocation.
+
+.PARAMETER RevocationFlag
+    Which certificates to check for revocation: ExcludeRoot (default), EntireChain or EndCertificateOnly.
+
+.PARAMETER WarningDays
+    Flag certificates in the chain that expire within this many days. Default: 30.
+
+.PARAMETER TimeoutSeconds
+    How long to wait to connect to an endpoint, for its TLS handshake, and for each CRL or OCSP download.
+    Default: 10.
+
+.PARAMETER ComputerName
+    Servers to run the check on through PowerShell remoting. Without it the check runs on this computer. Also
+    taken from the Server, DNSHostName or PSComputerName property of piped objects, so the output of
+    Get-ADComputer can be piped in.
+
+.PARAMETER Credential
+    Optional. Account to connect with when -ComputerName is used.
+
+.PARAMETER UseSSL
+    Connect to WinRM over HTTPS.
+
+.PARAMETER ConfigurationName
+    Optional remoting endpoint (session configuration). Default: microsoft.powershell.
+
+.PARAMETER AcceptDisclaimer
+    Skips the disclaimer prompt so the script can run unattended.
+
+.EXAMPLE
+    .\Test-CertificateChain.ps1
+    Checks every certificate in the local machine Personal store.
+
+.EXAMPLE
+    .\Test-CertificateChain.ps1 -Endpoint www.contoso.com, ldaps://dc01.contoso.com
+    Connects to both endpoints and checks the certificate each one sends.
+
+.EXAMPLE
+    Get-ChildItem -Path Cert:\LocalMachine\My | Where-Object HasPrivateKey | .\Test-CertificateChain.ps1
+    Checks the local certificates that have a private key.
+
+.EXAMPLE
+    .\Test-CertificateChain.ps1 -Path C:\Temp\web.cer -ComputerName WEB01, WEB02 -Purpose ServerAuth
+    Checks whether WEB01 and WEB02 trust the certificate in web.cer and can check its revocation.
+
+.EXAMPLE
+    .\Test-CertificateChain.ps1 -ComputerName WEB01, WEB02 -StoreName WebHosting | Where-Object Severity -eq 'High'
+    Lists the certificates in the WebHosting store on both servers that have a serious problem.
+
+.EXAMPLE
+    Get-Content .\sites.txt | .\Test-CertificateChain.ps1 -WarningDays 60 |
+        Select-Object Target, Severity, Subject, NotAfter, @{ Name = 'Findings'; Expression = { $_.Findings -join ' | ' } } |
+        Export-Csv .\chains.csv -NoTypeInformation
+    Checks every endpoint listed in sites.txt, one per line, and saves the results to a CSV file.
+
+.NOTES
+    Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
+    and test it thoroughly in a non-production environment first.
+#>
+[CmdletBinding(DefaultParameterSetName = 'Store')]
+param(
+    [Parameter(ParameterSetName = 'Store', ValueFromPipelineByPropertyName = $true)]
+    [string[]]$Thumbprint,
+
+    [Parameter(ParameterSetName = 'Store')]
+    [string]$StoreName,
+
+    [Parameter(ParameterSetName = 'Store')]
+    [ValidateSet('LocalMachine', 'CurrentUser')]
+    [string]$StoreLocation = 'LocalMachine',
+
+    [Parameter(ParameterSetName = 'Path', Mandatory = $true, ValueFromPipelineByPropertyName = $true)]
+    [Alias('FullName')]
+    [string[]]$Path,
+
+    [Parameter(ParameterSetName = 'Certificate', Mandatory = $true, ValueFromPipeline = $true)]
+    [System.Security.Cryptography.X509Certificates.X509Certificate2[]]$Certificate,
+
+    [Parameter(ParameterSetName = 'Endpoint', Mandatory = $true, ValueFromPipeline = $true)]
+    [Alias('Uri')]
+    [string[]]$Endpoint,
+
+    [Parameter(ParameterSetName = 'Endpoint')]
+    [ValidateRange(1, 65535)]
+    [int]$Port = 443,
+
+    [Parameter(ParameterSetName = 'Endpoint')]
+    [string]$ServerName,
+
+    [ValidateSet('Any', 'ServerAuth', 'ClientAuth', 'CodeSigning', 'SmartcardLogon')]
+    [string]$Purpose,
+
+    [ValidateSet('Online', 'Offline', 'NoCheck')]
+    [string]$RevocationMode = 'Online',
+
+    [ValidateSet('ExcludeRoot', 'EntireChain', 'EndCertificateOnly')]
+    [string]$RevocationFlag = 'ExcludeRoot',
+
+    [ValidateRange(1, 3650)]
+    [int]$WarningDays = 30,
+
+    [ValidateRange(1, 300)]
+    [int]$TimeoutSeconds = 10,
+
+    [Parameter(ValueFromPipelineByPropertyName = $true)]
+    [Alias('Server', 'DNSHostName', 'PSComputerName')]
+    [string[]]$ComputerName,
+
+    [System.Management.Automation.PSCredential]$Credential,
+
+    [switch]$UseSSL,
+
+    [string]$ConfigurationName,
+
+    [switch]$AcceptDisclaimer
+)
+
+begin {
+    Set-StrictMode -Version 2.0
+    $ErrorActionPreference = 'Stop'
+
+    $script:cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+    Register-OutputFormat -TypeName 'WindowsAdminScripts.CertificateChainResult'
+
+    $OutputTypeName = 'WindowsAdminScripts.CertificateChainResult'
+    $purposeOids = @{
+        ServerAuth     = '1.3.6.1.5.5.7.3.1'
+        ClientAuth     = '1.3.6.1.5.5.7.3.2'
+        CodeSigning    = '1.3.6.1.5.5.7.3.3'
+        SmartcardLogon = '1.3.6.1.4.1.311.20.2.2'
+    }
+    $schemePorts = @{ https = 443; ldaps = 636; smtps = 465; imaps = 993; pop3s = 995; ftps = 990 }
+    $localNames = @('.', 'localhost', '127.0.0.1', '::1')
+
+    # Work items, grouped by the servers that run them. The key '' means this computer.
+    $groups = [ordered]@{}
+    $script:itemId = 0
+
+    function Test-LocalName([string]$Name) {
+        $me = [Environment]::MachineName
+        return ($localNames -contains $Name) -or ($Name -ieq $me) -or ($Name -like "$me.*")
+    }
+
+    function Add-Item([hashtable]$Item, [string[]]$Computers) {
+        $names = @($Computers | Where-Object -FilterScript { $_ })
+        $hasLocal = ($names.Count -eq 0) -or (@($names | Where-Object -FilterScript { Test-LocalName -Name $_ }).Count -gt 0)
+        $remoteNames = @($names | Where-Object -FilterScript { -not (Test-LocalName -Name $_) } | Select-Object -Unique)
+        $script:itemId++
+        $Item['Id'] = $script:itemId
+        $Item['Purpose'] = if ($Purpose) { $Purpose } elseif ($Item['Kind'] -eq 'Endpoint') { 'ServerAuth' } else { 'Any' }
+        $Item['PurposeOid'] = if ($purposeOids.ContainsKey($Item['Purpose'])) { $purposeOids[$Item['Purpose']] } else { '' }
+        if ($hasLocal) {
+            if (-not $groups.Contains('')) { $groups[''] = New-Object -TypeName 'System.Collections.Generic.List[hashtable]' }
+            $groups[''].Add($Item)
+        }
+        if ($remoteNames.Count -gt 0) {
+            $key = ($remoteNames | Sort-Object) -join ','
+            if (-not $groups.Contains($key)) { $groups[$key] = New-Object -TypeName 'System.Collections.Generic.List[hashtable]' }
+            $groups[$key].Add($Item)
+        }
+    }
+
+    function New-ErrorResult([string]$Source, [string]$Target, [string]$Message) {
+        [pscustomobject]@{
+            PSTypeName = $OutputTypeName
+            Server = [Environment]::MachineName; Source = $Source; Target = $Target; Subject = ''; Issuer = ''; Thumbprint = ''
+            NotBefore = $null; NotAfter = $null; DaysLeft = $null; HasPrivateKey = $null
+            Severity = 'High'; Findings = @("High: $Message"); ChainValid = $false; ChainStatus = @(); Chain = @()
+            Purpose = ''; RevocationMode = $RevocationMode; DnsNames = @(); HostName = ''; HostNameMatch = $null
+            TlsProtocol = ''; SentCertificates = $null; CrlUrls = @(); OcspUrls = @(); CAIssuerUrls = @(); Error = $Message
+        }
+    }
+
+    function Read-CertificateFile([string]$File) {
+        # Returns every certificate in a DER, PEM or PKCS #7 file as raw bytes.
+        $bytes = [IO.File]::ReadAllBytes($File)
+        $text = [Text.Encoding]::ASCII.GetString($bytes)
+        $found = New-Object -TypeName 'System.Collections.Generic.List[byte[]]'
+        $pem = [regex]::Matches($text, '-----BEGIN (?:X509 |TRUSTED )?CERTIFICATE-----([A-Za-z0-9+/=\s]+?)-----END')
+        if ($pem.Count -gt 0) {
+            foreach ($m in $pem) { $found.Add([Convert]::FromBase64String(($m.Groups[1].Value -replace '\s', ''))) }
+            return $found.ToArray()
+        }
+        $pkcs7 = [regex]::Match($text, '-----BEGIN PKCS7-----([A-Za-z0-9+/=\s]+?)-----END')
+        if ($pkcs7.Success) { $bytes = [Convert]::FromBase64String(($pkcs7.Groups[1].Value -replace '\s', '')) }
+        elseif ($text -match '^\s*[A-Za-z0-9+/=\r\n]+\s*$') {
+            try { $bytes = [Convert]::FromBase64String(($text -replace '\s', '')) } catch { $null = $_ }
+        }
+        $collection = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2Collection
+        $collection.Import([byte[]]$bytes)
+        foreach ($c in $collection) { $found.Add($c.RawData) }
+        $found.ToArray()
+    }
+
+    #region Worker: runs on each server (locally or through Invoke-Command) ---------------------------------------
+    $Worker = {
+        param(
+            [Parameter(Mandatory = $true)]
+            [hashtable]$Options
+        )
+        Set-StrictMode -Version 2.0
+        $ErrorActionPreference = 'Stop'
+
+        $warningDays = [int]$Options['WarningDays']
+        $timeout = [int]$Options['TimeoutSeconds']
+        $revMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]$Options['RevocationMode']
+        $revFlag = [System.Security.Cryptography.X509Certificates.X509RevocationFlag]$Options['RevocationFlag']
+        $isCore = $PSVersionTable.PSEdition -eq 'Core'
+        $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
+
+        function Read-DerLength([byte[]]$Data, [ref]$Pos) {
+            $l = [int]$Data[$Pos.Value]; $Pos.Value++
+            if ($l -band 0x80) { $n = $l -band 0x7F; $l = 0; for ($k = 0; $k -lt $n; $k++) { $l = ($l -shl 8) -bor $Data[$Pos.Value]; $Pos.Value++ } }
+            return $l
+        }
+
+        function Get-DerChildren([byte[]]$Data, [int]$Start, [int]$End) {
+            # Splits the content of a DER structure into its child elements.
+            $list = New-Object -TypeName 'System.Collections.Generic.List[object]'
+            $pos = $Start
+            while ($pos -lt $End -and $pos -lt $Data.Length) {
+                $tag = [int]$Data[$pos]; $pos++
+                $len = Read-DerLength -Data $Data -Pos ([ref]$pos)
+                $list.Add([pscustomobject]@{ Tag = $tag; Start = $pos; End = $pos + $len })
+                $pos += $len
+            }
+            $list.ToArray()
+        }
+
+        function Get-UrisIn([byte[]]$Data, [int]$Start, [int]$End) {
+            # Finds every uniformResourceIdentifier ([6]) inside a DER structure.
+            $uris = New-Object -TypeName 'System.Collections.Generic.List[string]'
+            foreach ($c in (Get-DerChildren -Data $Data -Start $Start -End $End)) {
+                if ($c.Tag -eq 0x86) { $uris.Add([Text.Encoding]::ASCII.GetString($Data, $c.Start, $c.End - $c.Start)) }
+                elseif ($c.Tag -band 0x20) { foreach ($u in (Get-UrisIn -Data $Data -Start $c.Start -End $c.End)) { $uris.Add($u) } }
+            }
+            $uris.ToArray()
+        }
+
+        function Get-CertificateUrls([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
+            $r = @{ Crl = @(); Ocsp = @(); CAIssuers = @() }
+            foreach ($ext in $Cert.Extensions) {
+                try {
+                    $d = $ext.RawData
+                    if ($ext.Oid.Value -eq '2.5.29.31') {
+                        $r.Crl = @(Get-UrisIn -Data $d -Start 0 -End $d.Length)
+                    }
+                    elseif ($ext.Oid.Value -eq '1.3.6.1.5.5.7.1.1') {
+                        $outer = @(Get-DerChildren -Data $d -Start 0 -End $d.Length)
+                        if ($outer.Count -eq 0) { continue }
+                        foreach ($desc in (Get-DerChildren -Data $d -Start $outer[0].Start -End $outer[0].End)) {
+                            $parts = @(Get-DerChildren -Data $d -Start $desc.Start -End $desc.End)
+                            if ($parts.Count -lt 2 -or $parts[0].Tag -ne 0x06) { continue }
+                            $oid = [BitConverter]::ToString($d, $parts[0].Start, $parts[0].End - $parts[0].Start)
+                            $uris = @(Get-UrisIn -Data $d -Start $desc.Start -End $desc.End)
+                            if ($oid -eq '2B-06-01-05-05-07-30-01') { $r.Ocsp += $uris }
+                            elseif ($oid -eq '2B-06-01-05-05-07-30-02') { $r.CAIssuers += $uris }
+                        }
+                    }
+                }
+                catch { $null = $_ }
+            }
+            return $r
+        }
+
+        function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
+            # Reads the DNS names and IP addresses from the Subject Alternative Name extension.
+            $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
+            $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+            if ($ext) {
+                $d = $ext.RawData
+                $outer = @(Get-DerChildren -Data $d -Start 0 -End $d.Length)
+                if ($outer.Count -gt 0) {
+                    foreach ($c in (Get-DerChildren -Data $d -Start $outer[0].Start -End $outer[0].End)) {
+                        $len = $c.End - $c.Start
+                        if ($c.Tag -eq 0x82) { $names.Add([Text.Encoding]::ASCII.GetString($d, $c.Start, $len)) }
+                        elseif ($c.Tag -eq 0x87 -and ($len -eq 4 -or $len -eq 16)) {
+                            $ip = New-Object -TypeName byte[] -ArgumentList $len
+                            [Array]::Copy($d, $c.Start, $ip, 0, $len)
+                            $names.Add(([Net.IPAddress]$ip).ToString())
+                        }
+                    }
+                }
+            }
+            if ($names.Count -eq 0) {
+                $cn = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::DnsName, $false)
+                if ($cn) { $names.Add($cn) }
+            }
+            $names.ToArray()
+        }
+
+        function Test-HostNameMatch([string]$HostName, [string[]]$Names) {
+            foreach ($n in $Names) {
+                if ($n -ieq $HostName) { return $true }
+                if ($n -like '`*.*') {
+                    $suffix = $n.Substring(1)
+                    if ($HostName.Length -gt $suffix.Length -and $HostName.EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) -and $HostName.Substring(0, $HostName.Length - $suffix.Length) -notmatch '\.') { return $true }
+                }
+            }
+            return $false
+        }
+
+        function Get-AlgorithmKeySize([object]$Key) {
+            # Some key classes hide the KeySize getter from PowerShell, so read it through the base class.
+            return [int]([System.Security.Cryptography.AsymmetricAlgorithm].GetProperty('KeySize').GetValue($Key))
+        }
+
+        function Get-KeySize([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
+            try {
+                $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Cert)
+                if ($rsa) { return [pscustomobject]@{ Algorithm = 'RSA'; Size = (Get-AlgorithmKeySize -Key $rsa) } }
+            }
+            catch { $null = $_ }
+            try {
+                $ec = [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPublicKey($Cert)
+                if ($ec) { return [pscustomobject]@{ Algorithm = 'ECDSA'; Size = (Get-AlgorithmKeySize -Key $ec) } }
+            }
+            catch { $null = $_ }
+            return [pscustomobject]@{ Algorithm = $Cert.PublicKey.Oid.FriendlyName; Size = 0 }
+        }
+
+        function Test-SelfSigned([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
+            return ($Cert.SubjectName.RawData.Length -eq $Cert.IssuerName.RawData.Length) -and
+                ([Convert]::ToBase64String($Cert.SubjectName.RawData) -eq [Convert]::ToBase64String($Cert.IssuerName.RawData))
+        }
+
+        function Open-Store([string]$Name, [string]$Location) {
+            $s = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Store -ArgumentList @($Name, [System.Security.Cryptography.X509Certificates.StoreLocation]$Location)
+            try { $s.Open([System.Security.Cryptography.X509Certificates.OpenFlags]'ReadOnly, OpenExistingOnly'); return $s }
+            catch { return $null }
+        }
+
+        function Get-Endpoint([string]$HostName, [int]$Port, [string]$Sni) {
+            # Connects, does a TLS handshake and returns the certificate and the certificates the server sent.
+            $state = @{ Cert = $null; Sent = $null }
+            # In Windows PowerShell a plain TcpClient only speaks IPv4, so use a dual-mode socket there.
+            $client = $null
+            if (-not $isCore) {
+                try {
+                    $client = New-Object -TypeName System.Net.Sockets.TcpClient -ArgumentList ([System.Net.Sockets.AddressFamily]::InterNetworkV6)
+                    $client.Client.DualMode = $true
+                }
+                catch { $client = $null }
+            }
+            if (-not $client) { $client = New-Object -TypeName System.Net.Sockets.TcpClient }
+            $ssl = $null
+            try {
+                $connect = $client.BeginConnect($HostName, $Port, $null, $null)
+                if (-not $connect.AsyncWaitHandle.WaitOne($timeout * 1000)) { throw "No answer on port $Port within $timeout seconds." }
+                $client.EndConnect($connect)
+                $stream = $client.GetStream()
+                $stream.ReadTimeout = $timeout * 1000
+                $stream.WriteTimeout = $timeout * 1000
+                $callback = [System.Net.Security.RemoteCertificateValidationCallback] {
+                    param($sender, $certificate, $chain, $errors)
+                    if ($certificate) { $state.Cert = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList @(, $certificate) }
+                    # PowerShell 7 passes the certificates the server sent in ExtraStore. Windows PowerShell does not.
+                    # A server that sends only its own certificate leaves ExtraStore empty, which is what the check looks for.
+                    if ($isCore -and $chain) {
+                        $sent = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2Collection
+                        foreach ($c in $chain.ChainPolicy.ExtraStore) { $null = $sent.Add((New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList @(, $c.RawData))) }
+                        $state.Sent = $sent
+                    }
+                    return $true
+                }
+                $ssl = New-Object -TypeName System.Net.Security.SslStream -ArgumentList @($stream, $false, $callback)
+                try {
+                    $ssl.AuthenticateAsClient($Sni, $null, [System.Security.Authentication.SslProtocols]::None, $false)
+                }
+                catch [System.ArgumentException], [System.NotSupportedException] {
+                    $ssl.Dispose()
+                    $ssl = New-Object -TypeName System.Net.Security.SslStream -ArgumentList @($stream, $false, $callback)
+                    $ssl.AuthenticateAsClient($Sni, $null, [System.Security.Authentication.SslProtocols]'Tls12, Tls11, Tls', $false)
+                }
+                if (-not $state.Cert -and $ssl.RemoteCertificate) { $state.Cert = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList @(, $ssl.RemoteCertificate) }
+                return [pscustomobject]@{ Certificate = $state.Cert; Sent = $state.Sent; Protocol = [string]$ssl.SslProtocol }
+            }
+            finally {
+                if ($ssl) { $ssl.Dispose() }
+                $client.Close()
+            }
+        }
+
+        function Test-Chain {
+            param(
+                [System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert,
+                [object[]]$Extra,
+                [hashtable]$Item,
+                [string]$Source,
+                [string]$Target,
+                [object]$HasPrivateKey,
+                [object]$Tls
+            )
+            $f = New-Object -TypeName 'System.Collections.Generic.List[string]'
+            $chain = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Chain
+            $chain.ChainPolicy.RevocationMode = $revMode
+            $chain.ChainPolicy.RevocationFlag = $revFlag
+            $chain.ChainPolicy.UrlRetrievalTimeout = [TimeSpan]::FromSeconds($timeout)
+            $chain.ChainPolicy.VerificationTime = Get-Date
+            if ($Item['PurposeOid']) { $null = $chain.ChainPolicy.ApplicationPolicy.Add((New-Object -TypeName System.Security.Cryptography.Oid -ArgumentList $Item['PurposeOid'])) }
+            foreach ($x in @($Extra)) { if ($x) { $null = $chain.ChainPolicy.ExtraStore.Add($x) } }
+
+            $valid = $false
+            try { $valid = $chain.Build($Cert) }
+            catch { $f.Add("High: The chain could not be built ($($_.Exception.GetBaseException().Message)).") }
+
+            $elements = New-Object -TypeName 'System.Collections.Generic.List[object]'
+            $allStatus = New-Object -TypeName 'System.Collections.Generic.List[string]'
+            $count = $chain.ChainElements.Count
+            for ($i = 0; $i -lt $count; $i++) {
+                $e = $chain.ChainElements[$i]
+                $c = $e.Certificate
+                $key = Get-KeySize -Cert $c
+                $flags = @($e.ChainElementStatus | ForEach-Object -Process { [string]$_.Status } | Where-Object -FilterScript { $_ -and $_ -ne 'NoError' })
+                foreach ($s in $flags) { if (-not $allStatus.Contains($s)) { $allStatus.Add($s) } }
+                $role = if ($i -eq 0) { 'Certificate' } elseif ((Test-SelfSigned -Cert $c) -and $i -eq $count - 1) { 'Root' } else { 'Intermediate' }
+                $elements.Add([pscustomobject]@{
+                    Role = $role; Subject = $c.Subject; Thumbprint = $c.Thumbprint; NotAfter = $c.NotAfter
+                    Signature = $c.SignatureAlgorithm.FriendlyName; Key = "$($key.Algorithm) $($key.Size)".Trim()
+                    KeyAlgorithm = $key.Algorithm; KeySize = $key.Size; Status = ($flags -join ', ')
+                })
+            }
+            foreach ($s in @($chain.ChainStatus | ForEach-Object -Process { [string]$_.Status } | Where-Object -FilterScript { $_ -and $_ -ne 'NoError' })) {
+                if (-not $allStatus.Contains($s)) { $allStatus.Add($s) }
+            }
+
+            # Chain problems, by element so the finding names the certificate.
+            $medium = @('RevocationStatusUnknown', 'OfflineRevocation', 'HasWeakSignature')
+            $ignore = @('NotTimeNested', 'NoError')
+            $messages = @{
+                NotTimeValid            = 'is expired or not yet valid'
+                Revoked                 = 'is revoked'
+                NotSignatureValid       = 'has an invalid signature'
+                NotValidForUsage        = "is not valid for $($Item['Purpose'])"
+                UntrustedRoot           = 'is not a trusted root on this server'
+                PartialChain            = 'chains to an issuer that could not be found, so the chain stops short of a trusted root'
+                ExplicitDistrust        = 'is explicitly distrusted on this server'
+                Cyclic                  = 'is part of a chain that loops'
+                RevocationStatusUnknown = 'could not be checked for revocation. Its CRL or OCSP server may be out of reach from this server'
+                OfflineRevocation       = 'could not be checked for revocation. Its CRL or OCSP server may be out of reach from this server'
+                HasWeakSignature        = 'has a weak signature'
+            }
+            for ($i = 0; $i -lt $elements.Count; $i++) {
+                $el = $elements[$i]
+                $name = if ($i -eq 0) { 'The certificate' } else { "$($el.Role) '$($el.Subject)'" }
+                # Problems with one certificate are joined into one line per severity.
+                $byLevel = @{ High = New-Object -TypeName 'System.Collections.Generic.List[string]'; Medium = New-Object -TypeName 'System.Collections.Generic.List[string]' }
+                foreach ($s in @($el.Status -split ', ' | Where-Object -FilterScript { $_ -and $ignore -notcontains $_ })) {
+                    # A usage problem is reported once for the whole chain.
+                    if ($s -eq 'NotValidForUsage') { $line = "High: The certificate is not valid for $($Item['Purpose'])."; if (-not $f.Contains($line)) { $f.Add($line) }; continue }
+                    $text = if ($messages.ContainsKey($s)) { $messages[$s] } else { "has chain status $s" }
+                    $sev = if ($medium -contains $s) { 'Medium' } else { 'High' }
+                    if (-not $byLevel[$sev].Contains($text)) { $byLevel[$sev].Add($text) }
+                }
+                foreach ($sev in 'High', 'Medium') {
+                    $texts = $byLevel[$sev].ToArray()
+                    if ($texts.Count -eq 0) { continue }
+                    $joined = if ($texts.Count -eq 1) { $texts[0] } else { (($texts[0..($texts.Count - 2)]) -join ', ') + ' and ' + $texts[$texts.Count - 1] }
+                    $line = "${sev}: $name $joined."
+                    if (-not $f.Contains($line)) { $f.Add($line) }
+                }
+            }
+            if ($elements.Count -gt 0) {
+                $last = $elements[$elements.Count - 1]
+                if ($allStatus.Contains('PartialChain') -and -not ($last.Status -match 'PartialChain')) {
+                    $f.Add("High: The chain stops at '$($last.Subject)' because its issuer could not be found.")
+                }
+            }
+            if (-not $valid -and $f.Count -eq 0) {
+                $f.Add("High: The chain is not valid ($((@($allStatus) -join ', ')))." )
+            }
+
+            # Expiry and weak algorithms.
+            $now = Get-Date
+            for ($i = 0; $i -lt $elements.Count; $i++) {
+                $el = $elements[$i]
+                $name = if ($i -eq 0) { 'The certificate' } else { "$($el.Role) '$($el.Subject)'" }
+                $days = [math]::Floor(($el.NotAfter - $now).TotalDays)
+                if ($days -ge 0 -and $days -lt $warningDays) { $f.Add("Medium: $name expires in $days days, on $($el.NotAfter.ToString('yyyy-MM-dd')).") }
+                if ($el.Role -ne 'Root') {
+                    if ($el.Signature -match 'sha1|md5|md2') { $f.Add("Medium: $name is signed with $($el.Signature).") }
+                    if ($el.KeyAlgorithm -eq 'RSA' -and $el.KeySize -gt 0 -and $el.KeySize -lt 2048) { $f.Add("Medium: $name has an RSA key of only $($el.KeySize) bits.") }
+                }
+            }
+            if ($revMode -eq [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck) { $f.Add('Info: Revocation was not checked.') }
+
+            # Endpoint checks.
+            $dns = @(Get-DnsNames -Cert $Cert)
+            $hostName = ''
+            $match = $null
+            $sentCount = $null
+            if ($Tls) {
+                $hostName = $Tls.HostName
+                $isIp = $false
+                $ipParsed = $null
+                if ([Net.IPAddress]::TryParse($hostName, [ref]$ipParsed)) { $isIp = $true; $hostName = $ipParsed.ToString() }
+                $match = Test-HostNameMatch -HostName $hostName -Names $dns
+                if (-not $match) {
+                    if ($isIp) { $f.Add("High: The IP address $hostName is not in the certificate. Use -ServerName to check a host name instead.") }
+                    else { $f.Add("High: The host name $hostName is not in the certificate ($($dns -join ', ')).") }
+                }
+                if ($null -ne $Tls.Sent) {
+                    $sentCount = @($Tls.Sent).Count
+                    $sentPrints = @($Tls.Sent | ForEach-Object -Process { $_.Thumbprint })
+                    $missing = @($elements | Where-Object -FilterScript { $_.Role -eq 'Intermediate' -and $sentPrints -notcontains $_.Thumbprint })
+                    if ($missing.Count -gt 0) {
+                        $f.Add("Medium: The server didn't send the intermediate certificate '$($missing[0].Subject)'. Clients that can't download it will fail.")
+                    }
+                }
+            }
+
+            $urls = Get-CertificateUrls -Cert $Cert
+            $rank = @{ Info = 1; Low = 2; Medium = 3; High = 4 }
+            $severity = ''
+            foreach ($line in $f) {
+                $s = $line.Split(':')[0]
+                if (-not $severity -or $rank[$s] -gt $rank[$severity]) { $severity = $s }
+            }
+            if (-not $severity) { $severity = 'OK' }
+            [pscustomobject]@{
+                Server = [Environment]::MachineName; Source = $Source; Target = $Target
+                Subject = $Cert.Subject; Issuer = $Cert.Issuer; Thumbprint = $Cert.Thumbprint
+                NotBefore = $Cert.NotBefore; NotAfter = $Cert.NotAfter; DaysLeft = [int][math]::Floor(($Cert.NotAfter - $now).TotalDays)
+                HasPrivateKey = $HasPrivateKey; Severity = $severity; Findings = $f.ToArray()
+                ChainValid = [bool]$valid; ChainStatus = $allStatus.ToArray(); Chain = $elements.ToArray()
+                Purpose = $Item['Purpose']; RevocationMode = [string]$revMode
+                DnsNames = $dns; HostName = $hostName; HostNameMatch = $match
+                TlsProtocol = $(if ($Tls) { $Tls.Protocol } else { '' }); SentCertificates = $sentCount
+                CrlUrls = @($urls.Crl); OcspUrls = @($urls.Ocsp); CAIssuerUrls = @($urls.CAIssuers); Error = ''
+            }
+            $chain.Reset()
+        }
+
+        function New-Failure([string]$Source, [string]$Target, [hashtable]$Item, [string]$Message) {
+            [pscustomobject]@{
+                Server = [Environment]::MachineName; Source = $Source; Target = $Target; Subject = ''; Issuer = ''; Thumbprint = ''
+                NotBefore = $null; NotAfter = $null; DaysLeft = $null; HasPrivateKey = $null
+                Severity = 'High'; Findings = @("High: $Message"); ChainValid = $false; ChainStatus = @(); Chain = @()
+                Purpose = $Item['Purpose']; RevocationMode = [string]$revMode; DnsNames = @(); HostName = ''; HostNameMatch = $null
+                TlsProtocol = ''; SentCertificates = $null; CrlUrls = @(); OcspUrls = @(); CAIssuerUrls = @(); Error = $Message
+            }
+        }
+
+        $storeNames = @('My', 'WebHosting', 'Remote Desktop', 'CA', 'Root', 'AuthRoot', 'TrustedPeople', 'TrustedPublisher', 'AddressBook', 'Disallowed')
+        foreach ($item in $Options['Items']) {
+            try {
+                switch ($item['Kind']) {
+                    'Raw' {
+                        $cert = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList @(, [byte[]]$item['Raw'])
+                        $extra = @(foreach ($b in @($item['Extra'])) { if ($b) { New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList @(, [byte[]]$b) } })
+                        $results.Add((Test-Chain -Cert $cert -Extra $extra -Item $item -Source $item['Source'] -Target $item['Target'] -HasPrivateKey $item['HasPrivateKey']))
+                    }
+                    'Store' {
+                        $location = $item['StoreLocation']
+                        $names = if ($item['StoreName']) { @($item['StoreName']) } else { $storeNames }
+                        $print = ([string]$item['Thumbprint']) -replace '[^0-9A-Fa-f]', ''
+                        $hits = New-Object -TypeName 'System.Collections.Generic.List[object]'
+                        foreach ($n in $names) {
+                            $store = Open-Store -Name $n -Location $location
+                            if (-not $store) {
+                                if ($item['StoreName']) { $results.Add((New-Failure -Source 'Store' -Target "$location\$n" -Item $item -Message "The store $location\$n could not be opened.")) }
+                                continue
+                            }
+                            try {
+                                foreach ($c in $store.Certificates) {
+                                    if (-not $print -or $c.Thumbprint -ieq $print) { $hits.Add([pscustomobject]@{ Cert = $c; Store = $n }) }
+                                }
+                            }
+                            finally { $store.Close() }
+                            if ($print -and $hits.Count -gt 0) { break }
+                        }
+                        if ($print -and $hits.Count -eq 0) {
+                            $where = if ($item['StoreName']) { "$location\$($item['StoreName'])" } else { "any $location store" }
+                            $results.Add((New-Failure -Source 'Store' -Target $print -Item $item -Message "No certificate with thumbprint $print was found in $where."))
+                        }
+                        foreach ($h in $hits) {
+                            $results.Add((Test-Chain -Cert $h.Cert -Extra @() -Item $item -Source 'Store' -Target "$location\$($h.Store)\$($h.Cert.Thumbprint)" -HasPrivateKey $h.Cert.HasPrivateKey))
+                        }
+                    }
+                    'Endpoint' {
+                        $target = $item['Target']
+                        $sni = if ($item['ServerName']) { $item['ServerName'] } else { $item['Host'] }
+                        try { $ep = Get-Endpoint -HostName $item['Host'] -Port $item['Port'] -Sni $sni }
+                        catch {
+                            $results.Add((New-Failure -Source 'Endpoint' -Target $target -Item $item -Message "Could not get a certificate from ${target}: $($_.Exception.GetBaseException().Message)"))
+                            continue
+                        }
+                        if (-not $ep.Certificate) {
+                            $results.Add((New-Failure -Source 'Endpoint' -Target $target -Item $item -Message "$target did not send a certificate."))
+                            continue
+                        }
+                        $tls = [pscustomobject]@{ HostName = $sni; Protocol = $ep.Protocol; Sent = $ep.Sent }
+                        $results.Add((Test-Chain -Cert $ep.Certificate -Extra @($ep.Sent) -Item $item -Source 'Endpoint' -Target $target -HasPrivateKey $null -Tls $tls))
+                    }
+                }
+            }
+            catch {
+                $results.Add((New-Failure -Source $item['Kind'] -Target ([string]$item['Target']) -Item $item -Message $_.Exception.GetBaseException().Message))
+            }
+        }
+        $results.ToArray()
+    }
+    #endregion
+}
+
+process {
+    if ($script:cancelled) { return }
+    switch ($PSCmdlet.ParameterSetName) {
+        'Store' {
+            if ($Thumbprint) {
+                foreach ($t in $Thumbprint) {
+                    Add-Item -Item @{ Kind = 'Store'; Thumbprint = $t; StoreName = $StoreName; StoreLocation = $StoreLocation; Target = $t } -Computers $ComputerName
+                }
+            }
+            else {
+                $name = if ($StoreName) { $StoreName } else { 'My' }
+                Add-Item -Item @{ Kind = 'Store'; Thumbprint = ''; StoreName = $name; StoreLocation = $StoreLocation; Target = "$StoreLocation\$name" } -Computers $ComputerName
+            }
+        }
+        'Path' {
+            foreach ($p in $Path) {
+                $files = @()
+                try { $files = @(Resolve-Path -Path $p | ForEach-Object -Process { $_.ProviderPath }) }
+                catch { New-ErrorResult -Source 'File' -Target $p -Message "The file $p was not found."; continue }
+                foreach ($file in $files) {
+                    $raw = $null
+                    try { $raw = @(Read-CertificateFile -File $file) }
+                    catch { New-ErrorResult -Source 'File' -Target $file -Message "$file could not be read as a certificate ($($_.Exception.GetBaseException().Message))."; continue }
+                    if ($raw.Count -eq 0) { New-ErrorResult -Source 'File' -Target $file -Message "$file holds no certificates."; continue }
+                    $certs = @($raw | ForEach-Object -Process { New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList @(, [byte[]]$_) })
+                    # Check only the certificates that didn't issue another certificate in the file.
+                    $issuers = @($certs | ForEach-Object -Process { $c = $_; $certs | Where-Object -FilterScript { $_.Thumbprint -ne $c.Thumbprint -and $_.Issuer -eq $c.Subject } | Select-Object -First 1 | ForEach-Object -Process { $c.Thumbprint } })
+                    $leaves = @($certs | Where-Object -FilterScript { $issuers -notcontains $_.Thumbprint })
+                    if ($leaves.Count -eq 0) { $leaves = $certs }
+                    foreach ($leaf in $leaves) {
+                        $extra = @($certs | Where-Object -FilterScript { $_.Thumbprint -ne $leaf.Thumbprint } | ForEach-Object -Process { , $_.RawData })
+                        Add-Item -Item @{ Kind = 'Raw'; Raw = $leaf.RawData; Extra = $extra; Source = 'File'; Target = $file; HasPrivateKey = $null } -Computers $ComputerName
+                    }
+                }
+            }
+        }
+        'Certificate' {
+            foreach ($c in $Certificate) {
+                $target = $c.Thumbprint
+                if ($c.PSObject.Properties['PSPath'] -and $c.PSPath) { $target = ($c.PSPath -replace '^.*::', 'Cert:\') }
+                Add-Item -Item @{ Kind = 'Raw'; Raw = $c.RawData; Extra = @(); Source = 'Certificate'; Target = $target; HasPrivateKey = $c.HasPrivateKey } -Computers $ComputerName
+            }
+        }
+        'Endpoint' {
+            foreach ($e in $Endpoint) {
+                $text = ([string]$e).Trim()
+                if (-not $text -or $text.StartsWith('#')) { continue }
+                $h = $text
+                $p = $Port
+                if ($text -match '^(?<scheme>[a-z][a-z0-9+.-]*)://') {
+                    try {
+                        $u = [Uri]$text
+                        $h = $u.Host.Trim('[', ']')
+                        $scheme = $u.Scheme.ToLowerInvariant()
+                        if ($text -match '^[a-z][a-z0-9+.-]*://(\[[^\]]+\]|[^/:]+):\d+') { $p = $u.Port }
+                        elseif ($schemePorts.ContainsKey($scheme)) { $p = $schemePorts[$scheme] }
+                    }
+                    catch { New-ErrorResult -Source 'Endpoint' -Target $text -Message "$text is not a valid address."; continue }
+                }
+                elseif ($text -match '^\[(?<h>[^\]]+)\](:(?<p>\d+))?$') {
+                    $h = $Matches['h']; if ($Matches['p']) { $p = [int]$Matches['p'] }
+                }
+                elseif ($text -match '^(?<h>[^:]+):(?<p>\d+)$') {
+                    $h = $Matches['h']; $p = [int]$Matches['p']
+                }
+                if ($p -lt 1 -or $p -gt 65535) { New-ErrorResult -Source 'Endpoint' -Target $text -Message "$text has an invalid port."; continue }
+                $shown = if ($h -match ':') { "[$h]:$p" } else { "${h}:$p" }
+                Add-Item -Item @{ Kind = 'Endpoint'; Host = $h; Port = $p; ServerName = $ServerName; Target = $shown } -Computers $ComputerName
+            }
+        }
+    }
+}
+
+end {
+    if ($script:cancelled) { return }
+    Update-TypeData -TypeName $OutputTypeName -DefaultDisplayPropertySet Severity, Server, Target, Subject, DaysLeft, Findings -Force
+
+    $options = @{
+        WarningDays    = $WarningDays
+        TimeoutSeconds = $TimeoutSeconds
+        RevocationMode = $RevocationMode
+        RevocationFlag = $RevocationFlag
+    }
+    $props = 'Server', 'Source', 'Target', 'Subject', 'Issuer', 'Thumbprint', 'NotBefore', 'NotAfter', 'DaysLeft', 'HasPrivateKey',
+        'Severity', 'Findings', 'ChainValid', 'ChainStatus', 'Chain', 'Purpose', 'RevocationMode', 'DnsNames', 'HostName',
+        'HostNameMatch', 'TlsProtocol', 'SentCertificates', 'CrlUrls', 'OcspUrls', 'CAIssuerUrls', 'Error'
+
+    foreach ($key in @($groups.Keys)) {
+        $items = $groups[$key].ToArray()
+        $options['Items'] = $items
+        if ($key -eq '') {
+            Write-Verbose -Message "Checking $($items.Count) item(s) on $([Environment]::MachineName)."
+            $results = @(& $Worker -Options $options)
+        }
+        else {
+            $computers = $key -split ','
+            Write-Verbose -Message "Checking $($items.Count) item(s) on $($computers -join ', ')."
+            $icm = @{
+                ComputerName  = $computers
+                ScriptBlock   = $Worker
+                ArgumentList  = @(, $options)
+                ErrorAction   = 'SilentlyContinue'
+                ErrorVariable = 'icmErrors'
+            }
+            if ($Credential) { $icm.Credential = $Credential }
+            if ($UseSSL) { $icm.UseSSL = $true }
+            if ($ConfigurationName) { $icm.ConfigurationName = $ConfigurationName }
+            $results = @(Invoke-Command @icm)
+            foreach ($err in $icmErrors) {
+                $who = if ($err.TargetObject -is [string]) { " on $($err.TargetObject)" } else { '' }
+                Write-Error -Message "Could not run the check$($who): $($err.Exception.Message)" -ErrorAction Continue
+            }
+        }
+        foreach ($r in $results) {
+            $o = [ordered]@{ PSTypeName = $OutputTypeName }
+            foreach ($p in $props) { $o[$p] = $r.$p }
+            # Keep the arrays as arrays after remoting.
+            foreach ($p in 'Findings', 'ChainStatus', 'DnsNames', 'CrlUrls', 'OcspUrls', 'CAIssuerUrls') { $o[$p] = [string[]]@($r.$p | Where-Object -FilterScript { $null -ne $_ }) }
+            $o['Chain'] = @(foreach ($el in @($r.Chain)) {
+                if ($null -ne $el) {
+                    [pscustomobject]@{ Role = $el.Role; Subject = $el.Subject; Thumbprint = $el.Thumbprint; NotAfter = $el.NotAfter; Signature = $el.Signature; Key = $el.Key; Status = $el.Status }
+                }
+            })
+            [pscustomobject]$o
+        }
+    }
+}

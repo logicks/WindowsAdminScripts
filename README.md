@@ -88,6 +88,7 @@ Many of them change server configuration, sometimes on several servers at once. 
 | PKI | [Get-ServerCertificate.ps1](PKI/Get-ServerCertificate) | Lists the certificates in the machine stores on one or more servers, with expiry, key size, signature algorithm and whether the private key can be exported. |
 | PKI | [Test-CAConfiguration.ps1](PKI/Test-CAConfiguration) | Checks ADCS CAs for weak settings such as SHA-1 signing, small CA keys, the EDITF_ATTRIBUTESUBJECTALTNAME2 flag and missing auditing. |
 | PKI | [Test-CATemplateVulnerability.ps1](PKI/Test-CATemplateVulnerability) | Checks AD CS templates and CAs for known misconfigurations such as ESC1 to ESC8 that let a normal user get a certificate they can abuse. |
+| PKI | [Test-CertificateChain.ps1](PKI/Test-CertificateChain) | Checks that a certificate from a store, a file or a TLS endpoint chains to a trusted root and is not revoked. |
 
 ## Layout
 
@@ -182,6 +183,9 @@ PKI/
         README.md
     Test-CATemplateVulnerability/
         Test-CATemplateVulnerability.ps1
+        README.md
+    Test-CertificateChain/
+        Test-CertificateChain.ps1
         README.md
 Module/
     build.ps1
