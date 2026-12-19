@@ -268,7 +268,11 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
             ByName, ByDisplayName and ByOid lookups, or $null when AD can't be read.
         #>
         try {
-            $configContext = ([adsi]'LDAP://RootDSE').Properties['configurationNamingContext'][0]
+            $naming = ([adsi]'LDAP://RootDSE').Properties['configurationNamingContext']
+            if ($null -eq $naming -or $naming.Count -eq 0) {
+                throw 'This computer is not in a domain, or no domain controller could be reached.'
+            }
+            $configContext = $naming[0]
             $path = "LDAP://CN=Certificate Templates,CN=Public Key Services,CN=Services,$configContext"
             $searcher = [System.DirectoryServices.DirectorySearcher]::new([adsi]$path, '(objectClass=pKICertificateTemplate)')
             $searcher.SearchScope = [System.DirectoryServices.SearchScope]::OneLevel
@@ -597,6 +601,16 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
         NotAfterMin    = if ($IncludeExpired) { $null } else { $now }
         NotAfterMax    = if ($PSBoundParameters.ContainsKey('ExpiresWithinDays')) { $now.AddDays($ExpiresWithinDays) } else { $null }
         NotBeforeMin   = if ($PSBoundParameters.ContainsKey('IssuedAfter')) { $IssuedAfter } else { $null }
+    }
+
+    # The CA view object comes from certadm.dll, which is only on CA servers and machines with the RSAT
+    # Certification Authority Tools. Without it the error is a bare "class not registered", so check up front.
+    try {
+        $probe = New-Object -ComObject CertificateAuthority.View
+        Remove-ComObject $probe
+    }
+    catch {
+        throw ("The CertificateAuthority.View COM class is not available on this computer, so the CA database can't be read. Run the script on a CA, or install the Certification Authority Tools from RSAT (on a server: Install-WindowsFeature RSAT-ADCS-Mgmt, on Windows 10 or 11: Add-WindowsCapability -Online -Name Rsat.CertificateServices.Tools~~~~0.0.1.0). {0}" -f $_.Exception.Message)
     }
 
     # Template names are only needed from AD when there is something to resolve, but display names are always

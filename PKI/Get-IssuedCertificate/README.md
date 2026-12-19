@@ -46,6 +46,8 @@ The rows from [Get-CATemplateDetails.ps1](../Get-CATemplateDetails) name the CA 
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7 on Windows.
+- A CA server, or a machine with the Certification Authority Tools from RSAT. They provide the COM object the script uses to read the CA database. On a server, install them with `Install-WindowsFeature RSAT-ADCS-Mgmt`. On Windows 10 or 11, use `Add-WindowsCapability -Online -Name Rsat.CertificateServices.Tools~~~~0.0.1.0`.
+- A domain-joined machine, so the script can find the CAs and read template names from AD.
 - The Read or Issue and Manage Certificates permission on each CA, so the script can read the CA database. Local administrators on the CA have it by default.
 - Read access to the Certificate Templates container in the AD configuration partition, to show template names. Authenticated users have this by default.
 - The script asks you to accept a disclaimer before it runs. Add `-AcceptDisclaimer` for unattended runs.
