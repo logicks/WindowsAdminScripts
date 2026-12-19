@@ -1,0 +1,421 @@
+<#
+.SYNOPSIS
+    Checks the settings of deployed ASP.NET Core apps for things that weaken security, such as the Development
+    environment, detailed errors or passwords in plain text.
+
+.DESCRIPTION
+    Finds ASP.NET Core apps under the folders you give and reads their appsettings files, the environment variables
+    set for them in web.config (IIS) or in systemd units (Linux), and the machine-wide environment variables. It
+    works out which environment each app runs in and which settings win, then reports what it found. Nothing is
+    changed. It is the ASP.NET Core version of Test-AspNetHardening.ps1 and Find-PlaintextConfigSecret.ps1.
+
+    What it flags:
+      High    The app runs in the Development environment.
+      High    Detailed errors are turned on (DetailedErrors or ASPNETCORE_DETAILEDERRORS).
+      High    A password, key, token or secret is stored in plain text in an appsettings file or a connection
+              string.
+      Medium  AllowedHosts is "*", so host filtering is off.
+      Medium  A CORS setting allows any origin ("*").
+      Medium  RequireHttpsMetadata is false, so tokens can be validated with metadata read over plain HTTP.
+      Medium  Kestrel listens on plain HTTP on an address other than localhost.
+      Low     Logging is set to Debug or Trace.
+      Low     An appsettings.Development.json file is deployed with an app that does not run as Development.
+      Low     stdoutLogEnabled is on in web.config. The log grows without limit and can hold secrets.
+      Info    AllowedHosts is not set.
+
+    Values of secrets are masked in the output.
+
+    Settings that the app sets in code, in user secrets, in Azure App Configuration or in IIS app pool environment
+    variables are not seen.
+
+.PARAMETER Path
+    Folders to search on each target. Accepts pipeline input. Default on Windows: C:\inetpub and Program Files.
+    Default on Linux: /var/www, /opt and /srv.
+
+.PARAMETER Exclude
+    Folder names to skip anywhere in the tree. Default: .git, node_modules, obj, wwwroot.
+
+.PARAMETER ComputerName
+    Windows machines to check through PowerShell remoting (WinRM). The paths are paths on those machines.
+
+.PARAMETER HostName
+    Linux, macOS or Windows machines to check through PowerShell remoting over SSH. Needs PowerShell 7.
+
+.PARAMETER UserName
+    User name for -HostName connections.
+
+.PARAMETER KeyFilePath
+    SSH private key for -HostName connections.
+
+.PARAMETER Credential
+    Account for -ComputerName connections.
+
+.PARAMETER UseSSL
+    Connect to WinRM over HTTPS.
+
+.PARAMETER ConfigurationName
+    Optional WinRM endpoint (session configuration).
+
+.PARAMETER AcceptDisclaimer
+    Skips the disclaimer prompt so the script can run unattended.
+
+.EXAMPLE
+    .\Test-AspNetCoreConfig.ps1 -Path D:\Sites
+    Checks every ASP.NET Core app under D:\Sites.
+
+.EXAMPLE
+    .\Test-AspNetCoreConfig.ps1 -HostName web01, web02 -UserName admin | Where-Object { $_.Severity -eq 'High' }
+    Shows only the High findings on two Linux servers.
+
+.NOTES
+    Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
+    and test it thoroughly in a non-production environment first.
+#>
+[CmdletBinding()]
+param(
+    [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
+    [Alias('FullName')]
+    [string[]]$Path,
+
+    [string[]]$Exclude = @('.git', 'node_modules', 'obj', 'wwwroot'),
+
+    [string[]]$ComputerName,
+
+    [string[]]$HostName,
+
+    [string]$UserName,
+
+    [string]$KeyFilePath,
+
+    [System.Management.Automation.PSCredential]$Credential,
+
+    [switch]$UseSSL,
+
+    [string]$ConfigurationName,
+
+    [switch]$AcceptDisclaimer
+)
+
+begin {
+    Set-StrictMode -Version 2.0
+    $ErrorActionPreference = 'Stop'
+
+    $disclaimer = @"
+
+DISCLAIMER:
+This Sample Code is provided for the purpose of illustration only and is not
+intended to be used in a production environment. THIS SAMPLE CODE AND ANY
+RELATED INFORMATION ARE PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND, EITHER
+EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
+
+"@
+    $cancelled = $false
+    if (-not $AcceptDisclaimer) {
+        Write-Host -Object $disclaimer -ForegroundColor Yellow
+        $response = Read-Host -Prompt "Do you accept the disclaimer and wish to continue? (Y/N)"
+        if ($response -notin @('Y', 'Yes')) {
+            Write-Host -Object "Script execution cancelled." -ForegroundColor Red
+            $cancelled = $true
+        }
+    }
+
+    $paths = New-Object -TypeName 'System.Collections.Generic.List[string]'
+
+    function Invoke-Worker([scriptblock]$Block, [hashtable]$Options) {
+        $ran = $false
+        if ($ComputerName) {
+            $p = @{ ComputerName = $ComputerName; ScriptBlock = $Block; ArgumentList = @($Options); ErrorAction = 'Continue' }
+            if ($Credential) { $p.Credential = $Credential }
+            if ($UseSSL) { $p.UseSSL = $true }
+            if ($ConfigurationName) { $p.ConfigurationName = $ConfigurationName }
+            Invoke-Command @p | Select-Object -Property * -ExcludeProperty PSComputerName, RunspaceId, PSShowComputerName
+            $ran = $true
+        }
+        if ($HostName) {
+            if ($PSVersionTable.PSVersion.Major -lt 7) { throw '-HostName needs PowerShell 7 or later.' }
+            $p = @{ HostName = $HostName; ScriptBlock = $Block; ArgumentList = @($Options); ErrorAction = 'Continue' }
+            if ($UserName) { $p.UserName = $UserName }
+            if ($KeyFilePath) { $p.KeyFilePath = $KeyFilePath }
+            Invoke-Command @p | Select-Object -Property * -ExcludeProperty PSComputerName, RunspaceId, PSShowComputerName
+            $ran = $true
+        }
+        if (-not $ran) { & $Block $Options }
+    }
+
+    #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
+    $Worker = {
+        param([hashtable]$Options)
+        Set-StrictMode -Version 2.0
+        $ErrorActionPreference = 'Stop'
+
+        $computer = [Environment]::MachineName
+        $onWindows = [Environment]::OSVersion.Platform -eq 'Win32NT'
+        $roots = @($Options.Path)
+        if ($roots.Count -eq 0) {
+            if ($onWindows) { $roots = @((Join-Path -Path $env:SystemDrive -ChildPath 'inetpub'), $env:ProgramFiles) }
+            else { $roots = @('/var/www', '/opt', '/srv') }
+        }
+        $roots = @($roots | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) })
+        $exclude = @($Options.Exclude)
+
+        # appsettings files may hold comments and trailing commas, which Windows PowerShell can't parse.
+        function ConvertFrom-JsonText([string]$Text) {
+            $sb = New-Object -TypeName System.Text.StringBuilder
+            $inString = $false
+            $i = 0
+            while ($i -lt $Text.Length) {
+                $ch = $Text[$i]
+                if ($inString) {
+                    [void]$sb.Append($ch)
+                    if ($ch -eq '\' -and $i + 1 -lt $Text.Length) { [void]$sb.Append($Text[$i + 1]); $i += 2; continue }
+                    if ($ch -eq '"') { $inString = $false }
+                    $i++
+                    continue
+                }
+                if ($ch -eq '"') { $inString = $true; [void]$sb.Append($ch); $i++; continue }
+                if ($ch -eq '/' -and $i + 1 -lt $Text.Length -and $Text[$i + 1] -eq '/') {
+                    while ($i -lt $Text.Length -and $Text[$i] -ne "`n") { $i++ }
+                    continue
+                }
+                if ($ch -eq '/' -and $i + 1 -lt $Text.Length -and $Text[$i + 1] -eq '*') {
+                    $end = $Text.IndexOf('*/', $i + 2)
+                    $i = if ($end -lt 0) { $Text.Length } else { $end + 2 }
+                    continue
+                }
+                [void]$sb.Append($ch)
+                $i++
+            }
+            $clean = [regex]::Replace($sb.ToString(), ',(\s*[\]}])', '$1')
+            return ($clean | ConvertFrom-Json)
+        }
+
+        # Turns a JSON tree into "Section:Key" = value pairs, the way ASP.NET Core configuration sees it.
+        function Add-Flat($Node, [string]$Prefix, [hashtable]$Into, [string]$Source) {
+            if ($null -eq $Node) { $Into[$Prefix] = @{ Value = ''; Source = $Source }; return }
+            if ($Node -is [System.Management.Automation.PSCustomObject]) {
+                foreach ($p in $Node.PSObject.Properties) {
+                    $k = if ($Prefix) { "${Prefix}:$($p.Name)" } else { $p.Name }
+                    Add-Flat -Node $p.Value -Prefix $k -Into $Into -Source $Source
+                }
+                return
+            }
+            if ($Node -is [Array]) {
+                for ($i = 0; $i -lt $Node.Count; $i++) { Add-Flat -Node $Node[$i] -Prefix "${Prefix}:$i" -Into $Into -Source $Source }
+                return
+            }
+            $Into[$Prefix] = @{ Value = [string]$Node; Source = $Source }
+        }
+
+        function Hide-Value([string]$Value) {
+            if ($Value.Length -le 4) { return '****' }
+            return $Value.Substring(0, 2) + '****'
+        }
+
+        # ---- Environment variables that apply to every app ----
+        $machineVars = @{}
+        foreach ($n in @('ASPNETCORE_ENVIRONMENT', 'DOTNET_ENVIRONMENT', 'ASPNETCORE_DETAILEDERRORS', 'ASPNETCORE_URLS')) {
+            $v = $null
+            if ($onWindows) { $v = [Environment]::GetEnvironmentVariable($n, 'Machine') }
+            if ($v) { $machineVars[$n] = $v }
+        }
+        if (-not $onWindows -and (Test-Path -LiteralPath '/etc/environment' -PathType Leaf)) {
+            foreach ($line in @(Get-Content -LiteralPath '/etc/environment' -ErrorAction SilentlyContinue)) {
+                if ($line -match '^\s*(export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { $machineVars[$Matches[2]] = $Matches[3].Trim('"', "'") }
+            }
+        }
+
+        # ---- systemd units on Linux: environment per working folder or app path ----
+        $units = New-Object -TypeName 'System.Collections.Generic.List[object]'
+        if (-not $onWindows) {
+            foreach ($dir in @('/etc/systemd/system', '/usr/lib/systemd/system', '/lib/systemd/system')) {
+                foreach ($u in @(Get-ChildItem -LiteralPath $dir -Filter '*.service' -File -ErrorAction SilentlyContinue)) {
+                    $text = ''
+                    try { $text = [IO.File]::ReadAllText($u.FullName) } catch { continue }
+                    if ($text -notmatch 'dotnet|ASPNETCORE_|DOTNET_') { continue }
+                    $vars = @{}
+                    foreach ($m in [regex]::Matches($text, '(?m)^\s*Environment\s*=\s*(.+)$')) {
+                        foreach ($pair in [regex]::Matches($m.Groups[1].Value, '"([^"=]+)=([^"]*)"|([^\s"=]+)=(\S*)')) {
+                            if ($pair.Groups[1].Success) { $vars[$pair.Groups[1].Value] = $pair.Groups[2].Value } else { $vars[$pair.Groups[3].Value] = $pair.Groups[4].Value }
+                        }
+                    }
+                    foreach ($m in [regex]::Matches($text, '(?m)^\s*EnvironmentFile\s*=\s*-?(.+)$')) {
+                        $ef = $m.Groups[1].Value.Trim()
+                        foreach ($line in @(Get-Content -LiteralPath $ef -ErrorAction SilentlyContinue)) {
+                            if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { $vars[$Matches[1]] = $Matches[2].Trim('"', "'") }
+                        }
+                    }
+                    $wd = ''
+                    if ($text -match '(?m)^\s*WorkingDirectory\s*=\s*(.+)$') { $wd = $Matches[1].Trim() }
+                    $exec = ''
+                    if ($text -match '(?m)^\s*ExecStart\s*=\s*(.+)$') { $exec = $Matches[1].Trim() }
+                    $units.Add([pscustomobject]@{ Name = $u.Name; WorkingDirectory = $wd; ExecStart = $exec; Vars = $vars })
+                }
+            }
+        }
+
+        function Test-App([string]$Dir, [IO.FileInfo[]]$Files) {
+            $settings = @{}
+            $envVars = @{}
+            $envSource = @{}
+            foreach ($k in $machineVars.Keys) { $envVars[$k] = $machineVars[$k]; $envSource[$k] = 'Machine environment' }
+            $webConfig = $Files | Where-Object { $_.Name -eq 'web.config' } | Select-Object -First 1
+            $stdout = $false
+            if ($webConfig) {
+                try {
+                    $x = New-Object -TypeName System.Xml.XmlDocument
+                    $x.XmlResolver = $null
+                    $x.Load($webConfig.FullName)
+                    foreach ($a in @($x.SelectNodes('//aspNetCore'))) {
+                        if ($a.GetAttribute('stdoutLogEnabled') -eq 'true') { $stdout = $true }
+                        foreach ($ev in @($a.SelectNodes('environmentVariables/environmentVariable'))) {
+                            $envVars[$ev.GetAttribute('name')] = $ev.GetAttribute('value')
+                            $envSource[$ev.GetAttribute('name')] = $webConfig.FullName
+                        }
+                    }
+                }
+                catch { Write-Warning -Message "${computer}: could not read $($webConfig.FullName) ($($_.Exception.GetBaseException().Message))" }
+            }
+            $sep = [IO.Path]::DirectorySeparatorChar
+            foreach ($u in $units) {
+                $wd = $u.WorkingDirectory.TrimEnd('/')
+                if (($wd -and $wd -eq $Dir.TrimEnd($sep)) -or ($u.ExecStart -and $u.ExecStart.Contains($Dir.TrimEnd($sep) + $sep))) {
+                    foreach ($k in $u.Vars.Keys) { $envVars[$k] = $u.Vars[$k]; $envSource[$k] = "systemd unit $($u.Name)" }
+                }
+            }
+
+            $environment = 'Production'
+            $environmentSource = 'Default'
+            foreach ($n in @('DOTNET_ENVIRONMENT', 'ASPNETCORE_ENVIRONMENT')) {
+                if ($envVars.ContainsKey($n) -and $envVars[$n]) { $environment = $envVars[$n]; $environmentSource = $envSource[$n] }
+            }
+
+            function Out-Finding([string]$Severity, [string]$Finding, [string]$Setting, [string]$Value, [string]$File, [string]$Fix) {
+                [pscustomobject]@{
+                    ComputerName = $computer
+                    App = $Dir
+                    Environment = $environment
+                    Severity = $Severity
+                    Finding = $Finding
+                    Setting = $Setting
+                    Value = $Value
+                    File = $File
+                    Fix = $Fix
+                }
+            }
+
+            # ---- Each appsettings file on its own: secrets ----
+            $jsonFiles = @($Files | Where-Object { $_.Name -match '^appsettings(\.[^.]+)?\.json$' })
+            $parsed = @{}
+            foreach ($jf in $jsonFiles) {
+                try {
+                    $flat = @{}
+                    Add-Flat -Node (ConvertFrom-JsonText -Text ([IO.File]::ReadAllText($jf.FullName))) -Prefix '' -Into $flat -Source $jf.FullName
+                    $parsed[$jf.Name.ToLowerInvariant()] = $flat
+                }
+                catch { Write-Warning -Message "${computer}: could not read $($jf.FullName) ($($_.Exception.GetBaseException().Message))"; continue }
+                foreach ($k in $flat.Keys) {
+                    $v = $flat[$k].Value
+                    if (-not $v) { continue }
+                    if ($v -match '^\s*(@Microsoft\.KeyVault\(|\$\{|#\{|__\w+__$|<[^>]+>$)') { continue }
+                    if ($k -match '(^|:)ConnectionStrings:' -or $v -match '(?i)(Data Source|Server|Host)\s*=') {
+                        if ($v -match '(?i)(^|;)\s*(Password|Pwd)\s*=\s*[^;\s]') { Out-Finding -Severity 'High' -Finding 'A connection string holds a password in plain text.' -Setting $k -Value (Hide-Value -Value $v) -File $jf.FullName -Fix 'Use a managed identity or Integrated Security, or load the password from a secret store.' }
+                        elseif ($v -match '(?i)(AccountKey|SharedAccessKey)\s*=\s*[^;\s]') { Out-Finding -Severity 'High' -Finding 'A connection string holds an access key in plain text.' -Setting $k -Value (Hide-Value -Value $v) -File $jf.FullName -Fix 'Use a managed identity, or load the key from a secret store.' }
+                        continue
+                    }
+                    $leaf = ($k -split ':')[-1]
+                    if ($leaf -match '(?i)(password|passwd|pwd|secret|apikey|api_key|accesskey|privatekey|clientsecret|token|signingkey|encryptionkey)$' -and $v -notmatch '^(?i)(true|false|\d{1,6})$') {
+                        Out-Finding -Severity 'High' -Finding 'A secret is stored in plain text.' -Setting $k -Value (Hide-Value -Value $v) -File $jf.FullName -Fix 'Move it to environment variables, Azure Key Vault or another secret store.'
+                    }
+                }
+            }
+
+            # ---- The settings that win for this environment ----
+            $merged = @{}
+            foreach ($name in @('appsettings.json', "appsettings.$($environment.ToLowerInvariant()).json")) {
+                if ($parsed.ContainsKey($name)) { foreach ($k in $parsed[$name].Keys) { $merged[$k.ToLowerInvariant()] = @{ Key = $k; Value = $parsed[$name][$k].Value; Source = $parsed[$name][$k].Source } } }
+            }
+            foreach ($n in $envVars.Keys) {
+                $key = $n -replace '^(ASPNETCORE_|DOTNET_)', '' -replace '__', ':'
+                $merged[$key.ToLowerInvariant()] = @{ Key = $key; Value = [string]$envVars[$n]; Source = $envSource[$n] }
+            }
+
+            if ($environment -eq 'Development') {
+                Out-Finding -Severity 'High' -Finding 'The app runs in the Development environment. It shows the developer exception page with code and settings to anyone.' -Setting 'ASPNETCORE_ENVIRONMENT' -Value $environment -File $environmentSource -Fix 'Remove the setting or set it to Production.'
+            }
+            elseif ($parsed.ContainsKey('appsettings.development.json')) {
+                Out-Finding -Severity 'Low' -Finding 'appsettings.Development.json is deployed but not used. It often holds test secrets and connection strings.' -Setting '' -Value '' -File (Join-Path -Path $Dir -ChildPath 'appsettings.Development.json') -Fix 'Leave it out of the published output.'
+            }
+
+            foreach ($k in $merged.Keys) {
+                $e = $merged[$k]
+                $v = $e.Value
+                if (($k -eq 'detailederrors' -or $k -like '*:detailederrors') -and $v -match '^(?i)(true|1)$') {
+                    Out-Finding -Severity 'High' -Finding 'Detailed errors are on. Error pages and Blazor circuits show exception details to users.' -Setting $e.Key -Value $v -File $e.Source -Fix 'Set it to false.'
+                }
+                if ($k -eq 'allowedhosts' -and $v.Trim() -eq '*') {
+                    Out-Finding -Severity 'Medium' -Finding 'AllowedHosts is "*", so host filtering is off. Host header attacks can reach the app.' -Setting $e.Key -Value $v -File $e.Source -Fix 'List the host names the app answers to, separated by semicolons.'
+                }
+                if ($k -match 'origins?(:\d+)?$' -and $k -match 'cors|origin' -and $v.Trim() -eq '*') {
+                    Out-Finding -Severity 'Medium' -Finding 'A CORS setting allows any origin.' -Setting $e.Key -Value $v -File $e.Source -Fix 'List the origins that may call the app.'
+                }
+                if ($k -like '*requirehttpsmetadata' -and $v -match '^(?i)false$') {
+                    Out-Finding -Severity 'Medium' -Finding 'RequireHttpsMetadata is false, so token signing keys can be read over plain HTTP.' -Setting $e.Key -Value $v -File $e.Source -Fix 'Set it to true.'
+                }
+                if (($k -match '^kestrel:endpoints:[^:]+:url$' -or $k -eq 'urls') -and -not $webConfig) {
+                    foreach ($u in ($v -split ';')) {
+                        if ($u -match '^\s*http://' -and $u -notmatch '^\s*http://(localhost|127\.0\.0\.1|\[::1\])(:|/|$)') {
+                            Out-Finding -Severity 'Medium' -Finding 'Kestrel listens on plain HTTP on an address other than localhost.' -Setting $e.Key -Value $u.Trim() -File $e.Source -Fix 'Use HTTPS, or listen on localhost only behind a reverse proxy that uses HTTPS.'
+                        }
+                    }
+                }
+                if (($k -match '^logging(:[^:]+)?:loglevel:' -or $k -match '^serilog:minimumlevel(:default)?$') -and $v -match '^(?i)(trace|debug|verbose)$') {
+                    Out-Finding -Severity 'Low' -Finding 'Logging is set to a debug level. Logs grow fast and can hold personal data or secrets.' -Setting $e.Key -Value $v -File $e.Source -Fix 'Use Information or Warning in production.'
+                }
+            }
+            if (-not $merged.ContainsKey('allowedhosts')) {
+                Out-Finding -Severity 'Info' -Finding 'AllowedHosts is not set, so host filtering is off unless the app turns it on in code.' -Setting 'AllowedHosts' -Value '' -File '' -Fix 'Set AllowedHosts to the host names the app answers to.'
+            }
+            if ($stdout) {
+                Out-Finding -Severity 'Low' -Finding 'stdoutLogEnabled is on. The log has no size limit and can hold secrets.' -Setting 'stdoutLogEnabled' -Value 'true' -File $webConfig.FullName -Fix 'Turn it off after troubleshooting and use a logging provider instead.'
+            }
+        }
+
+        $stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
+        foreach ($r in $roots) { $stack.Push($r) }
+        while ($stack.Count -gt 0) {
+            $dir = $stack.Pop()
+            $items = @()
+            try { $items = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop) }
+            catch { Write-Verbose -Message "Skipped $dir ($($_.Exception.Message))"; continue }
+            $files = [IO.FileInfo[]]@($items | Where-Object { -not $_.PSIsContainer })
+            foreach ($d in @($items | Where-Object { $_.PSIsContainer })) {
+                if ($d.Name -in $exclude) { continue }
+                if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                $stack.Push($d.FullName)
+            }
+
+            $isApp = $false
+            if ($files | Where-Object { $_.Name -eq 'appsettings.json' }) { $isApp = $true }
+            else {
+                foreach ($rc in @($files | Where-Object { $_.Name -like '*.runtimeconfig.json' })) {
+                    try { if ([IO.File]::ReadAllText($rc.FullName) -match 'Microsoft\.AspNetCore\.App') { $isApp = $true; break } } catch { }
+                }
+            }
+            # Skip source trees. A project folder with appsettings.json is not a deployed app.
+            if ($isApp -and ($files | Where-Object { $_.Extension -in @('.csproj', '.fsproj', '.vbproj') })) { $isApp = $false }
+            if ($isApp) { Test-App -Dir $dir -Files $files }
+        }
+    }
+    #endregion
+}
+
+process {
+    if ($cancelled) { return }
+    foreach ($p in @($Path)) { if ($p) { $paths.Add($p) } }
+}
+
+end {
+    if ($cancelled) { return }
+    Invoke-Worker -Block $Worker -Options @{ Path = @($paths); Exclude = $Exclude }
+}

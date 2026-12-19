@@ -91,7 +91,7 @@
 
 .EXAMPLE
     PS> $all = .\Get-DotNetCompatibility.ps1 -Path C:\MyApps -PassThru -AcceptDisclaimer
-    PS> $all | Where-Object Status -eq 'OK'
+    PS> $all | Where-Object { $_.Status -eq 'OK' }
     Keeps every result as objects for further filtering.
 
 .NOTES
@@ -664,8 +664,8 @@ if ($PSCmdlet.ParameterSetName -eq 'ProcessScan') {
     }
 
     $results = @(Get-DotNetProcesses -Target $target -RuntimeType $RuntimeType)
-    $attention = @($results | Where-Object Status -ne 'OK' | Sort-Object Status, ProcessName)
-    $flagged = @($attention | Where-Object Status -eq 'RequiresUpdate').Count
+    $attention = @($results | Where-Object { $_.Status -ne 'OK' } | Sort-Object Status, ProcessName)
+    $flagged = @($attention | Where-Object { $_.Status -eq 'RequiresUpdate' }).Count
     $unknown = $attention.Count - $flagged
 
     Write-Host ""
@@ -681,8 +681,8 @@ if ($PSCmdlet.ParameterSetName -eq 'ProcessScan') {
 }
 else {
     $results = @(Get-DotNetDirectory -Path $Path -Target $target -IncludeDlls:$IncludeDlls)
-    $attention = @($results | Where-Object Status -ne 'OK' | Sort-Object Status, Path)
-    $flagged = @($attention | Where-Object Status -eq 'RequiresUpdate').Count
+    $attention = @($results | Where-Object { $_.Status -ne 'OK' } | Sort-Object Status, Path)
+    $flagged = @($attention | Where-Object { $_.Status -eq 'RequiresUpdate' }).Count
     $unknown = $attention.Count - $flagged
 
     Write-Host ""
