@@ -434,6 +434,36 @@ function Test-LocalComputer {
     return (-not $Name) -or ($Name -in @('.', 'localhost', '127.0.0.1', '::1')) -or ($Name -ieq $me) -or ($Name -like "$me.*")
 }
 
+function Write-ResultLog {
+    # Writes the CSV audit log of a command that changes something: <BaseName>-<Stamp>.csv in the -LogFolder
+    # folder, with list properties joined by " | ". Returns the path of the file written.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+
+        [Parameter(Mandatory = $true)]
+        [string]$BaseName,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Stamp,
+
+        [object[]]$Rows = @(),
+
+        [Parameter(Mandatory = $true)]
+        [string[]]$Property
+    )
+    New-Item -ItemType Directory -Path $Path -Force -WhatIf:$false -Confirm:$false | Out-Null
+    $file = Join-Path -Path $Path -ChildPath "$BaseName-$Stamp.csv"
+    # Each column keeps its own property name. A list (arrays are lists too) becomes one cell.
+    $columns = foreach ($p in $Property) {
+        @{ Name = $p; Expression = { $v = $_.$p; if ($v -is [System.Collections.IList]) { $v -join ' | ' } else { $v } }.GetNewClosure() }
+    }
+    $csv = @{ LiteralPath = $file; WhatIf = $false; Confirm = $false }
+    if ($PSVersionTable.PSVersion.Major -lt 6) { $csv.NoTypeInformation = $true }    # the default from PowerShell 6
+    $Rows | Select-Object -Property $columns | Export-Csv @csv
+    return $file
+}
+
 $OutputFormats = @{
     'ServerGuard.MachineKeyRotation' = @'
 <?xml version="1.0" encoding="utf-8"?>
@@ -1564,11 +1594,7 @@ if ($failed.Count -gt 0) {
 }
 
 # Combined log on this machine (no key values)
-if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force -WhatIf:$false -Confirm:$false | Out-Null }
-$logFile = Join-Path -Path $LogFolder -ChildPath "MachineKeyRotation-$stamp.csv"
-$csvParams = @{ LiteralPath = $logFile }
-if ($PSVersionTable.PSVersion.Major -lt 6) { $csvParams.NoTypeInformation = $true }   # PowerShell 6+ omits type info by default (parameter is obsolete there)
-Get-ResultObjects -Elements $applied | Export-Csv @csvParams
+$logFile = Write-ResultLog -Path $LogFolder -BaseName 'MachineKeyRotation' -Stamp $stamp -Rows @($applied | Sort-Object -Property ComputerName, File) -Property $resultProperties
 Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
 if ($WebFarm -and -not $useKeyFile) {
     # Key links for a later run (see Import-KeyLinks). Hashes only, no key values.

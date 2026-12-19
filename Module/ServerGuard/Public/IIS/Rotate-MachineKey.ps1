@@ -646,11 +646,7 @@ if ($failed.Count -gt 0) {
 }
 
 # Combined log on this machine (no key values)
-if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force -WhatIf:$false -Confirm:$false | Out-Null }
-$logFile = Join-Path -Path $LogFolder -ChildPath "MachineKeyRotation-$stamp.csv"
-$csvParams = @{ LiteralPath = $logFile }
-if ($PSVersionTable.PSVersion.Major -lt 6) { $csvParams.NoTypeInformation = $true }   # PowerShell 6+ omits type info by default (parameter is obsolete there)
-Get-ResultObjects -Elements $applied | Export-Csv @csvParams
+$logFile = Write-ResultLog -Path $LogFolder -BaseName 'MachineKeyRotation' -Stamp $stamp -Rows @($applied | Sort-Object -Property ComputerName, File) -Property $resultProperties
 Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
 if ($WebFarm -and -not $useKeyFile) {
     # Key links for a later run (see Import-KeyLinks). Hashes only, no key values.

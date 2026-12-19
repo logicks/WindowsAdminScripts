@@ -204,9 +204,8 @@ end {
         foreach ($r in $list) { if ($r.OldFiles -eq 0) { $r.Status = 'NothingToDelete'; $r } }
     }
     if ($rows.Count -gt 0) {
-        if (-not (Test-Path -LiteralPath $LogFolder)) { New-Item -ItemType Directory -Path $LogFolder -Force | Out-Null }
-        $logFile = Join-Path -Path $LogFolder -ChildPath ("AspNetTempFiles-{0}.csv" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
-        $rows | Select-Object -Property ComputerName, Folder, Files, SizeMB, OldFiles, OldSizeMB, Deleted, Failed, FreedMB, Status | Export-Csv -LiteralPath $logFile -NoTypeInformation
+        $logFile = Write-ResultLog -Path $LogFolder -BaseName 'AspNetTempFiles' -Stamp (Get-Date -Format 'yyyyMMdd-HHmmss') -Rows $rows.ToArray() `
+            -Property 'ComputerName', 'Folder', 'Files', 'SizeMB', 'OldFiles', 'OldSizeMB', 'Deleted', 'Failed', 'FreedMB', 'Status'
         Write-Verbose -Message "Log written to $logFile"
         if (@($rows | Where-Object { $_.Failed -gt 0 }).Count -gt 0) { Write-Warning -Message 'Some files were in use and were not deleted. Recycle the app pools and run the script again to remove them.' }
     }
