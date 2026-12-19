@@ -95,7 +95,7 @@ PIPELINE
     Encrypts two sections of one app with a provider created by Set-ConfigRsaKey.ps1.
 
 .EXAMPLE
-    Find-PlaintextConfigSecret -ComputerName $farm | Where-Object CanProtect | Protect-ConfigSection -GrantAppPoolAccess
+    Find-PlaintextConfigSecret -ComputerName $farm | Where-Object { $_.CanProtect } | Protect-ConfigSection -GrantAppPoolAccess
     Encrypts every section that holds a plain text secret on both servers, and nothing else.
 
 .EXAMPLE

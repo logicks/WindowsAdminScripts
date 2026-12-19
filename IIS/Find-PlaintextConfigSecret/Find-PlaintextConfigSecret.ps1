@@ -70,7 +70,7 @@
     Searches both servers and saves the findings to a CSV file. The file holds no secret values.
 
 .EXAMPLE
-    Find-PlaintextConfigSecret -ComputerName $farm | Where-Object CanProtect | Protect-ConfigSection -GrantAppPoolAccess -WhatIf
+    Find-PlaintextConfigSecret -ComputerName $farm | Where-Object { $_.CanProtect } | Protect-ConfigSection -GrantAppPoolAccess -WhatIf
     Shows which sections would be encrypted to cover every secret that can be protected that way.
 
 .EXAMPLE

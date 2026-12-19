@@ -102,7 +102,7 @@
     Checks the default CA.
 
 .EXAMPLE
-    .\Get-CAHealth.ps1 -CAConfig All | Where-Object Status -ne 'OK'
+    .\Get-CAHealth.ps1 -CAConfig All | Where-Object { $_.Status -ne 'OK' }
     Checks every enterprise CA and shows only the results that need attention.
 
 .EXAMPLE
@@ -118,7 +118,7 @@
     Checks every CA that Get-CATemplateDetails.ps1 reported on.
 
 .EXAMPLE
-    .\Get-CAHealth.ps1 -CAConfig All | Where-Object Check -in 'CDP', 'DeltaCDP', 'AIA' | Format-Table Status, Target, Message -Wrap
+    .\Get-CAHealth.ps1 -CAConfig All | Where-Object { $_.Check -in 'CDP', 'DeltaCDP', 'AIA' } | Format-Table Status, Target, Message -Wrap
     Shows the results for every CDP and AIA location.
 
 .EXAMPLE

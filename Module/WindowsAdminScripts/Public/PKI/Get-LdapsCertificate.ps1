@@ -60,7 +60,7 @@
     Checks every domain controller in the current domain on port 636.
 
 .EXAMPLE
-    .\Get-LdapsCertificate.ps1 -Forest -Port 636, 3269 | Where-Object Severity -in 'High', 'Medium'
+    .\Get-LdapsCertificate.ps1 -Forest -Port 636, 3269 | Where-Object { $_.Severity -in 'High', 'Medium' }
     Checks LDAPS and the global catalog port on every domain controller in the forest and shows only problems.
 
 .EXAMPLE

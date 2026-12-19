@@ -56,7 +56,7 @@
     Checks the CA on this server.
 
 .EXAMPLE
-    .\Test-CAConfiguration.ps1 -AllEnterpriseCA | Where-Object Severity -in 'High', 'Medium'
+    .\Test-CAConfiguration.ps1 -AllEnterpriseCA | Where-Object { $_.Severity -in 'High', 'Medium' }
     Checks every enterprise CA in the forest and shows only High and Medium findings.
 
 .EXAMPLE

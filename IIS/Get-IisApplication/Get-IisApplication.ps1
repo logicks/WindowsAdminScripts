@@ -45,7 +45,7 @@
     Lists the applications of the Shop sites on two servers.
 
 .EXAMPLE
-    Get-IisApplication -ComputerName $farm | Where-Object AppPoolAccount -notlike 'IIS APPPOOL\*' | Test-AspNetHardening
+    Get-IisApplication -ComputerName $farm | Where-Object { $_.AppPoolAccount -notlike 'IIS APPPOOL\*' } | Test-AspNetHardening
     Checks the configuration of every application whose pool does not run as its own pool identity.
 
 .NOTES

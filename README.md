@@ -23,8 +23,8 @@ The IIS scripts return objects and work together in a pipeline, as module comman
 
 ```powershell
 $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
-Get-IisApplication -ComputerName $farm -Site Shop | Find-PlaintextConfigSecret | Where-Object CanProtect | Protect-ConfigSection -WhatIf
-Get-MachineKey -ComputerName $farm | Test-MachineKeyExposure | Where-Object Disclosed | Rotate-MachineKey -WebFarm -WhatIf
+Get-IisApplication -ComputerName $farm -Site Shop | Find-PlaintextConfigSecret | Where-Object { $_.CanProtect } | Protect-ConfigSection -WhatIf
+Get-MachineKey -ComputerName $farm | Test-MachineKeyExposure | Where-Object { $_.Disclosed } | Rotate-MachineKey -WebFarm -WhatIf
 ```
 
 Scripts that only read and report write no files. Pipe their output to `Export-Csv` or `ConvertTo-Json` to keep it. Scripts that change things always write a CSV log of what they did to `-LogFolder`.

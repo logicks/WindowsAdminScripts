@@ -101,7 +101,7 @@
     Shows every right that was delegated beyond the built-in admin groups, across all CAs.
 
 .EXAMPLE
-    .\Get-CAPermissionReport.ps1 -CAConfig All | Where-Object Risky
+    .\Get-CAPermissionReport.ps1 -CAConfig All | Where-Object { $_.Risky }
     Shows broad groups such as Authenticated Users that hold a management right.
 
 .EXAMPLE

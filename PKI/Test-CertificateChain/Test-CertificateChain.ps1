@@ -123,7 +123,7 @@
     Connects to both endpoints and checks the certificate each one sends.
 
 .EXAMPLE
-    Get-ChildItem -Path Cert:\LocalMachine\My | Where-Object HasPrivateKey | .\Test-CertificateChain.ps1
+    Get-ChildItem -Path Cert:\LocalMachine\My | Where-Object { $_.HasPrivateKey } | .\Test-CertificateChain.ps1
     Checks the local certificates that have a private key.
 
 .EXAMPLE
@@ -131,7 +131,7 @@
     Checks whether WEB01 and WEB02 trust the certificate in web.cer and can check its revocation.
 
 .EXAMPLE
-    .\Test-CertificateChain.ps1 -ComputerName WEB01, WEB02 -StoreName WebHosting | Where-Object Severity -eq 'High'
+    .\Test-CertificateChain.ps1 -ComputerName WEB01, WEB02 -StoreName WebHosting | Where-Object { $_.Severity -eq 'High' }
     Lists the certificates in the WebHosting store on both servers that have a serious problem.
 
 .EXAMPLE

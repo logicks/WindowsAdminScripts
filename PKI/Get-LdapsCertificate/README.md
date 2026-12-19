@@ -49,7 +49,7 @@ To see which clients use LDAPS before you replace a certificate, see [Audit-LDAP
 .\Get-LdapsCertificate.ps1
 
 # Check LDAPS and the global catalog port in the whole forest, and show only problems
-.\Get-LdapsCertificate.ps1 -Forest -Port 636, 3269 | Where-Object Severity -in 'High', 'Medium'
+.\Get-LdapsCertificate.ps1 -Forest -Port 636, 3269 | Where-Object { $_.Severity -in 'High', 'Medium' }
 
 # Check the domain controllers in one site, picked with the ActiveDirectory module
 Get-ADDomainController -Filter { Site -eq 'London' } | .\Get-LdapsCertificate.ps1 -WarningDays 60
@@ -61,5 +61,5 @@ Get-ADDomainController -Filter { Site -eq 'London' } | .\Get-LdapsCertificate.ps
 .\Get-LdapsCertificate.ps1 -Forest | Sort-Object DaysLeft | Export-Csv -Path .\ldaps.csv -NoTypeInformation
 
 # Show the findings for each domain controller that has a problem
-.\Get-LdapsCertificate.ps1 | Where-Object Severity -ne 'OK' | Format-List ComputerName, Port, Severity, Findings
+.\Get-LdapsCertificate.ps1 | Where-Object { $_.Severity -ne 'OK' } | Format-List ComputerName, Port, Severity, Findings
 ```

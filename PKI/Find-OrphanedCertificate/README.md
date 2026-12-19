@@ -67,7 +67,7 @@ Some programs keep their certificate setting where the script can't read it. Exc
 # Find expired and replaced certificates on every server in the domain and save them to a CSV file
 Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' |
     .\Find-OrphanedCertificate.ps1 -AcceptDisclaimer |
-    Where-Object Status -in 'Expired', 'Replaced' |
+    Where-Object { $_.Status -in 'Expired', 'Replaced' } |
     Select-Object ComputerName, Store, Status, Thumbprint, Subject, NotAfter, @{ n = 'Notes'; e = { $_.Notes -join ' ' } } |
     Export-Csv .\orphaned.csv -NoTypeInformation
 ```

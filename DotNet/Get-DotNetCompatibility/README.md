@@ -55,5 +55,5 @@ Every result has a Status of RequiresUpdate, OK or Unknown. The console lists th
 .\Get-DotNetCompatibility.ps1 -Path D:\Sites -IncludeDlls -OutputPath C:\Reports\dotnet.csv -AcceptDisclaimer
 
 # Every result as objects, then only the self-contained apps
-.\Get-DotNetCompatibility.ps1 -Path 'C:\Program Files\' -PassThru -AcceptDisclaimer | Where-Object SelfContained
+.\Get-DotNetCompatibility.ps1 -Path 'C:\Program Files\' -PassThru -AcceptDisclaimer | Where-Object { $_.SelfContained }
 ```

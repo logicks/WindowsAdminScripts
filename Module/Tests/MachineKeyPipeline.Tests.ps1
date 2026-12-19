@@ -64,8 +64,8 @@ Describe 'Get-MachineKey' {
         $keys.Count | Should -Be 3
         $keys[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.MachineKey'
         $keys[0].PSObject.Properties.Name | Should -Not -Contain 'ValidationKey'
-        @($keys | Where-Object KeyId -EQ 'aaaaaaaaaaaa')[0].ValidationKeyHash | Should -Be $disclosedHash
-        @($keys | Where-Object KeyId -EQ 'aaaaaaaaaaaa')[0].Note | Should -BeNullOrEmpty
+        @($keys | Where-Object { $_.KeyId -eq 'aaaaaaaaaaaa' })[0].ValidationKeyHash | Should -Be $disclosedHash
+        @($keys | Where-Object { $_.KeyId -eq 'aaaaaaaaaaaa' })[0].Note | Should -BeNullOrEmpty
     }
 
     It 'reads only the folders of piped applications, with one call per server group' {
@@ -90,11 +90,11 @@ Describe 'Test-MachineKeyExposure' {
         $result = @($keys | Test-MachineKeyExposure -HashListPath $hashList -WarningAction SilentlyContinue)
         Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly
         $result.Count | Should -Be 3
-        $disclosed = @($result | Where-Object Disclosed)
+        $disclosed = @($result | Where-Object { $_.Disclosed })
         $disclosed.Count | Should -Be 1
         $disclosed[0].KeyId | Should -Be 'aaaaaaaaaaaa'
         $disclosed[0].DisclosedKeys | Should -Be @('validationKey')
-        @($result | Where-Object KeyType -EQ 'AutoGenerate')[0].Result | Should -Be 'AutoGenerate (not on the list)'
+        @($result | Where-Object { $_.KeyType -eq 'AutoGenerate' })[0].Result | Should -Be 'AutoGenerate (not on the list)'
     }
 
     It 'reads the servers itself when given server names' {
@@ -114,7 +114,7 @@ Describe 'Rotate-MachineKey' {
     }
 
     It 'rotates only the disclosed keys piped in, as one web farm' {
-        $piped = @(Get-MachineKey -ComputerName WEB01, WEB02 -AcceptDisclaimer | Test-MachineKeyExposure -HashListPath $hashList -WarningAction SilentlyContinue | Where-Object Disclosed)
+        $piped = @(Get-MachineKey -ComputerName WEB01, WEB02 -AcceptDisclaimer | Test-MachineKeyExposure -HashListPath $hashList -WarningAction SilentlyContinue | Where-Object { $_.Disclosed })
         $piped.Count | Should -Be 2
         $rows = @($piped | Rotate-MachineKey -WebFarm -LogFolder $TestDrive -Confirm:$false 6>$null -WarningAction SilentlyContinue)
         Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
@@ -122,7 +122,7 @@ Describe 'Rotate-MachineKey' {
         }
         Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' -and @($ComputerName).Count -eq 2 }
         $rows.Count | Should -Be 2
-        @($rows | Where-Object Action -EQ 'Rotated').Count | Should -Be 2
+        @($rows | Where-Object { $_.Action -eq 'Rotated' }).Count | Should -Be 2
         $rows[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.MachineKeyRotation'
         $rows[0].Run | Should -Match '^\d{8}-\d{6}$'
     }
@@ -134,7 +134,7 @@ Describe 'Rotate-MachineKey' {
 
     It 'still works with parameters only' {
         $rows = @(Rotate-MachineKey -ComputerName WEB01 -LogFolder $TestDrive -Confirm:$false -AcceptDisclaimer 6>$null)
-        @($rows | Where-Object Action -EQ 'Rotated').Count | Should -Be 2
+        @($rows | Where-Object { $_.Action -eq 'Rotated' }).Count | Should -Be 2
         Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' -and @($Options.Only).Count -eq 0 }
     }
 
@@ -172,7 +172,7 @@ Describe 'Get-MachineKeyBackup and Restore-MachineKeyBackup' {
     It 'restores the piped run on the servers it came from' {
         $rows = @(Get-MachineKeyBackup -ComputerName WEB01, WEB02 -Run '20261201-100000' -AcceptDisclaimer | Restore-MachineKeyBackup -LogFolder $TestDrive -Confirm:$false -WarningAction SilentlyContinue 6>$null)
         $rows.Count | Should -Be 2
-        @($rows | Where-Object Action -EQ 'Restored').Count | Should -Be 2
+        @($rows | Where-Object { $_.Action -eq 'Restored' }).Count | Should -Be 2
         Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Revert' -and $Options.RevertStamp -eq '20261201-100000' -and @($ComputerName).Count -eq 2 }
     }
 

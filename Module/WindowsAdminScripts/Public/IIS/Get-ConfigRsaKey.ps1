@@ -46,7 +46,7 @@
     Compares the keys of two farm members. Members that share encrypted files need the same KeyHash.
 
 .EXAMPLE
-    Get-ConfigRsaKey -ComputerName $farm | Where-Object KeySize -lt 2048
+    Get-ConfigRsaKey -ComputerName $farm | Where-Object { $_.KeySize -lt 2048 }
     Finds keys smaller than 2048 bits.
 
 .NOTES

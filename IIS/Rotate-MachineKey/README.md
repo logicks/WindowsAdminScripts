@@ -126,7 +126,7 @@ $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
 .\Rotate-MachineKey.ps1 -ComputerName $farm -WebFarm -Path 'C:\inetpub\MyApp\web.config'
 
 # Rotate only the keys that are on Microsoft's list of disclosed keys
-.\Get-MachineKey.ps1 -ComputerName $farm | .\Test-MachineKeyExposure.ps1 | Where-Object Disclosed | .\Rotate-MachineKey.ps1 -WebFarm
+.\Get-MachineKey.ps1 -ComputerName $farm | .\Test-MachineKeyExposure.ps1 | Where-Object { $_.Disclosed } | .\Rotate-MachineKey.ps1 -WebFarm
 
 # No remoting: run this on each farm member, with the key file on an admin only share
 .\Rotate-MachineKey.ps1 -WebFarm -KeyFile '\\FILESERVER\MachineKeyRotation$\farmkeys.json' -Path 'C:\inetpub\MyApp\web.config'

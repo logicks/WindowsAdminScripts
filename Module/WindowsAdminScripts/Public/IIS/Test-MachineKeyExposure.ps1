@@ -72,7 +72,7 @@
     Checks the web.config files under D:\Sites with a hash list that was copied to the server by hand.
 
 .EXAMPLE
-    Get-MachineKey -ComputerName $farm | Test-MachineKeyExposure | Where-Object Disclosed | Rotate-MachineKey -WebFarm
+    Get-MachineKey -ComputerName $farm | Test-MachineKeyExposure | Where-Object { $_.Disclosed } | Rotate-MachineKey -WebFarm
     Replaces every disclosed key on the farm, with the same new key on every member.
 
 .NOTES

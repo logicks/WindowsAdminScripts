@@ -58,5 +58,5 @@ $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
 .\Protect-ConfigSection.ps1 -Path 'D:\Sites\Billing\web.config' -Unprotect
 
 # Encrypt exactly the sections that hold plain text secrets
-.\Find-PlaintextConfigSecret.ps1 -ComputerName $farm | Where-Object CanProtect | .\Protect-ConfigSection.ps1 -GrantAppPoolAccess
+.\Find-PlaintextConfigSecret.ps1 -ComputerName $farm | Where-Object { $_.CanProtect } | .\Protect-ConfigSection.ps1 -GrantAppPoolAccess
 ```

@@ -42,7 +42,7 @@ The script returns one object per binding, with its certificate and findings, an
 
 # List the bindings on a farm whose certificates expire within 60 days
 $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
-.\Get-IisBindingCertificate.ps1 -ComputerName $farm -WarningDays 60 | Where-Object DaysLeft -lt 60
+.\Get-IisBindingCertificate.ps1 -ComputerName $farm -WarningDays 60 | Where-Object { $_.DaysLeft -lt 60 }
 
 # Get the thumbprints in use on a server
 .\Get-IisBindingCertificate.ps1 -ComputerName WEB01.contoso.com | Select-Object -ExpandProperty Thumbprint -Unique

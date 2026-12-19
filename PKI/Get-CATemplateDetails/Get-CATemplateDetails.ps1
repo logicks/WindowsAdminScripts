@@ -106,7 +106,7 @@
     Queries all CAs, excludes deleted templates, and shows the 20 most-issued templates.
 
 .EXAMPLE
-    .\Get-CATemplateDetails.ps1 -CAConfig All -IncludeUnused | Where-Object Issued -eq 0
+    .\Get-CATemplateDetails.ps1 -CAConfig All -IncludeUnused | Where-Object { $_.Issued -eq 0 }
     Lists templates that are published on a CA but have no valid certificates.
 
 .EXAMPLE

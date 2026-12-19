@@ -44,7 +44,7 @@ Members of the local Administrators group are listed as they appear in the group
 .\Get-CAPermissionReport.ps1 -CAConfig All -ExcludePrivileged
 
 # Broad groups that hold a management right
-.\Get-CAPermissionReport.ps1 -CAConfig All | Where-Object Risky
+.\Get-CAPermissionReport.ps1 -CAConfig All | Where-Object { $_.Risky }
 
 # Who can manage CA01 and approve its requests
 .\Get-CAPermissionReport.ps1 -ComputerName CA01 -Target CA

@@ -108,7 +108,7 @@
     Skips the disclaimer prompt so the script can run unattended.
 
 .EXAMPLE
-    Get-ProtectedConfigSection -ComputerName $farm | Where-Object KeySize -lt 2048 | Set-ConfigRsaKey -KeySize 3072
+    Get-ProtectedConfigSection -ComputerName $farm | Where-Object { $_.KeySize -lt 2048 } | Set-ConfigRsaKey -KeySize 3072
     Moves every section that uses a key smaller than 2048 bits to one new 3072-bit key on every farm member.
 
 .EXAMPLE

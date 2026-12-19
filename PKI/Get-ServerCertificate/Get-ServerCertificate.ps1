@@ -71,15 +71,15 @@
     Lists the certificates in the My, WebHosting and Remote Desktop stores on this server.
 
 .EXAMPLE
-    .\Get-ServerCertificate.ps1 -ComputerName WEB01, WEB02 -AcceptDisclaimer | Where-Object DaysLeft -lt 60
+    .\Get-ServerCertificate.ps1 -ComputerName WEB01, WEB02 -AcceptDisclaimer | Where-Object { $_.DaysLeft -lt 60 }
     Lists the certificates on two servers that expire within 60 days, or have already expired.
 
 .EXAMPLE
-    Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Get-ServerCertificate.ps1 -AcceptDisclaimer | Where-Object Exportable | Export-Csv .\ExportableKeys.csv -NoTypeInformation
+    Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Get-ServerCertificate.ps1 -AcceptDisclaimer | Where-Object { $_.Exportable } | Export-Csv .\ExportableKeys.csv -NoTypeInformation
     Finds every server certificate in the domain with a private key that can be exported, and saves the list.
 
 .EXAMPLE
-    .\Get-ServerCertificate.ps1 -StoreName Root, CA | Where-Object SignatureAlgorithm -match 'sha1|md5' | Format-Table ComputerName, Store, Subject, SignatureAlgorithm
+    .\Get-ServerCertificate.ps1 -StoreName Root, CA | Where-Object { $_.SignatureAlgorithm -match 'sha1|md5' } | Format-Table ComputerName, Store, Subject, SignatureAlgorithm
     Lists root and intermediate CA certificates that use a SHA-1 or MD5 signature.
 
 .NOTES

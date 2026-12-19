@@ -71,7 +71,7 @@ The rows from [Get-CATemplateDetails.ps1](../Get-CATemplateDetails) name the CA 
     Format-List CommonName, DnsNames, NotAfter, CertificationAuthority
 
 # Certificates expiring in 90 days from templates that allow private key export
-.\Get-CATemplateDetails.ps1 -CAConfig All | Where-Object ExportKey |
+.\Get-CATemplateDetails.ps1 -CAConfig All | Where-Object { $_.ExportKey } |
     .\Get-IssuedCertificate.ps1 -ExpiresWithinDays 90
 
 # Certificates issued in the last year by template, including ones that have since expired
@@ -80,6 +80,6 @@ The rows from [Get-CATemplateDetails.ps1](../Get-CATemplateDetails) name the CA 
 
 # Revoked certificates and why they were revoked
 .\Get-IssuedCertificate.ps1 -CAConfig All -IncludeRevoked -IncludeExpired |
-    Where-Object Status -eq Revoked |
+    Where-Object { $_.Status -eq 'Revoked' } |
     Format-Table CommonName, RevokedWhen, RevocationReason
 ```

@@ -29,7 +29,7 @@
       Elements can be piped in from Get-MachineKey or Test-MachineKeyExposure. Only those elements are rotated,
       on the servers they came from. Server names can be piped in too. For example, rotate only the keys that
       are on Microsoft's list of disclosed keys:
-        Get-MachineKey -ComputerName $farm | Test-MachineKeyExposure | Where-Object Disclosed | Rotate-MachineKey -WebFarm
+        Get-MachineKey -ComputerName $farm | Test-MachineKeyExposure | Where-Object { $_.Disclosed } | Rotate-MachineKey -WebFarm
       The objects of the rotated elements are returned, with the run name that Get-MachineKeyBackup and
       Restore-MachineKeyBackup use.
 
@@ -185,12 +185,12 @@
     Delete the key file from the share when every member is done.
 
 .EXAMPLE
-    Get-MachineKey -ComputerName $farmMembers | Test-MachineKeyExposure | Where-Object Disclosed | Rotate-MachineKey -WebFarm -WhatIf
+    Get-MachineKey -ComputerName $farmMembers | Test-MachineKeyExposure | Where-Object { $_.Disclosed } | Rotate-MachineKey -WebFarm -WhatIf
     Shows which of the farm's keys are on Microsoft's list of disclosed keys and would be rotated, with the same
     new keys on every member.
 
 .EXAMPLE
-    Get-MachineKey -ComputerName WEB01.contoso.com | Where-Object File -like 'D:\Sites\Shop\*' | Rotate-MachineKey
+    Get-MachineKey -ComputerName WEB01.contoso.com | Where-Object { $_.File -like 'D:\Sites\Shop\*' } | Rotate-MachineKey
     Rotates only the keys in the Shop site's configuration files on WEB01.
 .NOTES
     Requires Windows PowerShell 5.1 or PowerShell 7 on the machine running the script, and WinRM enabled on

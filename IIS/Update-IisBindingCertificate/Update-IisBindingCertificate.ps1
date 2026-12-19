@@ -94,7 +94,7 @@
     Moves only the bindings of the Shop site.
 
 .EXAMPLE
-    Get-IisBindingCertificate -ComputerName $farm | Where-Object DaysLeft -lt 30 | Update-IisBindingCertificate -NewThumbprint C328D89B74A84D5584483FF1A1E89BC328465D4E
+    Get-IisBindingCertificate -ComputerName $farm | Where-Object { $_.DaysLeft -lt 30 } | Update-IisBindingCertificate -NewThumbprint C328D89B74A84D5584483FF1A1E89BC328465D4E
     Moves every binding on the farm whose certificate expires within 30 days to the new certificate.
 
 .NOTES

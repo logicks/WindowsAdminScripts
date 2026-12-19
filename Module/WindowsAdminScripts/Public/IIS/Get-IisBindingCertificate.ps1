@@ -58,11 +58,11 @@
 
 .EXAMPLE
     $farm = @('WEB01.contoso.com', 'WEB02.contoso.com')
-    .\Get-IisBindingCertificate.ps1 -ComputerName $farm -WarningDays 60 | Where-Object DaysLeft -lt 60
+    .\Get-IisBindingCertificate.ps1 -ComputerName $farm -WarningDays 60 | Where-Object { $_.DaysLeft -lt 60 }
     Lists the bindings on both servers whose certificates expire within 60 days.
 
 .EXAMPLE
-    Get-IisBindingCertificate -ComputerName $farm | Where-Object Thumbprint -eq $old | Update-IisBindingCertificate -NewThumbprint $new
+    Get-IisBindingCertificate -ComputerName $farm | Where-Object { $_.Thumbprint -eq $old } | Update-IisBindingCertificate -NewThumbprint $new
     Moves every binding on the farm that uses the old certificate to the new one.
 
 .EXAMPLE

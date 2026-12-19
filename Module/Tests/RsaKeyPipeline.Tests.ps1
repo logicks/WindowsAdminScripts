@@ -60,7 +60,7 @@ Describe 'Get-ConfigRsaKey' {
         $keys = @(Get-ConfigRsaKey -ComputerName WEB01 -AcceptDisclaimer)
         $keys.Count | Should -Be 2
         $keys[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.ConfigRsaKey'
-        $default = @($keys | Where-Object IsDefault)
+        $default = @($keys | Where-Object { $_.IsDefault })
         $default.Count | Should -Be 1
         $default[0].DefinedIn.Count | Should -Be 2
         $default[0].Readers | Should -Contain 'NT AUTHORITY\SYSTEM'
@@ -81,7 +81,7 @@ Describe 'Get-ProtectedConfigSection' {
         $sections = @(Get-ProtectedConfigSection -ComputerName WEB01 -AcceptDisclaimer)
         $sections.Count | Should -Be 3
         $sections[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.ProtectedConfigSection'
-        @($sections | Where-Object KeySize -EQ 1024).Count | Should -Be 1
+        @($sections | Where-Object { $_.KeySize -eq 1024 }).Count | Should -Be 1
     }
 
     It 'reads only the folders of piped applications' {
@@ -96,7 +96,7 @@ Describe 'Set-ConfigRsaKey' {
     }
 
     It 'moves only the piped sections, with one key for every server' {
-        $rows = @(Get-ProtectedConfigSection -ComputerName WEB01, WEB02 -AcceptDisclaimer | Where-Object KeySize -EQ 1024 |
+        $rows = @(Get-ProtectedConfigSection -ComputerName WEB01, WEB02 -AcceptDisclaimer | Where-Object { $_.KeySize -eq 1024 } |
             Set-ConfigRsaKey -KeySize 3072 -LogFolder $TestDrive -Confirm:$false 6>$null)
         Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
             $Options.Mode -eq 'Discover' -and @($ComputerName).Count -eq 2 -and @($Options.Only) -eq @('C:\inetpub\Shop\web.config|connectionStrings')
@@ -104,7 +104,7 @@ Describe 'Set-ConfigRsaKey' {
         Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'ImportKey' -and @($ComputerName).Count -eq 2 -and $Options.KeyBlob }
         $rows.Count | Should -Be 2
         $rows[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.ConfigRsaKeyMove'
-        @($rows | Where-Object Action -EQ 'Moved').Count | Should -Be 2
+        @($rows | Where-Object { $_.Action -eq 'Moved' }).Count | Should -Be 2
         $rows[0].NewProvider | Should -Be 'RsaConfigProvider3072'
         @(Get-ChildItem -Path $TestDrive -Filter 'ConfigRsaKey-*.csv').Count | Should -Be 1
     }
@@ -116,7 +116,7 @@ Describe 'Set-ConfigRsaKey' {
 
     It 'still works with parameters only' {
         $rows = @(Set-ConfigRsaKey -ComputerName WEB01 -KeySize 4096 -ProviderName MyRsa -ContainerName MyKey -LogFolder $TestDrive -Confirm:$false -AcceptDisclaimer 6>$null)
-        @($rows | Where-Object Action -EQ 'Moved').Count | Should -Be 2
+        @($rows | Where-Object { $_.Action -eq 'Moved' }).Count | Should -Be 2
         Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { $Options.Mode -eq 'Apply' -and $Options.ProviderName -eq 'MyRsa' -and @($Options.Only).Count -eq 0 }
     }
 }

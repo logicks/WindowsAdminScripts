@@ -95,7 +95,7 @@
     Finds wildcard certificates and shows the DNS names in each one.
 
 .EXAMPLE
-    .\Get-CATemplateDetails.ps1 -CAConfig All | Where-Object ExportKey |
+    .\Get-CATemplateDetails.ps1 -CAConfig All | Where-Object { $_.ExportKey } |
         .\Get-IssuedCertificate.ps1 -ExpiresWithinDays 90
     Lists the certificates that expire in the next 90 days from templates that allow private key export.
 

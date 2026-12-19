@@ -82,11 +82,11 @@
     Checks the RDP listeners on this server.
 
 .EXAMPLE
-    .\Get-RdpCertificate.ps1 -ComputerName RDS01, RDS02 | Where-Object DaysLeft -lt 60
+    .\Get-RdpCertificate.ps1 -ComputerName RDS01, RDS02 | Where-Object { $_.DaysLeft -lt 60 }
     Lists the listeners on two servers whose certificate expires within 60 days.
 
 .EXAMPLE
-    Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Get-RdpCertificate.ps1 -Network | Where-Object SelfSigned
+    Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Get-RdpCertificate.ps1 -Network | Where-Object { $_.SelfSigned }
     Connects to RDP on every server in the domain and lists the ones that still use a self-signed certificate.
 
 .EXAMPLE

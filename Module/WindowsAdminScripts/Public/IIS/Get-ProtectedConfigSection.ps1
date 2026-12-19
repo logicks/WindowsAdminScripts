@@ -39,7 +39,7 @@
     Lists the encrypted sections on this server and the key behind each one.
 
 .EXAMPLE
-    Get-ProtectedConfigSection -ComputerName $farm | Where-Object KeySize -lt 2048 | Set-ConfigRsaKey -KeySize 3072 -WhatIf
+    Get-ProtectedConfigSection -ComputerName $farm | Where-Object { $_.KeySize -lt 2048 } | Set-ConfigRsaKey -KeySize 3072 -WhatIf
     Shows how the sections that use a key smaller than 2048 bits would move to a new 3072-bit key.
 
 .EXAMPLE

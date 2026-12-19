@@ -41,7 +41,7 @@ The console shows a short table with the template, CA, issued count and validity
 .\Get-CATemplateDetails.ps1 -CAConfig All -ExportPath C:\Reports\ca-templates.csv
 
 # Published templates that have no valid certificates
-.\Get-CATemplateDetails.ps1 -CAConfig All -IncludeUnused | Where-Object Issued -eq 0
+.\Get-CATemplateDetails.ps1 -CAConfig All -IncludeUnused | Where-Object { $_.Issued -eq 0 }
 
 # Certificates that expire in the next 90 days, by template
 .\Get-CATemplateDetails.ps1 -CAConfig All -NotAfterMax (Get-Date).AddDays(90)

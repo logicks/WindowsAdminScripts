@@ -46,5 +46,5 @@ $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
 .\Find-PlaintextConfigSecret.ps1 -ExcludeJson
 
 # With the module: encrypt every section that holds a secret on a farm, after a preview
-Find-PlaintextConfigSecret -ComputerName $farm | Where-Object CanProtect | Protect-ConfigSection -GrantAppPoolAccess -WhatIf
+Find-PlaintextConfigSecret -ComputerName $farm | Where-Object { $_.CanProtect } | Protect-ConfigSection -GrantAppPoolAccess -WhatIf
 ```

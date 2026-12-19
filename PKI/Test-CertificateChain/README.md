@@ -70,13 +70,13 @@ Use `Format-List *` to see them all, or `Export-Csv` to save them.
 .\Test-CertificateChain.ps1 -Endpoint www.contoso.com, ldaps://dc01.contoso.com
 
 # Check the local certificates that have a private key
-Get-ChildItem Cert:\LocalMachine\My | Where-Object HasPrivateKey | .\Test-CertificateChain.ps1
+Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.HasPrivateKey } | .\Test-CertificateChain.ps1
 
 # Check whether two web servers trust a certificate file and can check its revocation
 .\Test-CertificateChain.ps1 -Path C:\Temp\web.cer -ComputerName WEB01, WEB02 -Purpose ServerAuth
 
 # List the certificates in the WebHosting store on two servers that have a serious problem
-.\Test-CertificateChain.ps1 -ComputerName WEB01, WEB02 -StoreName WebHosting | Where-Object Severity -eq 'High'
+.\Test-CertificateChain.ps1 -ComputerName WEB01, WEB02 -StoreName WebHosting | Where-Object { $_.Severity -eq 'High' }
 
 # Check one member of a load balanced farm by IP address
 .\Test-CertificateChain.ps1 -Endpoint 10.0.0.21 -ServerName www.contoso.com

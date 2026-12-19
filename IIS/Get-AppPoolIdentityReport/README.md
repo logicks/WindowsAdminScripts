@@ -39,5 +39,5 @@ The script returns one object per app pool, with its findings, and writes no fil
 
 # Show only the pools with High findings on a farm
 $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
-.\Get-AppPoolIdentityReport.ps1 -ComputerName $farm | Where-Object Severity -eq 'High'
+.\Get-AppPoolIdentityReport.ps1 -ComputerName $farm | Where-Object { $_.Severity -eq 'High' }
 ```

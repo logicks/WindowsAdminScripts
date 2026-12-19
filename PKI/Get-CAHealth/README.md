@@ -58,7 +58,7 @@ The CA, CRL, CDP and AIA checks run from the machine that runs the script. The S
 .\Get-CAHealth.ps1
 
 # Check every enterprise CA and show only what needs attention
-.\Get-CAHealth.ps1 -CAConfig All | Where-Object Status -ne 'OK'
+.\Get-CAHealth.ps1 -CAConfig All | Where-Object { $_.Status -ne 'OK' }
 
 # Check one CA without PowerShell remoting
 .\Get-CAHealth.ps1 -CAConfig 'CA01.contoso.com\Contoso Issuing CA 1' -SkipServerCheck
@@ -70,7 +70,7 @@ The CA, CRL, CDP and AIA checks run from the machine that runs the script. The S
 ..\Get-CATemplateDetails\Get-CATemplateDetails.ps1 -CAConfig All | .\Get-CAHealth.ps1 -AcceptDisclaimer
 
 # Show the results for every CDP and AIA location
-.\Get-CAHealth.ps1 -CAConfig All | Where-Object Check -in 'CDP', 'DeltaCDP', 'AIA' | Format-Table Status, Target, Message -Wrap
+.\Get-CAHealth.ps1 -CAConfig All | Where-Object { $_.Check -in 'CDP', 'DeltaCDP', 'AIA' } | Format-Table Status, Target, Message -Wrap
 
 # Warn a year before the CA certificate expires
 .\Get-CAHealth.ps1 -CAConfig All -CACertificateWarningDays 365

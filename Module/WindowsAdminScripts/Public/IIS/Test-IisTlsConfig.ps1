@@ -56,7 +56,7 @@
     Checks both servers and ends with an error if either has a Medium or High finding.
 
 .EXAMPLE
-    Test-IisTlsConfig -ComputerName $farm | Where-Object Severity -in 'High', 'Medium'
+    Test-IisTlsConfig -ComputerName $farm | Where-Object { $_.Severity -in 'High', 'Medium' }
     Shows only the settings that need attention on every farm member.
 
 .NOTES

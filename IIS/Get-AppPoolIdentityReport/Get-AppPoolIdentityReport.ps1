@@ -50,11 +50,11 @@
 
 .EXAMPLE
     $farm = @('WEB01.contoso.com', 'WEB02.contoso.com')
-    .\Get-AppPoolIdentityReport.ps1 -ComputerName $farm | Where-Object Severity -eq 'High'
+    .\Get-AppPoolIdentityReport.ps1 -ComputerName $farm | Where-Object { $_.Severity -eq 'High' }
     Returns only the pools on either server that run as LocalSystem or as an administrator.
 
 .EXAMPLE
-    Get-AppPoolIdentityReport -ComputerName $farm | Where-Object IdentityType -eq 'SpecificUser' | Select-Object ComputerName, Pool, Account
+    Get-AppPoolIdentityReport -ComputerName $farm | Where-Object { $_.IdentityType -eq 'SpecificUser' } | Select-Object ComputerName, Pool, Account
     Lists the app pools that run as a named account.
 
 .NOTES

@@ -41,7 +41,7 @@ $farm = 'WEB01.contoso.com', 'WEB02.contoso.com'
 .\Test-MachineKeyExposure.ps1 -ComputerName $farm -FailOnExposure -AcceptDisclaimer
 
 # Rotate only the disclosed keys on a farm, after a preview
-.\Get-MachineKey.ps1 -ComputerName $farm | .\Test-MachineKeyExposure.ps1 | Where-Object Disclosed | .\Rotate-MachineKey.ps1 -WebFarm -WhatIf
+.\Get-MachineKey.ps1 -ComputerName $farm | .\Test-MachineKeyExposure.ps1 | Where-Object { $_.Disclosed } | .\Rotate-MachineKey.ps1 -WebFarm -WhatIf
 
 # Check one folder with a hash list that was copied to the server by hand
 .\Test-MachineKeyExposure.ps1 -HashListPath 'D:\Tools\MachineKeys.csv' -Path 'D:\Sites'

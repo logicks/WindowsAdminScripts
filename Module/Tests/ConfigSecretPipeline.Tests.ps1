@@ -44,7 +44,7 @@ Describe 'Find-PlaintextConfigSecret' {
         $found.Count | Should -Be 3
         $found[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.ConfigSecret'
         $found[0].ComputerName | Should -Be 'WEB01'
-        @($found | Where-Object CanProtect).Count | Should -Be 2
+        @($found | Where-Object { $_.CanProtect }).Count | Should -Be 2
     }
 
     It 'searches only the folders of piped applications, with one call per group of servers' {
@@ -78,7 +78,7 @@ Describe 'Protect-ConfigSection' {
         }
         $rows.Count | Should -Be 4
         $rows[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.ConfigSectionChange'
-        @($rows | Where-Object Action -EQ 'Encrypted').Count | Should -Be 4
+        @($rows | Where-Object { $_.Action -eq 'Encrypted' }).Count | Should -Be 4
         @(Get-ChildItem -Path $TestDrive -Filter 'ProtectConfigSection-*.csv').Count | Should -Be 1
     }
 
