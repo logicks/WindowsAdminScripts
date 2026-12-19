@@ -46,6 +46,7 @@ Many of them change server configuration, sometimes on several servers at once. 
 | IIS | [Test-MachineKeyExposure.ps1](IIS/Test-MachineKeyExposure) | Checks ASP.NET machine keys against the list of publicly disclosed keys that Microsoft published. |
 | IIS | [Update-IisBindingCertificate.ps1](IIS/Update-IisBindingCertificate) | Replaces a certificate on every IIS HTTPS binding that uses it, on one or more servers. |
 | PKI | [Find-OrphanedCertificate.ps1](PKI/Find-OrphanedCertificate) | Finds certificates in the machine certificate stores that nothing on the server uses, such as old certificates left behind after a renewal. |
+| PKI | [Get-CAHealth.ps1](PKI/Get-CAHealth) | Checks CA certificates, CRLs, CDP and AIA locations, the CA service and the CA database on your ADCS CAs. |
 | PKI | [Get-CAPermissionReport.ps1](PKI/Get-CAPermissionReport) | Reports who can manage your ADCS CAs, approve certificate requests or edit certificate templates. |
 | PKI | [Get-CATemplateDetails.ps1](PKI/Get-CATemplateDetails) | Counts valid issued certificates per template on your ADCS CAs and shows each template's settings and permissions. |
 | PKI | [Get-IssuedCertificate.ps1](PKI/Get-IssuedCertificate) | Lists certificates from your ADCS CA databases by template, requester or expiry date, so you can find what is about to expire. |
@@ -103,6 +104,9 @@ IIS/
 PKI/
     Find-OrphanedCertificate/
         Find-OrphanedCertificate.ps1
+        README.md
+    Get-CAHealth/
+        Get-CAHealth.ps1
         README.md
     Get-CAPermissionReport/
         Get-CAPermissionReport.ps1
