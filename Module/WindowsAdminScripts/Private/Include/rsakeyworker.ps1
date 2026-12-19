@@ -6,19 +6,19 @@ $Worker = {
         [hashtable]$Options
     )
     $Mode          = [string]$Options['Mode']
-    $Path          = [string[]]@($Options['Path'] | Where-Object -FilterScript { $_ })
+    $Path          = [string[]]@($Options['Path'] | Where-Object { $_ })
     $ProviderName  = [string]$Options['ProviderName']
     $ContainerName = [string]$Options['ContainerName']
     $KeySize       = [int]$Options['KeySize']
-    $FromProvider  = [string[]]@($Options['FromProvider'] | Where-Object -FilterScript { $_ })
-    $GrantAccount  = [string[]]@($Options['GrantAccount'] | Where-Object -FilterScript { $_ })
+    $FromProvider  = [string[]]@($Options['FromProvider'] | Where-Object { $_ })
+    $GrantAccount  = [string[]]@($Options['GrantAccount'] | Where-Object { $_ })
     $AppPoolAccess = [bool]$Options['AppPoolAccess']
     $SetDefault    = [bool]$Options['SetDefault']
     $Exportable    = [bool]$Options['Exportable']
     $KeyBlob       = [string]$Options['KeyBlob']
     $Stamp         = [string]$Options['Stamp']
     # "file|section" entries: when given, only those sections are reported or moved.
-    $Only          = [string[]]@($Options['Only'] | Where-Object -FilterScript { $_ })
+    $Only          = [string[]]@($Options['Only'] | Where-Object { $_ })
     # Only the providers and their keys, without reading any configuration file.
     $ProvidersOnly = [bool]$Options['ProvidersOnly']
 
@@ -154,7 +154,7 @@ $Worker = {
     $out.Container = if ($ContainerName) { Get-ContainerInfo -Container $ContainerName } else { $null }
     $providerRows = New-Object -TypeName 'System.Collections.Generic.List[object]'
     foreach ($p in ($frameworkProviders.Values | Sort-Object -Property Name, File)) { $providerRows.Add((Get-ProviderRow -Name $p.Name -Settings $p.Node -DefinedIn $p.File)) }
-    $out.DefaultProvider = (@($defaultProviders | ForEach-Object -Process { $_.Name } | Sort-Object -Unique) -join ', ')
+    $out.DefaultProvider = (@($defaultProviders | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', ')
 
     $sections = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $accounts = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, [StringComparer]::OrdinalIgnoreCase)
@@ -283,7 +283,7 @@ $Worker = {
             }
 
             if ($Mode -eq 'Apply' -and $changed) {
-                if (@($fileSections | Where-Object -FilterScript { $_.Action -like 'Error*' }).Count -gt 0) {
+                if (@($fileSections | Where-Object { $_.Action -like 'Error*' }).Count -gt 0) {
                     foreach ($r in $fileSections) { if ($r.Action -eq 'Moved') { $r.Action = 'Not written: another section in this file failed' } }
                     if ($mustWrite) { $registrationFailed = $true; $warnings.Add("$file was not written, so the new provider is not registered there. No other sections were moved on this server.") }
                     continue

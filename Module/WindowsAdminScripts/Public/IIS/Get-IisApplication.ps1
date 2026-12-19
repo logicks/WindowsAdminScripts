@@ -107,7 +107,7 @@ begin {
                 $sitePool = $globalPool
                 $sd = $s.SelectSingleNode('applicationDefaults')
                 if ($sd -and $sd.GetAttribute('applicationPool')) { $sitePool = $sd.GetAttribute('applicationPool') }
-                $bindings = @($s.SelectNodes('bindings/binding') | ForEach-Object -Process { "$($_.GetAttribute('protocol')) $($_.GetAttribute('bindingInformation'))" })
+                $bindings = @($s.SelectNodes('bindings/binding') | ForEach-Object { "$($_.GetAttribute('protocol')) $($_.GetAttribute('bindingInformation'))" })
                 foreach ($app in @($s.SelectNodes('application'))) {
                     $pool = if ($app.GetAttribute('applicationPool')) { $app.GetAttribute('applicationPool') } else { $sitePool }
                     $root = $app.SelectSingleNode("virtualDirectory[@path='/']")
@@ -143,7 +143,7 @@ end {
         if ($r.Error) { Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
         foreach ($w in $r.Warnings) { Write-Warning -Message "$($r.ComputerName): $w" }
         foreach ($a in @($r.Applications)) {
-            if ($Site -and -not @($Site | Where-Object -FilterScript { $a.Site -like $_ }).Count) { continue }
+            if ($Site -and -not @($Site | Where-Object { $a.Site -like $_ }).Count) { continue }
             [pscustomobject]@{
                 PSTypeName = 'WindowsAdminScripts.IisApplication'
                 ComputerName = $r.ComputerName; Site = $a.Site; SiteId = $a.SiteId; Application = $a.Application

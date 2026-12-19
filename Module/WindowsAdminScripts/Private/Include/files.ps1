@@ -1,6 +1,6 @@
     function Get-TopLevelFolders([string[]]$Folders) {
         $kept = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($f in ($Folders | ForEach-Object -Process { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
+        foreach ($f in ($Folders | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
             $covered = $false
             foreach ($k in $kept) {
                 if ($f.Equals($k, [StringComparison]::OrdinalIgnoreCase) -or $f.StartsWith($k + '\', [StringComparison]::OrdinalIgnoreCase)) { $covered = $true; break }
@@ -22,7 +22,7 @@
         }
         else {
             foreach ($f in @(Get-FrameworkConfigFiles -Names @('machine.config', 'web.config'))) { $files.Add($f) }
-            $roots = @($apps | ForEach-Object -Process { $_.Path } | Sort-Object -Unique)
+            $roots = @($apps | ForEach-Object { $_.Path } | Sort-Object -Unique)
             if (-not $iis) {
                 $roots = @("$env:SystemDrive\inetpub")
                 $warnings.Add("The IIS site list could not be read. Only $($roots -join ', ') was searched. Use -Path if sites live elsewhere.")
@@ -35,7 +35,7 @@
         foreach ($folder in (Get-TopLevelFolders -Folders $folders.ToArray())) {
             $searchErrors = @()
             Get-ChildItem -LiteralPath $folder -Filter 'web.config' -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable searchErrors |
-                ForEach-Object -Process { $files.Add($_.FullName) }
+                ForEach-Object { $files.Add($_.FullName) }
             $shown = 0
             foreach ($e in $searchErrors) {
                 $shown++

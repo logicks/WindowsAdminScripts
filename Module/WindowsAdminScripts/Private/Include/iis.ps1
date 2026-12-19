@@ -77,7 +77,7 @@
         # machine.config and the root web.config apply to every app, so every app pool needs the key.
         # A web.config belongs to the app whose folder contains it (the deepest match wins).
         $frameworkRoot = Join-Path -Path $env:windir -ChildPath 'Microsoft.NET\'
-        if ($File.StartsWith($frameworkRoot, [StringComparison]::OrdinalIgnoreCase)) { return @($poolAccounts.Values | Where-Object -FilterScript { $_ }) }
+        if ($File.StartsWith($frameworkRoot, [StringComparison]::OrdinalIgnoreCase)) { return @($poolAccounts.Values | Where-Object { $_ }) }
         $dir = Split-Path -Path $File -Parent
         $best = $null
         foreach ($a in $apps) {
@@ -93,6 +93,6 @@
             $warnings.Add("The app pool '$($best.Pool)' for $File is not defined in IIS. Use -GrantAccount for the account that reads it.")
             return @()
         }
-        return @($poolAccounts[$best.Pool] | Where-Object -FilterScript { $_ })
+        return @($poolAccounts[$best.Pool] | Where-Object { $_ })
     }
 

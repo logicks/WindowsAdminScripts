@@ -144,7 +144,7 @@ function Register-OutputFormat {
         # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
         # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object -Process { $_.ToString('x2') }) }
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
@@ -225,7 +225,7 @@ $OutputFormats = @{
 
         function Get-RegSubKeyName([string]$Path) {
             if (-not (Test-Path -LiteralPath $Path)) { return @() }
-            return @(Get-ChildItem -LiteralPath $Path -ErrorAction SilentlyContinue | ForEach-Object -Process { $_.PSChildName })
+            return @(Get-ChildItem -LiteralPath $Path -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
         }
 
         function Get-RegValueTable([string]$Path) {
@@ -260,7 +260,7 @@ $OutputFormats = @{
 
         function Get-AdfsCertificateThumbprint {
             if (-not (Get-Command -Name 'Get-AdfsCertificate' -ErrorAction SilentlyContinue)) { return @() }
-            try { return @(Get-AdfsCertificate -ErrorAction Stop | ForEach-Object -Process { [pscustomobject]@{ Type = [string]$_.CertificateType; Thumbprint = [string]$_.Thumbprint } }) }
+            try { return @(Get-AdfsCertificate -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ Type = [string]$_.CertificateType; Thumbprint = [string]$_.Thumbprint } }) }
             catch { $warnings.Add("AD FS certificates could not be read ($($_.Exception.Message)).") ; return @() }
         }
 
@@ -310,7 +310,7 @@ $OutputFormats = @{
         function ConvertTo-Thumbprint([object]$Value) {
             if ($null -eq $Value) { return '' }
             # Binary registry values come back from a function as an object array of bytes.
-            if ($Value -is [array] -and $Value.Count -gt 0 -and $Value[0] -is [byte]) { return (($Value | ForEach-Object -Process { ([byte]$_).ToString('X2') }) -join '') }
+            if ($Value -is [array] -and $Value.Count -gt 0 -and $Value[0] -is [byte]) { return (($Value | ForEach-Object { ([byte]$_).ToString('X2') }) -join '') }
             $hex = ([string]$Value) -replace '[^0-9A-Fa-f]', ''
             return $hex.ToUpperInvariant()
         }
@@ -341,7 +341,7 @@ $OutputFormats = @{
         function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
             # Reads the DNS names from the Subject Alternative Name extension (DER: SEQUENCE of GeneralName, dNSName is [2]).
             $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-            $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
             if ($ext) {
                 $d = $ext.RawData
                 function Read-Length([byte[]]$Data, [ref]$Pos) {
@@ -364,15 +364,15 @@ $OutputFormats = @{
 
         function Get-Eku([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
             # Returns the EKU OIDs, or $null when the certificate has no EKU extension (any purpose).
-            $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
+            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
             if (-not $ext) { return $null }
             $eku = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension -ArgumentList @($ext, $ext.Critical)
-            return , @($eku.EnhancedKeyUsages | ForEach-Object -Process { [pscustomobject]@{ Oid = $_.Value; Name = if ($_.FriendlyName) { $_.FriendlyName } else { $_.Value } } })
+            return , @($eku.EnhancedKeyUsages | ForEach-Object { [pscustomobject]@{ Oid = $_.Value; Name = if ($_.FriendlyName) { $_.FriendlyName } else { $_.Value } } })
         }
 
         function Get-TemplateName([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
             foreach ($oid in @('1.3.6.1.4.1.311.21.7', '1.3.6.1.4.1.311.20.2')) {
-                $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq $oid } | Select-Object -First 1
+                $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq $oid } | Select-Object -First 1
                 if (-not $ext) { continue }
                 $text = $ext.Format($false)
                 if ($text -match 'Template=([^(,\r\n]+)') { return $Matches[1].Trim() }
@@ -491,7 +491,7 @@ $OutputFormats = @{
                 if ($u.Sha256) { if (-not $bySha256.ContainsKey($u.Sha256)) { $bySha256[$u.Sha256] = New-Object -TypeName 'System.Collections.Generic.List[string]' }; $bySha256[$u.Sha256].Add($u.UsedBy) }
             }
             $sha256 = [System.Security.Cryptography.SHA256]::Create()
-            $ntdsStoreUsed = @($Uses | Where-Object -FilterScript { $_.UsedBy -like 'LDAPS (NTDS*' }).Count -gt 0
+            $ntdsStoreUsed = @($Uses | Where-Object { $_.UsedBy -like 'LDAPS (NTDS*' }).Count -gt 0
 
             $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
             foreach ($entry in $Certificates) {
@@ -504,7 +504,7 @@ $OutputFormats = @{
                     if ($bySha256.ContainsKey($h)) { $usedBy.AddRange($bySha256[$h]) }
                 }
                 $eku = Get-Eku -Cert $cert
-                $ekuOids = if ($null -eq $eku) { @() } else { @($eku | ForEach-Object -Process { $_.Oid }) }
+                $ekuOids = if ($null -eq $eku) { @() } else { @($eku | ForEach-Object { $_.Oid }) }
                 $anyPurpose = ($null -eq $eku) -or ($ekuOids -contains $OID_AnyPurpose)
                 $serverAuth = $anyPurpose -or ($ekuOids -contains $OID_ServerAuth)
                 $valid = $cert.NotBefore -le $Now -and $cert.NotAfter -gt $Now
@@ -527,9 +527,9 @@ $OutputFormats = @{
                 $inUse = $usedBy.Count -gt 0
                 $status = 'InUse'
                 if (-not $inUse) {
-                    $newer = @($Certificates | Where-Object -FilterScript { $_.Certificate.Subject -eq $cert.Subject -and $_.Certificate.Thumbprint -ne $cert.Thumbprint -and $_.Certificate.NotAfter -gt $cert.NotAfter } |
+                    $newer = @($Certificates | Where-Object { $_.Certificate.Subject -eq $cert.Subject -and $_.Certificate.Thumbprint -ne $cert.Thumbprint -and $_.Certificate.NotAfter -gt $cert.NotAfter } |
                         Sort-Object -Property @{ Expression = { $_.Certificate.NotAfter } } -Descending)
-                    $newerInUse = @($newer | Where-Object -FilterScript { $byThumb.ContainsKey($_.Certificate.Thumbprint.ToUpperInvariant()) })
+                    $newerInUse = @($newer | Where-Object { $byThumb.ContainsKey($_.Certificate.Thumbprint.ToUpperInvariant()) })
                     if ($cert.NotAfter -le $Now) {
                         $status = 'Expired'
                         $notes.Add("Expired on $($cert.NotAfter.ToString('yyyy-MM-dd')).")
@@ -550,7 +550,7 @@ $OutputFormats = @{
                     }
                     if (-not $serverAuth) {
                         if ($status -eq 'InUse') { $status = 'NotForServers' }
-                        $notes.Add("Its EKUs ($(@($eku | ForEach-Object -Process { $_.Name }) -join ', ')) don't allow server authentication. Windows may still use it for things this script can't see, such as 802.1X, VPN or IPsec.")
+                        $notes.Add("Its EKUs ($(@($eku | ForEach-Object { $_.Name }) -join ', ')) don't allow server authentication. Windows may still use it for things this script can't see, such as 802.1X, VPN or IPsec.")
                     }
                     if ($status -eq 'InUse') {
                         $status = 'Unused'
@@ -571,7 +571,7 @@ $OutputFormats = @{
                     NotAfter         = $cert.NotAfter
                     DaysLeft         = $daysLeft
                     HasPrivateKey    = $cert.HasPrivateKey
-                    EnhancedKeyUsage = if ($null -eq $eku) { [string[]]@('Any purpose') } else { [string[]]@($eku | ForEach-Object -Process { $_.Name }) }
+                    EnhancedKeyUsage = if ($null -eq $eku) { [string[]]@('Any purpose') } else { [string[]]@($eku | ForEach-Object { $_.Name }) }
                     DnsNames         = $dnsNames
                     InUse            = $inUse
                     Status           = $status
@@ -627,8 +627,8 @@ end {
         $icmErrors = @()
         $results = @(Invoke-Command @icm)
         foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-        $answered = @($results | ForEach-Object -Process { $_.PSComputerName })
-        $missing = @($targets | Where-Object -FilterScript { $answered -notcontains $_ })
+        $answered = @($results | ForEach-Object { $_.PSComputerName })
+        $missing = @($targets | Where-Object { $answered -notcontains $_ })
     }
     else {
         $results = @(& $Worker -Options $options)

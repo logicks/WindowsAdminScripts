@@ -186,17 +186,17 @@ $Worker = {
             if ($pool.IdentityType -eq 'SpecificUser' -and -not $pool.Sid) { $f.Add(@('Info', "The account $($pool.Account) could not be found, so the pool may not start.")) }
             if ($pool.IdentityType -in @('NetworkService', 'LocalService')) { $f.Add(@('Low', "Runs as $($pool.IdentityType), which other services on the server also use. ApplicationPoolIdentity gives each pool its own account.")) }
             if ($pool.IdentityType -ne 'ApplicationPoolIdentity' -and $pool.IdentityType -ne 'LocalSystem') {
-                $sharing = @($pools | Where-Object -FilterScript { $_.Pool -ne $pool.Pool -and (($pool.Sid -and $_.Sid -eq $pool.Sid) -or ($_.Account -and $_.Account -eq $pool.Account)) } | ForEach-Object -Process { $_.Pool })
+                $sharing = @($pools | Where-Object { $_.Pool -ne $pool.Pool -and (($pool.Sid -and $_.Sid -eq $pool.Sid) -or ($_.Account -and $_.Account -eq $pool.Account)) } | ForEach-Object { $_.Pool })
                 if ($sharing.Count -gt 0) { $f.Add(@('Medium', "Shares the account $($pool.Account) with $($sharing -join ', '), so their apps can read each other's files.")) }
             }
             if (-not $pool.LoadUserProfile) { $f.Add(@('Low', 'loadUserProfile is off, so the pool writes temporary files to the shared Windows temp folder.')) }
             if (@($pool.Apps).Count -eq 0) { $f.Add(@('Info', 'No apps use this pool.')) }
-            $pool.Findings = @($f | ForEach-Object -Process { "$($_[0]): $($_[1])" })
-            $top = @($f | ForEach-Object -Process { $_[0] } | Sort-Object -Property @{ Expression = { @{ Info = 1; Low = 2; Medium = 3; High = 4 }[$_] } } -Descending)
+            $pool.Findings = @($f | ForEach-Object { "$($_[0]): $($_[1])" })
+            $top = @($f | ForEach-Object { $_[0] } | Sort-Object -Property @{ Expression = { @{ Info = 1; Low = 2; Medium = 3; High = 4 }[$_] } } -Descending)
             $pool.Severity = if ($top.Count -gt 0) { $top[0] } else { '' }
         }
         foreach ($name in $appsByPool.Keys) {
-            if (-not ($pools | Where-Object -FilterScript { $_.Pool -eq $name })) { $warnings.Add("These apps use the app pool '$name', which is not defined: $($appsByPool[$name] -join ', ').") }
+            if (-not ($pools | Where-Object { $_.Pool -eq $name })) { $warnings.Add("These apps use the app pool '$name', which is not defined: $($appsByPool[$name] -join ', ').") }
         }
         $out.Pools = $pools.ToArray()
     }
@@ -222,7 +222,7 @@ end {
     $failed = New-Object -TypeName 'System.Collections.Generic.List[string]'
     # One remoting call for every group of servers that have the same paths.
     foreach ($g in @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' })) {
-        $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object -FilterScript { $_ }) -Worker $Worker -Options @{ Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+        $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object { $_ }) -Worker $Worker -Options @{ Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
         foreach ($m in $run.Missing) { $failed.Add($m); Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
         foreach ($r in $run.Results) {
             foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.ComputerName): $w" } }

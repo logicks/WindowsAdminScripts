@@ -123,12 +123,12 @@ function Invoke-RemoteWorker {
         [string]$ConfigurationName
     )
     $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    $targets = @($ComputerName | Where-Object -FilterScript { $_ } | Select-Object -Unique)
+    $targets = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
     $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    $remoteTargets = @($targets | Where-Object -FilterScript { $localNames -notcontains $_ })
+    $remoteTargets = @($targets | Where-Object { $localNames -notcontains $_ })
     if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
-        $name = @($targets | Where-Object -FilterScript { $localNames -contains $_ } | Select-Object -First 1)
+        $name = @($targets | Where-Object { $localNames -contains $_ } | Select-Object -First 1)
         $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
         foreach ($r in @(& $Worker -Options $Options)) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
@@ -146,7 +146,7 @@ function Invoke-RemoteWorker {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
             $results.Add($r)
         }
-        $answered = @($remoteResults | ForEach-Object -Process { $_.PSComputerName })
+        $answered = @($remoteResults | ForEach-Object { $_.PSComputerName })
         foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
     }
     return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
@@ -167,7 +167,7 @@ function Register-OutputFormat {
         # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
         # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object -Process { $_.ToString('x2') }) }
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
@@ -230,19 +230,19 @@ $Worker = {
         [hashtable]$Options
     )
     $Mode          = [string]$Options['Mode']
-    $Path          = [string[]]@($Options['Path'] | Where-Object -FilterScript { $_ })
+    $Path          = [string[]]@($Options['Path'] | Where-Object { $_ })
     $ProviderName  = [string]$Options['ProviderName']
     $ContainerName = [string]$Options['ContainerName']
     $KeySize       = [int]$Options['KeySize']
-    $FromProvider  = [string[]]@($Options['FromProvider'] | Where-Object -FilterScript { $_ })
-    $GrantAccount  = [string[]]@($Options['GrantAccount'] | Where-Object -FilterScript { $_ })
+    $FromProvider  = [string[]]@($Options['FromProvider'] | Where-Object { $_ })
+    $GrantAccount  = [string[]]@($Options['GrantAccount'] | Where-Object { $_ })
     $AppPoolAccess = [bool]$Options['AppPoolAccess']
     $SetDefault    = [bool]$Options['SetDefault']
     $Exportable    = [bool]$Options['Exportable']
     $KeyBlob       = [string]$Options['KeyBlob']
     $Stamp         = [string]$Options['Stamp']
     # "file|section" entries: when given, only those sections are reported or moved.
-    $Only          = [string[]]@($Options['Only'] | Where-Object -FilterScript { $_ })
+    $Only          = [string[]]@($Options['Only'] | Where-Object { $_ })
     # Only the providers and their keys, without reading any configuration file.
     $ProvidersOnly = [bool]$Options['ProvidersOnly']
 
@@ -298,7 +298,7 @@ $Worker = {
     function Get-KeyHash([byte[]]$Bytes) {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $h = $sha.ComputeHash($Bytes) } finally { $sha.Dispose() }
-        (-join ($h | ForEach-Object -Process { $_.ToString('x2') })).Substring(0, 16)
+        (-join ($h | ForEach-Object { $_.ToString('x2') })).Substring(0, 16)
     }
 
     function New-CspParameters([string]$Container, [bool]$Existing) {
@@ -333,7 +333,7 @@ $Worker = {
             $info.KeyHash = Get-KeyHash -Bytes $rsa.ExportCspBlob($false)
             try {
                 $acl = Get-Acl -LiteralPath (Get-KeyFile -Rsa $rsa)
-                $info.Readers = (@($acl.Access | Where-Object -FilterScript { $_.AccessControlType -eq 'Allow' } | ForEach-Object -Process { [string]$_.IdentityReference } | Sort-Object -Unique) -join '; ')
+                $info.Readers = (@($acl.Access | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { [string]$_.IdentityReference } | Sort-Object -Unique) -join '; ')
             }
             catch { $info.Readers = '(could not read)' }
         }
@@ -362,7 +362,7 @@ $Worker = {
             $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @((New-Object -TypeName Security.Principal.SecurityIdentifier -ArgumentList $sid), $full, $allow)))
         }
         $granted = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($a in ($Accounts | Where-Object -FilterScript { $_ } | Sort-Object -Unique)) {
+        foreach ($a in ($Accounts | Where-Object { $_ } | Sort-Object -Unique)) {
             try {
                 $sid = (New-Object -TypeName Security.Principal.NTAccount -ArgumentList $a).Translate([Security.Principal.SecurityIdentifier])
                 $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @($sid, $read, $allow)))
@@ -532,7 +532,7 @@ $Worker = {
         # machine.config and the root web.config apply to every app, so every app pool needs the key.
         # A web.config belongs to the app whose folder contains it (the deepest match wins).
         $frameworkRoot = Join-Path -Path $env:windir -ChildPath 'Microsoft.NET\'
-        if ($File.StartsWith($frameworkRoot, [StringComparison]::OrdinalIgnoreCase)) { return @($poolAccounts.Values | Where-Object -FilterScript { $_ }) }
+        if ($File.StartsWith($frameworkRoot, [StringComparison]::OrdinalIgnoreCase)) { return @($poolAccounts.Values | Where-Object { $_ }) }
         $dir = Split-Path -Path $File -Parent
         $best = $null
         foreach ($a in $apps) {
@@ -548,12 +548,12 @@ $Worker = {
             $warnings.Add("The app pool '$($best.Pool)' for $File is not defined in IIS. Use -GrantAccount for the account that reads it.")
             return @()
         }
-        return @($poolAccounts[$best.Pool] | Where-Object -FilterScript { $_ })
+        return @($poolAccounts[$best.Pool] | Where-Object { $_ })
     }
 
     function Get-TopLevelFolders([string[]]$Folders) {
         $kept = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($f in ($Folders | ForEach-Object -Process { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
+        foreach ($f in ($Folders | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
             $covered = $false
             foreach ($k in $kept) {
                 if ($f.Equals($k, [StringComparison]::OrdinalIgnoreCase) -or $f.StartsWith($k + '\', [StringComparison]::OrdinalIgnoreCase)) { $covered = $true; break }
@@ -575,7 +575,7 @@ $Worker = {
         }
         else {
             foreach ($f in @(Get-FrameworkConfigFiles -Names @('machine.config', 'web.config'))) { $files.Add($f) }
-            $roots = @($apps | ForEach-Object -Process { $_.Path } | Sort-Object -Unique)
+            $roots = @($apps | ForEach-Object { $_.Path } | Sort-Object -Unique)
             if (-not $iis) {
                 $roots = @("$env:SystemDrive\inetpub")
                 $warnings.Add("The IIS site list could not be read. Only $($roots -join ', ') was searched. Use -Path if sites live elsewhere.")
@@ -588,7 +588,7 @@ $Worker = {
         foreach ($folder in (Get-TopLevelFolders -Folders $folders.ToArray())) {
             $searchErrors = @()
             Get-ChildItem -LiteralPath $folder -Filter 'web.config' -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable searchErrors |
-                ForEach-Object -Process { $files.Add($_.FullName) }
+                ForEach-Object { $files.Add($_.FullName) }
             $shown = 0
             foreach ($e in $searchErrors) {
                 $shown++
@@ -709,7 +709,7 @@ $Worker = {
     $out.Container = if ($ContainerName) { Get-ContainerInfo -Container $ContainerName } else { $null }
     $providerRows = New-Object -TypeName 'System.Collections.Generic.List[object]'
     foreach ($p in ($frameworkProviders.Values | Sort-Object -Property Name, File)) { $providerRows.Add((Get-ProviderRow -Name $p.Name -Settings $p.Node -DefinedIn $p.File)) }
-    $out.DefaultProvider = (@($defaultProviders | ForEach-Object -Process { $_.Name } | Sort-Object -Unique) -join ', ')
+    $out.DefaultProvider = (@($defaultProviders | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', ')
 
     $sections = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $accounts = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, [StringComparer]::OrdinalIgnoreCase)
@@ -838,7 +838,7 @@ $Worker = {
             }
 
             if ($Mode -eq 'Apply' -and $changed) {
-                if (@($fileSections | Where-Object -FilterScript { $_.Action -like 'Error*' }).Count -gt 0) {
+                if (@($fileSections | Where-Object { $_.Action -like 'Error*' }).Count -gt 0) {
                     foreach ($r in $fileSections) { if ($r.Action -eq 'Moved') { $r.Action = 'Not written: another section in this file failed' } }
                     if ($mustWrite) { $registrationFailed = $true; $warnings.Add("$file was not written, so the new provider is not registered there. No other sections were moved on this server.") }
                     continue
@@ -898,12 +898,12 @@ process {
 end {
     if (-not $accepted) { return }
     $localNames = @('', '.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    if (@($targets.Keys | Where-Object -FilterScript { $localNames -contains $_ }).Count -gt 0 -and $PSVersionTable.PSEdition -ne 'Desktop') {
+    if (@($targets.Keys | Where-Object { $localNames -contains $_ }).Count -gt 0 -and $PSVersionTable.PSEdition -ne 'Desktop') {
         throw 'Run this from Windows PowerShell 5.1 (powershell.exe) to read this server. The RSA protected configuration provider does not work in PowerShell 7.'
     }
     # One remoting call for every group of servers that have the same paths.
     foreach ($g in @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' })) {
-        $computers = @($g.Group | Where-Object -FilterScript { $_ })
+        $computers = @($g.Group | Where-Object { $_ })
         $run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options @{ Mode = 'Discover'; Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
         foreach ($m in $run.Missing) { Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
         foreach ($r in $run.Results) {

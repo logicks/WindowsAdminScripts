@@ -139,7 +139,7 @@ begin {
         # Reads the DNS names from the Subject Alternative Name extension (DER: SEQUENCE of GeneralName, dNSName is [2]).
         param([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert)
         $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+        $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
         if ($ext) {
             $d = $ext.RawData
             $readLength = {
@@ -181,7 +181,7 @@ begin {
         # Certificate Template Information (v2 and later) or Certificate Template Name (v1).
         param([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert)
         foreach ($oid in @('1.3.6.1.4.1.311.21.7', '1.3.6.1.4.1.311.20.2')) {
-            $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq $oid } | Select-Object -First 1
+            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq $oid } | Select-Object -First 1
             if (-not $ext) { continue }
             $text = $ext.Format($false)
             # Windows shows "Template=Name(OID), Major Version Number=..." or only the OID for an unknown template.
@@ -293,14 +293,14 @@ begin {
             catch { $row.KeyAlgorithm = $cert.PublicKey.Oid.FriendlyName }
 
             # No EKU extension means any purpose.
-            $eku = $cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
-            $row.ServerAuthentication = (-not $eku) -or (@($eku.EnhancedKeyUsages | Where-Object -FilterScript { $_.Value -in @('1.3.6.1.5.5.7.3.1', '2.5.29.37.0') }).Count -gt 0)
+            $eku = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
+            $row.ServerAuthentication = (-not $eku) -or (@($eku.EnhancedKeyUsages | Where-Object { $_.Value -in @('1.3.6.1.5.5.7.3.1', '2.5.29.37.0') }).Count -gt 0)
 
             if ($cert.NotAfter -lt $now) { $f.Add(@('High', "The certificate expired on $($cert.NotAfter.ToString('yyyy-MM-dd')).")) }
             elseif ($row.DaysLeft -le $WarningDays) { $f.Add(@('Medium', "The certificate expires in $($row.DaysLeft) days, on $($cert.NotAfter.ToString('yyyy-MM-dd')).")) }
             if ($cert.NotBefore -gt $now) { $f.Add(@('High', "The certificate is not valid until $($cert.NotBefore.ToString('yyyy-MM-dd')).")) }
             if (-not $row.ServerAuthentication) { $f.Add(@('High', 'The certificate has no Server Authentication EKU, so LDAPS clients reject it.')) }
-            if (-not $isAddress -and -not @($namesToMatch | Where-Object -FilterScript { Test-HostNameMatch -HostName $_ -Names $row.DnsNames })) {
+            if (-not $isAddress -and -not @($namesToMatch | Where-Object { Test-HostNameMatch -HostName $_ -Names $row.DnsNames })) {
                 $f.Add(@('High', "The name $fqdn is not in the certificate ($($row.DnsNames -join ', ')). Clients that connect by that name reject it."))
             }
             if ($row.SignatureAlgorithm -match '(?i)sha1|md5') { $f.Add(@('Medium', "The certificate is signed with $($row.SignatureAlgorithm).")) }
@@ -312,8 +312,8 @@ begin {
                 $chain.ChainPolicy.RevocationMode = if ($CheckRevocation) { [System.Security.Cryptography.X509Certificates.X509RevocationMode]::Online } else { [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck }
                 $chain.ChainPolicy.RevocationFlag = [System.Security.Cryptography.X509Certificates.X509RevocationFlag]::EntireChain
                 [void]$chain.Build($cert)
-                $status = @($chain.ChainStatus | ForEach-Object -Process { $_.Status.ToString() } | Select-Object -Unique)
-                $trustProblems = @($status | Where-Object -FilterScript { $_ -notin @('NoError', 'NotTimeValid', 'RevocationStatusUnknown', 'OfflineRevocation', 'Revoked') })
+                $status = @($chain.ChainStatus | ForEach-Object { $_.Status.ToString() } | Select-Object -Unique)
+                $trustProblems = @($status | Where-Object { $_ -notin @('NoError', 'NotTimeValid', 'RevocationStatusUnknown', 'OfflineRevocation', 'Revoked') })
                 $row.ChainTrusted = $trustProblems.Count -eq 0
                 if ($cert.Subject -eq $cert.Issuer) { $f.Add(@('Low', 'The certificate is self-signed.')) }
                 if (-not $row.ChainTrusted) { $f.Add(@('High', "The certificate chain is not trusted on this machine ($($trustProblems -join ', ')).")) }
@@ -323,8 +323,8 @@ begin {
             finally { $chain.Reset() }
         }
 
-        $row.Findings = [string[]]@($f | ForEach-Object -Process { "$($_[0]): $($_[1])" })
-        $top = @($f | ForEach-Object -Process { $_[0] } | Sort-Object -Property @{ Expression = { $severityRank[$_] } } -Descending)
+        $row.Findings = [string[]]@($f | ForEach-Object { "$($_[0]): $($_[1])" })
+        $top = @($f | ForEach-Object { $_[0] } | Sort-Object -Property @{ Expression = { $severityRank[$_] } } -Descending)
         $row.Severity = if ($top.Count -gt 0) { $top[0] } else { 'OK' }
         $row.PSObject.TypeNames.Insert(0, 'WindowsAdminScripts.LdapsCertificate')
         $row | Add-Member -MemberType MemberSet -Name PSStandardMembers -Value $standardMembers -Force

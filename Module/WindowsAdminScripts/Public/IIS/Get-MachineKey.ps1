@@ -97,7 +97,7 @@ end {
     # One remoting call for every group of servers that have the same paths.
     $groups = @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' })
     foreach ($g in $groups) {
-        $computers = @($g.Group | Where-Object -FilterScript { $_ })
+        $computers = @($g.Group | Where-Object { $_ })
         $paths = @($targets[$g.Group[0]])
         $options = @{ Mode = 'Discover'; KeyMap = @{}; SkipIds = @(); GenerateMissing = $false; Path = $paths; IncludeAutoGenerate = $true; Stamp = ''; RestartIIS = $false }
         $run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName

@@ -56,7 +56,7 @@ function Get-ScriptAst([string]$File) {
     $tokens = $null
     $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($File, [ref]$tokens, [ref]$errors)
-    if ($errors) { throw "$File has syntax errors: $(($errors | ForEach-Object -Process { "line $($_.Extent.StartLineNumber): $($_.Message)" }) -join '; ')" }
+    if ($errors) { throw "$File has syntax errors: $(($errors | ForEach-Object { "line $($_.Extent.StartLineNumber): $($_.Message)" }) -join '; ')" }
     return $ast
 }
 
@@ -75,7 +75,7 @@ foreach ($file in @(Get-ChildItem -Path (Join-Path -Path $moduleRoot -ChildPath 
     $ast = Get-ScriptAst -File $file.FullName
     $functions = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Parent -eq $ast.EndBlock }, $false))
     if ($functions.Count -eq 0) { throw "$($file.FullName) defines no function." }
-    foreach ($f in @($functions | Where-Object -FilterScript { $_.Name -ne 'Expand-Include' })) {
+    foreach ($f in @($functions | Where-Object { $_.Name -ne 'Expand-Include' })) {
         $helpers[$f.Name] = [pscustomobject]@{ Name = $f.Name; Text = ConvertTo-Crlf -Text $f.Extent.Text; Calls = Get-CalledNames -Ast $f.Body }
     }
 }
@@ -90,14 +90,14 @@ function Get-NeededHelpers([System.Collections.Generic.HashSet[string]]$Calls) {
         if (-not $needed.Add($name)) { continue }
         foreach ($c in $helpers[$name].Calls) { if ($helpers.Contains($c)) { $queue.Enqueue($c) } }
     }
-    return @($helpers.Keys | Where-Object -FilterScript { $needed.Contains($_) })
+    return @($helpers.Keys | Where-Object { $needed.Contains($_) })
 }
 
 # ---- Manifest check ----
 $publicFiles = @(Get-ChildItem -Path (Join-Path -Path $moduleRoot -ChildPath 'Public') -Filter '*.ps1' -File -Recurse | Sort-Object -Property BaseName)
 $manifest = Import-PowerShellDataFile -Path (Join-Path -Path $moduleRoot -ChildPath 'WindowsAdminScripts.psd1')
 $listed = @($manifest.FunctionsToExport | Sort-Object)
-$found = @($publicFiles | ForEach-Object -Process { $_.BaseName })
+$found = @($publicFiles | ForEach-Object { $_.BaseName })
 $problems = New-Object -TypeName 'System.Collections.Generic.List[string]'
 if (Compare-Object -ReferenceObject $listed -DifferenceObject $found) {
     $problems.Add("FunctionsToExport in WindowsAdminScripts.psd1 ($($listed -join ', ')) doesn't match the files in Public ($($found -join ', ')).")
@@ -105,8 +105,8 @@ if (Compare-Object -ReferenceObject $listed -DifferenceObject $found) {
 $formatFiles = @(Get-ChildItem -Path (Join-Path -Path $moduleRoot -ChildPath 'Formats') -Filter '*.Format.ps1xml' -File -ErrorAction SilentlyContinue | Sort-Object -Property Name)
 $formats = @{}
 foreach ($f in $formatFiles) { $formats[$f.Name -replace '\.Format\.ps1xml$', ''] = (ConvertTo-Crlf -Text ([IO.File]::ReadAllText($f.FullName))).Trim() }
-$listedFormats = @($manifest['FormatsToProcess'] | Where-Object -FilterScript { $_ } | ForEach-Object -Process { Split-Path -Path $_ -Leaf } | Sort-Object)
-if (Compare-Object -ReferenceObject $listedFormats -DifferenceObject @($formatFiles | ForEach-Object -Process { $_.Name })) {
+$listedFormats = @($manifest['FormatsToProcess'] | Where-Object { $_ } | ForEach-Object { Split-Path -Path $_ -Leaf } | Sort-Object)
+if (Compare-Object -ReferenceObject $listedFormats -DifferenceObject @($formatFiles | ForEach-Object { $_.Name })) {
     $problems.Add("FormatsToProcess in WindowsAdminScripts.psd1 doesn't match the files in Formats.")
 }
 
@@ -130,10 +130,10 @@ foreach ($file in $publicFiles) {
     $inline = ''
     if ($needed.Count -gt 0) {
         $inline = $newLine + $newLine + '#region Shared helpers (from Module/WindowsAdminScripts/Private)' + $newLine
-        $inline += (($needed | ForEach-Object -Process { $helpers[$_].Text }) -join ($newLine + $newLine)) + $newLine
+        $inline += (($needed | ForEach-Object { $helpers[$_].Text }) -join ($newLine + $newLine)) + $newLine
         if ($needed -contains 'Register-OutputFormat') {
             # The table views for the types this script outputs.
-            $types = @([regex]::Matches($source, "(?:PSTypeName\s*=|Register-OutputFormat\s+-TypeName)\s*'([\w.]+)'") | ForEach-Object -Process { $_.Groups[1].Value } | Select-Object -Unique | Sort-Object)
+            $types = @([regex]::Matches($source, "(?:PSTypeName\s*=|Register-OutputFormat\s+-TypeName)\s*'([\w.]+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique | Sort-Object)
             $inline += $newLine + '$OutputFormats = @{' + $newLine
             foreach ($type in $types) {
                 if (-not $formats.ContainsKey($type)) { throw "$($file.FullName) outputs $type, but Formats has no $type.Format.ps1xml." }

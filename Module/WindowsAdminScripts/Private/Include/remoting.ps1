@@ -17,6 +17,6 @@ function Invoke-OnTargets([hashtable]$Options) {
 
 function Get-MissingTargets([object[]]$Results) {
     if (-not $remote) { return @() }
-    $answered = @($Results | ForEach-Object -Process { $_.PSComputerName })
-    @($ComputerName | Where-Object -FilterScript { $answered -notcontains $_ })
+    $answered = @($Results | ForEach-Object { $_.PSComputerName })
+    @($ComputerName | Where-Object { $answered -notcontains $_ })
 }

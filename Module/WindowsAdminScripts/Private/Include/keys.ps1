@@ -1,7 +1,7 @@
     function Get-KeyHash([byte[]]$Bytes) {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $h = $sha.ComputeHash($Bytes) } finally { $sha.Dispose() }
-        (-join ($h | ForEach-Object -Process { $_.ToString('x2') })).Substring(0, 16)
+        (-join ($h | ForEach-Object { $_.ToString('x2') })).Substring(0, 16)
     }
 
     function New-CspParameters([string]$Container, [bool]$Existing) {
@@ -36,7 +36,7 @@
             $info.KeyHash = Get-KeyHash -Bytes $rsa.ExportCspBlob($false)
             try {
                 $acl = Get-Acl -LiteralPath (Get-KeyFile -Rsa $rsa)
-                $info.Readers = (@($acl.Access | Where-Object -FilterScript { $_.AccessControlType -eq 'Allow' } | ForEach-Object -Process { [string]$_.IdentityReference } | Sort-Object -Unique) -join '; ')
+                $info.Readers = (@($acl.Access | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { [string]$_.IdentityReference } | Sort-Object -Unique) -join '; ')
             }
             catch { $info.Readers = '(could not read)' }
         }
@@ -65,7 +65,7 @@
             $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @((New-Object -TypeName Security.Principal.SecurityIdentifier -ArgumentList $sid), $full, $allow)))
         }
         $granted = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($a in ($Accounts | Where-Object -FilterScript { $_ } | Sort-Object -Unique)) {
+        foreach ($a in ($Accounts | Where-Object { $_ } | Sort-Object -Unique)) {
             try {
                 $sid = (New-Object -TypeName Security.Principal.NTAccount -ArgumentList $a).Translate([Security.Principal.SecurityIdentifier])
                 $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @($sid, $read, $allow)))

@@ -125,7 +125,7 @@ $Worker = {
         [Parameter(Mandatory = $true)]
         [hashtable]$Options
     )
-    $Path        = [string[]]@($Options['Path'] | Where-Object -FilterScript { $_ })
+    $Path        = [string[]]@($Options['Path'] | Where-Object { $_ })
     $ExcludeJson = [bool]$Options['ExcludeJson']
 
     Set-StrictMode -Version 2.0
@@ -152,7 +152,7 @@ $Worker = {
     function Get-ConfigSection([System.Xml.XmlElement]$Node) {
         # The configuration section that holds the node, as Protect-ConfigSection names it: system.web/identity,
         # system.net/mailSettings/smtp, connectionStrings and so on. Section groups are walked through.
-        $parts = @(((Get-SectionName -Node $Node) -replace ' \(location .*\)$', '') -split '/' | Where-Object -FilterScript { $_ })
+        $parts = @(((Get-SectionName -Node $Node) -replace ' \(location .*\)$', '') -split '/' | Where-Object { $_ })
         if ($parts.Count -eq 0) { return '' }
         $groups = @('system.web', 'system.net', 'system.net/mailSettings', 'applicationSettings', 'userSettings', 'system.serviceModel', 'system.webServer', 'system.webServer/security')
         $i = 0
@@ -314,7 +314,7 @@ $Worker = {
         }
 
         if (-not $ExcludeJson) {
-            $roots = if ($Path) { @($Path | Where-Object -FilterScript { Test-Path -LiteralPath $_ -PathType Container }) } else { @($apps | ForEach-Object -Process { $_.Path } | Where-Object -FilterScript { Test-Path -LiteralPath $_ -PathType Container }) }
+            $roots = if ($Path) { @($Path | Where-Object { Test-Path -LiteralPath $_ -PathType Container }) } else { @($apps | ForEach-Object { $_.Path } | Where-Object { Test-Path -LiteralPath $_ -PathType Container }) }
             foreach ($folder in (Get-TopLevelFolders -Folders $roots)) {
                 foreach ($j in @(Get-ChildItem -LiteralPath $folder -Filter 'appsettings*.json' -Recurse -File -Force -ErrorAction SilentlyContinue)) {
                     if (-not $seen.Add($j.FullName)) { continue }
@@ -355,7 +355,7 @@ end {
     # One remoting call for every group of servers that have the same paths.
     $groups = @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' })
     foreach ($g in $groups) {
-        $computers = @($g.Group | Where-Object -FilterScript { $_ })
+        $computers = @($g.Group | Where-Object { $_ })
         $options = @{ Path = @($targets[$g.Group[0]]); ExcludeJson = [bool]$ExcludeJson }
         $run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
         foreach ($m in $run.Missing) { $failed.Add($m); Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }

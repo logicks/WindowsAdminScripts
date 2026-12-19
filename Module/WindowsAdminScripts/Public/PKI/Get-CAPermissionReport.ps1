@@ -562,7 +562,7 @@ begin {
                 $extra = @{}
                 foreach ($name in $ExtraProperties) {
                     $col = $p[$name]
-                    $extra[$name] = if ($null -eq $col) { [string[]]@() } else { [string[]]@($col | ForEach-Object -Process { [string]$_ }) }
+                    $extra[$name] = if ($null -eq $col) { [string[]]@() } else { [string[]]@($col | ForEach-Object { [string]$_ }) }
                 }
                 $sdCol = $p['nTSecurityDescriptor']
                 [PSCustomObject]@{
@@ -587,7 +587,7 @@ begin {
 
         $name = $key
         try {
-            $escaped = -join ($Guid.ToByteArray() | ForEach-Object -Process { '\{0:x2}' -f $_ })
+            $escaped = -join ($Guid.ToByteArray() | ForEach-Object { '\{0:x2}' -f $_ })
             $schema = Find-AdObject -SearchBase (Get-SchemaNamingContext) -Scope OneLevel `
                 -Filter "(schemaIDGUID=$escaped)" -ExtraProperties 'lDAPDisplayName'
             $hit = @($schema | Select-Object -First 1)
@@ -747,7 +747,7 @@ begin {
                     else {
                         if ($null -eq $enterprise) { $enterprise = @(Get-EnterpriseCAConfigStrings) }
                         $short = $req.ComputerName.Split('.')[0]
-                        $configs = @($enterprise | Where-Object -FilterScript {
+                        $configs = @($enterprise | Where-Object {
                             $h = $_.Split('\')[0]
                             $h -eq $req.ComputerName -or $h.Split('.')[0] -eq $short
                         })

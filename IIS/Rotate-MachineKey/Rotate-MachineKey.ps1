@@ -290,12 +290,12 @@ function Invoke-RemoteWorker {
         [string]$ConfigurationName
     )
     $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    $targets = @($ComputerName | Where-Object -FilterScript { $_ } | Select-Object -Unique)
+    $targets = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
     $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    $remoteTargets = @($targets | Where-Object -FilterScript { $localNames -notcontains $_ })
+    $remoteTargets = @($targets | Where-Object { $localNames -notcontains $_ })
     if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
-        $name = @($targets | Where-Object -FilterScript { $localNames -contains $_ } | Select-Object -First 1)
+        $name = @($targets | Where-Object { $localNames -contains $_ } | Select-Object -First 1)
         $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
         foreach ($r in @(& $Worker -Options $Options)) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
@@ -313,7 +313,7 @@ function Invoke-RemoteWorker {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
             $results.Add($r)
         }
-        $answered = @($remoteResults | ForEach-Object -Process { $_.PSComputerName })
+        $answered = @($remoteResults | ForEach-Object { $_.PSComputerName })
         foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
     }
     return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
@@ -334,7 +334,7 @@ function Register-OutputFormat {
         # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
         # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object -Process { $_.ToString('x2') }) }
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
@@ -410,8 +410,8 @@ $Worker = {
     $IncludeAutoGenerate = [bool]$Options['IncludeAutoGenerate']
     $Stamp               = [string]$Options['Stamp']
     $RestartIIS          = [bool]$Options['RestartIIS']
-    $SkipIds             = @($Options['SkipIds'] | Where-Object -FilterScript { $_ })    # current keys that are already the new keys (key file mode)
-    $Only                = @($Options['Only'] | Where-Object -FilterScript { $_ })
+    $SkipIds             = @($Options['SkipIds'] | Where-Object { $_ })    # current keys that are already the new keys (key file mode)
+    $Only                = @($Options['Only'] | Where-Object { $_ })
 
     Set-StrictMode -Version 2.0
     $ErrorActionPreference = 'Stop'
@@ -425,7 +425,7 @@ $Worker = {
         $bytes = New-Object -TypeName 'byte[]' -ArgumentList $ByteCount
         $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
         try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-        -join ($bytes | ForEach-Object -Process { $_.ToString('X2') })
+        -join ($bytes | ForEach-Object { $_.ToString('X2') })
     }
 
     function Split-KeyValue([string]$Value) {
@@ -440,7 +440,7 @@ $Worker = {
     function Get-Sha256Hex([string]$Text) {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $h = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)) } finally { $sha.Dispose() }
-        -join ($h | ForEach-Object -Process { $_.ToString('x2') })
+        -join ($h | ForEach-Object { $_.ToString('x2') })
     }
 
     function Test-ExplicitKey([string]$Value) {
@@ -541,8 +541,8 @@ $Worker = {
             $doc = New-Object -TypeName System.Xml.XmlDocument
             $doc.Load($config)
             $paths = @($doc.SelectNodes('/configuration/system.applicationHost/sites/site/application/virtualDirectory/@physicalPath') |
-                ForEach-Object -Process { [Environment]::ExpandEnvironmentVariables($_.Value) } |
-                Where-Object -FilterScript { $_ })
+                ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.Value) } |
+                Where-Object { $_ })
         }
         catch {
             $warnings.Add("$config could not be read ($($_.Exception.GetBaseException().Message)), so the IIS site list is unknown. Only $($fallback -join ', ') was searched. Use -Path if sites live elsewhere.")
@@ -559,7 +559,7 @@ $Worker = {
         # Drops folders that sit inside another folder in the list, so each tree is only searched once.
         # (Applications usually live under their site's folder, and a recursive search of the site already covers them.)
         $kept = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($f in ($Folders | ForEach-Object -Process { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
+        foreach ($f in ($Folders | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
             $covered = $false
             foreach ($k in $kept) {
                 if ($f.Equals($k, [StringComparison]::OrdinalIgnoreCase) -or $f.StartsWith($k + '\', [StringComparison]::OrdinalIgnoreCase)) { $covered = $true; break }
@@ -604,7 +604,7 @@ $Worker = {
         foreach ($folder in (Get-TopLevelFolders -Folders $folders.ToArray())) {
             $searchErrors = @()
             Get-ChildItem -LiteralPath $folder -Filter 'web.config' -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable searchErrors |
-                ForEach-Object -Process { $files.Add($_.FullName) }
+                ForEach-Object { $files.Add($_.FullName) }
             $shown = 0
             foreach ($e in $searchErrors) {
                 $shown++
@@ -694,7 +694,7 @@ $Worker = {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         $fs = [IO.File]::OpenRead($File)
         try { $h = $sha.ComputeHash($fs) } finally { $fs.Dispose(); $sha.Dispose() }
-        -join ($h | ForEach-Object -Process { $_.ToString('x2') })
+        -join ($h | ForEach-Object { $_.ToString('x2') })
     }
 
     function Read-BackupManifest([string]$Folder) {
@@ -736,7 +736,7 @@ $Worker = {
         $runs = New-Object -TypeName 'System.Collections.Generic.List[object]'
         try {
             if (Test-Path -LiteralPath $backupRoot -PathType Container) {
-                foreach ($dir in @(Get-ChildItem -LiteralPath $backupRoot -Directory | Where-Object -FilterScript { $_.Name -match '^\d{8}-\d{6}$' } | Sort-Object -Property Name)) {
+                foreach ($dir in @(Get-ChildItem -LiteralPath $backupRoot -Directory | Where-Object { $_.Name -match '^\d{8}-\d{6}$' } | Sort-Object -Property Name)) {
                     $run = [pscustomobject]@{ Server = $env:COMPUTERNAME; Run = $dir.Name; Files = 0; Status = ''; Folder = $dir.FullName }
                     try {
                         $entries = Read-BackupManifest -Folder $dir.FullName
@@ -746,7 +746,7 @@ $Worker = {
                         }
                         else {
                             $run.Files = $entries.Count
-                            $states = @($entries | ForEach-Object -Process { Get-BackupFileState -Entry $_ -Folder $dir.FullName })
+                            $states = @($entries | ForEach-Object { Get-BackupFileState -Entry $_ -Folder $dir.FullName })
                             $counts = foreach ($g in ($states | Group-Object | Sort-Object -Property Name)) {
                                 $label = switch ($g.Name) {
                                     'Will restore'           { 'still rotated' }
@@ -783,7 +783,7 @@ $Worker = {
                 if ($null -eq $entries) {
                     throw "The backups from run $RevertStamp have no manifest.json (they were made by an older version of the script), so the original paths are not known. Restore them by hand from $folder."
                 }
-                $inScope = @($entries | Where-Object -FilterScript { Test-InScope -File ([string]$_.File) })
+                $inScope = @($entries | Where-Object { Test-InScope -File ([string]$_.File) })
                 if ($Path -and $inScope.Count -eq 0) { $warnings.Add("None of the backups from run $RevertStamp match -Path.") }
                 foreach ($entry in $inScope) {
                     $file = [string]$entry.File
@@ -1021,13 +1021,13 @@ function New-HexKey([int]$ByteCount) {
     $bytes = New-Object -TypeName 'byte[]' -ArgumentList $ByteCount
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-    -join ($bytes | ForEach-Object -Process { $_.ToString('X2') })
+    -join ($bytes | ForEach-Object { $_.ToString('X2') })
 }
 
 function Get-Sha256Hex([string]$Text) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try { $h = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)) } finally { $sha.Dispose() }
-    -join ($h | ForEach-Object -Process { $_.ToString('x2') })
+    -join ($h | ForEach-Object { $_.ToString('x2') })
 }
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -1102,7 +1102,7 @@ function Write-Report {
         $st = Get-ElementStatus -Element $e
         [pscustomobject]@{ Element = $e; Status = $st }
     }
-    if ($ChangesOnly) { $rows = @($rows | Where-Object -FilterScript { $_.Status.Text -in @('Rotated', 'Not saved', 'Not inventoried') }) }
+    if ($ChangesOnly) { $rows = @($rows | Where-Object { $_.Status.Text -in @('Rotated', 'Not saved', 'Not inventoried') }) }
     $rows = @($rows)
 
     Write-Host -Object ''
@@ -1112,7 +1112,7 @@ function Write-Report {
         Write-Host -Object ''
         return
     }
-    $width = ($rows | ForEach-Object -Process { $_.Status.Text.Length } | Measure-Object -Maximum).Maximum
+    $width = ($rows | ForEach-Object { $_.Status.Text.Length } | Measure-Object -Maximum).Maximum
     $hints = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
     foreach ($serverGroup in ($rows | Group-Object -Property { $_.Element.Server } | Sort-Object -Property Name)) {
@@ -1139,7 +1139,7 @@ function Write-Report {
     Write-Host -Object ''
     foreach ($serverGroup in ($Elements | Group-Object -Property Server | Sort-Object -Property Name)) {
         $parts = foreach ($g in ($serverGroup.Group | Group-Object -Property { (Get-ElementStatus -Element $_).Summary } | Sort-Object -Property Count -Descending)) {
-            $encryptedCount = @($g.Group | Where-Object -FilterScript { $_.PSObject.Properties['Encrypted'] -and $_.Encrypted }).Count
+            $encryptedCount = @($g.Group | Where-Object { $_.PSObject.Properties['Encrypted'] -and $_.Encrypted }).Count
             if ($encryptedCount -gt 0 -and $g.Name -ne 'could not be decrypted') { "$($g.Count) $($g.Name) ($encryptedCount encrypted)" }
             else { "$($g.Count) $($g.Name)" }
         }
@@ -1195,7 +1195,7 @@ if ($MyInvocation.ExpectingInput -and $only.Count -eq 0 -and $computers.Count -e
 $ComputerName = @($computers | Select-Object -Unique)
 if ($useKeyFile -and $ComputerName.Count -gt 0) {
     $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    if (@($ComputerName | Where-Object -FilterScript { $localNames -notcontains $_ }).Count -gt 0) { throw '-KeyFile runs on this server only. Pipe in only elements from this server.' }
+    if (@($ComputerName | Where-Object { $localNames -notcontains $_ }).Count -gt 0) { throw '-KeyFile runs on this server only. Pipe in only elements from this server.' }
     $ComputerName = @()
 }
 if ($WebFarm -and -not $useKeyFile -and $ComputerName.Count -eq 0) { throw '-WebFarm needs the farm members, in -ComputerName or piped in.' }
@@ -1227,7 +1227,7 @@ if ($useKeyFile) {
         $keyFileExisted = $true
         # Ids of elements whose CURRENT key is already one of the new keys (lets re-runs be no-ops)
         # Elements where only one key is explicit keep the other attribute (e.g. AutoGenerate), so match those too.
-        $skipIds = @($keyMap.Values | ForEach-Object -Process {
+        $skipIds = @($keyMap.Values | ForEach-Object {
             $v = $_.ValidationKey.ToUpperInvariant()
             $d = $_.DecryptionKey.ToUpperInvariant()
             foreach ($pair in @("$v|$d", "$v|*", "*|$d")) { 'EXPLICIT|' + (Get-Sha256Hex -Text $pair) }
@@ -1263,7 +1263,7 @@ foreach ($r in $discover) {
     elseif ($r.Error) { $problems.Add("$($r.Server): $($r.Error)") }
 }
 
-$allElements = @($discover | ForEach-Object -Process { $_.Elements } | Where-Object -FilterScript { $_.Action -ne 'Not selected' })
+$allElements = @($discover | ForEach-Object { $_.Elements } | Where-Object { $_.Action -ne 'Not selected' })
 if ($allElements.Count -gt 0) {
     Write-Report -Elements $allElements -Title 'Phase 1 inventory (nothing changed yet). Elements with the same key id share a key.'
 }
@@ -1277,11 +1277,11 @@ foreach ($r in $discover) {
 }
 
 if ($problems.Count -gt 0) {
-    $problems | ForEach-Object -Process { Write-Warning -Message $_ }
+    $problems | ForEach-Object { Write-Warning -Message $_ }
     throw 'Phase 1 failed on one or more servers. Nothing was changed.'
 }
 
-$toRotate = @($allElements | Where-Object -FilterScript { $_.Action -eq 'Will rotate' })
+$toRotate = @($allElements | Where-Object { $_.Action -eq 'Will rotate' })
 if ($toRotate.Count -eq 0) {
     Write-Host -Object 'Nothing to rotate. Nothing was changed.' -ForegroundColor Green
     return
@@ -1326,7 +1326,7 @@ elseif ($WebFarm) {
 }
 # ---- Several servers without -WebFarm: warn when they share a key today ----
 elseif ($remote) {
-    foreach ($g in ($toRotate | Where-Object -FilterScript { $_.Id -like 'EXPLICIT|*' } | Group-Object -Property Id)) {
+    foreach ($g in ($toRotate | Where-Object { $_.Id -like 'EXPLICIT|*' } | Group-Object -Property Id)) {
         $servers = @($g.Group | Select-Object -ExpandProperty Server -Unique)
         if ($servers.Count -gt 1) {
             Write-Warning -Message ("Key $($g.Group[0].KeyId) is used on $($servers -join ', '). Without -WebFarm each server gets a DIFFERENT new key. " +
@@ -1395,7 +1395,7 @@ $apply = Invoke-OnTargets -Options @{
 }
 $keyMap.Clear()   # drop key material from this session
 
-$applied = @($apply | ForEach-Object -Process { $_.Elements } | Where-Object -FilterScript { $_.Action -ne 'Not selected' })
+$applied = @($apply | ForEach-Object { $_.Elements } | Where-Object { $_.Action -ne 'Not selected' })
 # The run name is the backup folder name on each server. Get-MachineKeyBackup shows it and Restore-MachineKeyBackup takes it.
 foreach ($e in $applied) { Add-Member -InputObject $e -NotePropertyName Run -NotePropertyValue $stamp -Force }
 
@@ -1407,8 +1407,8 @@ foreach ($r in $apply) {
     if ($r.Error) { Write-Warning -Message "$($r.Server): $($r.Error)" }
 }
 $failed = @(Get-MissingTargets -Results $apply) +
-          @($apply | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { $_.Server }) +
-          @($applied | Where-Object -FilterScript { $_.Action -like 'Error*' -or $_.Action -like 'Skipped: key was not*' } | Select-Object -ExpandProperty Server -Unique)
+          @($apply | Where-Object { $_.Error } | ForEach-Object { $_.Server }) +
+          @($applied | Where-Object { $_.Action -like 'Error*' -or $_.Action -like 'Skipped: key was not*' } | Select-Object -ExpandProperty Server -Unique)
 $failed = @($failed | Sort-Object -Unique)
 $failureText = ''
 if ($failed.Count -gt 0) {
@@ -1429,8 +1429,8 @@ Get-ResultObjects -Elements $applied | Export-Csv @csvParams
 Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
 if ($WebFarm -and -not $useKeyFile) {
     # Key links for a later run (see Import-KeyLinks). Hashes only, no key values.
-    $pairs = @($applied | Where-Object -FilterScript { $_.Action -eq 'Rotated' -and $_.NewId -and $_.NewId -ne $_.Id } |
-        ForEach-Object -Process { [pscustomobject]@{ OldId = [string]$_.Id; NewId = [string]$_.NewId } } |
+    $pairs = @($applied | Where-Object { $_.Action -eq 'Rotated' -and $_.NewId -and $_.NewId -ne $_.Id } |
+        ForEach-Object { [pscustomobject]@{ OldId = [string]$_.Id; NewId = [string]$_.NewId } } |
         Sort-Object -Property OldId, NewId -Unique)
     if ($pairs.Count -gt 0) {
         ConvertTo-Json -InputObject $pairs | Set-Content -LiteralPath (Join-Path -Path $LogFolder -ChildPath "MachineKeyRotation-$stamp.links.json") -Encoding UTF8 -WhatIf:$false -Confirm:$false
@@ -1447,7 +1447,7 @@ if ($useKeyFile) {
         Write-Host -Object 'When every member is done, delete the key file from all servers: it contains the new keys.' -ForegroundColor Yellow
     }
 }
-if (@($apply | Where-Object -FilterScript { $_.FilesChanged -gt 0 }).Count -gt 0) {
+if (@($apply | Where-Object { $_.FilesChanged -gt 0 }).Count -gt 0) {
     $undo = if ($remote) { "-ComputerName $($ComputerName -join ', ') -Run $stamp" } else { "-Run $stamp" }
     Write-Host -Object "To undo this run, put the backups back with: Restore-MachineKeyBackup $undo" -ForegroundColor DarkGray
 }

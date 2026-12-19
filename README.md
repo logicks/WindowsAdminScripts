@@ -60,7 +60,19 @@ Many of them change server configuration, sometimes on several servers at once. 
 | Category | Script | What it does |
 | --- | --- | --- |
 | Active Directory | [Audit-LDAPCommunications.ps1](ActiveDirectory/Audit-LDAPCommunications) | Finds which clients talk to your domain controllers over secure LDAP, and which domain controllers see no LDAPS traffic. |
+| .NET | [Clear-AspNetTempFile.ps1](DotNet/Clear-AspNetTempFile) | Reports and deletes old files in the Temporary ASP.NET Files folders on IIS servers. |
+| .NET | [Find-SelfContainedApp.ps1](DotNet/Find-SelfContainedApp) | Finds .NET apps that ship their own runtime, so .NET updates on the server do not patch them. |
+| .NET | [Find-UnsafeDeserializer.ps1](DotNet/Find-UnsafeDeserializer) | Finds assemblies that use serializers known to allow remote code execution, such as BinaryFormatter. |
+| .NET | [Find-VulnerableNuGetPackage.ps1](DotNet/Find-VulnerableNuGetPackage) | Finds NuGet packages with known security advisories in deployed apps and source trees. |
+| .NET | [Get-DataProtectionKeyRing.ps1](DotNet/Get-DataProtectionKeyRing) | Lists ASP.NET Core Data Protection keys with their dates and protection, and checks that farm servers share them. |
 | .NET | [Get-DotNetCompatibility.ps1](DotNet/Get-DotNetCompatibility) | Finds running processes and installed apps that use a .NET runtime older than a target version. |
+| .NET | [Get-DotNetCrashReport.ps1](DotNet/Get-DotNetCrashReport) | Groups .NET crashes and unhandled exceptions from the Windows event logs or the Linux journal. |
+| .NET | [Get-DotNetInstall.ps1](DotNet/Get-DotNetInstall) | Lists every installed .NET runtime, SDK and .NET Framework version with its support status. |
+| .NET | [Get-DotNetMigrationReadiness.ps1](DotNet/Get-DotNetMigrationReadiness) | Rates how hard it is to move each .NET Framework app to modern .NET and lists the blockers. |
+| .NET | [Get-DotNetServiceIdentity.ps1](DotNet/Get-DotNetServiceIdentity) | Lists the services and systemd units that run .NET apps and flags accounts with too much power. |
+| .NET | [Test-AspNetCoreConfig.ps1](DotNet/Test-AspNetCoreConfig) | Checks ASP.NET Core app settings for the Development environment, detailed errors, plain text secrets and more. |
+| .NET | [Test-DotNetPatchLevel.ps1](DotNet/Test-DotNetPatchLevel) | Checks .NET versions against the latest patch and lists the CVEs fixed in the missing patches. |
+| .NET | [Test-WcfEndpointSecurity.ps1](DotNet/Test-WcfEndpointSecurity) | Checks WCF config for endpoints without security, exposed exception details and other weak settings. |
 | IIS | [Copy-ConfigRsaKey.ps1](IIS/Copy-ConfigRsaKey) | Copies an RSA protected configuration key from one server, or from an exported key file, to other members of a web farm. |
 | IIS | [Find-PlaintextConfigSecret.ps1](IIS/Find-PlaintextConfigSecret) | Finds passwords, keys and other secrets stored in plain text in ASP.NET and IIS configuration files. |
 | IIS | [Get-AppPoolIdentityReport.ps1](IIS/Get-AppPoolIdentityReport) | Lists the account each IIS app pool runs as and flags pools that run as LocalSystem, an administrator or a shared account. |
@@ -98,8 +110,44 @@ ActiveDirectory/
         Audit-LDAPCommunications.ps1
         README.md
 DotNet/
+    Clear-AspNetTempFile/
+        Clear-AspNetTempFile.ps1
+        README.md
+    Find-SelfContainedApp/
+        Find-SelfContainedApp.ps1
+        README.md
+    Find-UnsafeDeserializer/
+        Find-UnsafeDeserializer.ps1
+        README.md
+    Find-VulnerableNuGetPackage/
+        Find-VulnerableNuGetPackage.ps1
+        README.md
+    Get-DataProtectionKeyRing/
+        Get-DataProtectionKeyRing.ps1
+        README.md
     Get-DotNetCompatibility/
         Get-DotNetCompatibility.ps1
+        README.md
+    Get-DotNetCrashReport/
+        Get-DotNetCrashReport.ps1
+        README.md
+    Get-DotNetInstall/
+        Get-DotNetInstall.ps1
+        README.md
+    Get-DotNetMigrationReadiness/
+        Get-DotNetMigrationReadiness.ps1
+        README.md
+    Get-DotNetServiceIdentity/
+        Get-DotNetServiceIdentity.ps1
+        README.md
+    Test-AspNetCoreConfig/
+        Test-AspNetCoreConfig.ps1
+        README.md
+    Test-DotNetPatchLevel/
+        Test-DotNetPatchLevel.ps1
+        README.md
+    Test-WcfEndpointSecurity/
+        Test-WcfEndpointSecurity.ps1
         README.md
 IIS/
     Copy-ConfigRsaKey/

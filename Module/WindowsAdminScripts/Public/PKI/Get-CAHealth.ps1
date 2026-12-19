@@ -684,7 +684,7 @@ begin {
                     if ($out.LogDirectory -and (Test-Path -LiteralPath $out.LogDirectory)) {
                         $out.LogBytes = [long](Get-ChildItem -LiteralPath $out.LogDirectory -Filter '*.log' -File | Measure-Object -Property Length -Sum).Sum
                     }
-                    $roots = @($out.DBDirectory, $out.LogDirectory | Where-Object -FilterScript { $_ } | ForEach-Object -Process { [System.IO.Path]::GetPathRoot($_) } | Select-Object -Unique)
+                    $roots = @($out.DBDirectory, $out.LogDirectory | Where-Object { $_ } | ForEach-Object { [System.IO.Path]::GetPathRoot($_) } | Select-Object -Unique)
                     $out.Drives = @(foreach ($r in $roots) {
                         $d = New-Object -TypeName System.IO.DriveInfo -ArgumentList $r
                         @{ Name = $d.Name; Free = $d.AvailableFreeSpace; Size = $d.TotalSize }
@@ -822,9 +822,9 @@ begin {
         }
 
         # Only keys whose certificate hasn't expired still need a working CRL
-        $live = @($certs | Where-Object -FilterScript { $_.Certificate.NotAfter.ToUniversalTime() -gt $now -and $_.State -ne 2 })
-        $keyIds = @($certs | Where-Object -FilterScript { $_.KeyId } | ForEach-Object -Process { $_.KeyId })
-        $subjects = [byte[][]]@($certs | ForEach-Object -Process { , $_.Certificate.SubjectName.RawData })
+        $live = @($certs | Where-Object { $_.Certificate.NotAfter.ToUniversalTime() -gt $now -and $_.State -ne 2 })
+        $keyIds = @($certs | Where-Object { $_.KeyId } | ForEach-Object { $_.KeyId })
+        $subjects = [byte[][]]@($certs | ForEach-Object { , $_.Certificate.SubjectName.RawData })
 
         # CRLs held by the CA, keyed by key id and base or delta
         $caCrls = @{}
@@ -863,7 +863,7 @@ begin {
                 New-Result -CA $CA -Check 'CDP' -Target "Certificate $($c.Index)" -Status 'Warning' -Message "Can't read the CDP URLs from the CA: $($_.Exception.Message)"
                 continue
             }
-            $urls = @($cdpText -split "[`r`n`0]+" | Where-Object -FilterScript { $_.Trim() } | ForEach-Object -Process { $_.Trim() })
+            $urls = @($cdpText -split "[`r`n`0]+" | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() })
             if ($urls.Count -eq 0 -and $c.Index -eq $latest) {
                 New-Result -CA $CA -Check 'CDP' -Target "Certificate $($c.Index)" -Status 'Warning' -Message 'The CA puts no CDP URLs in the certificates it issues, so clients have no way to check revocation.'
             }
@@ -918,7 +918,7 @@ begin {
                 New-Result -CA $CA -Check 'AIA' -Target "Certificate $($c.Index)" -Status 'Warning' -Message "Can't read the AIA URLs from the CA: $($_.Exception.Message)"
                 continue
             }
-            $urls = @($aiaText -split "[`r`n`0]+" | Where-Object -FilterScript { $_.Trim() } | ForEach-Object -Process { $_.Trim() })
+            $urls = @($aiaText -split "[`r`n`0]+" | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() })
             if ($urls.Count -eq 0 -and $c.Index -eq $latest) {
                 New-Result -CA $CA -Check 'AIA' -Target "Certificate $($c.Index)" -Status 'Warning' -Message 'The CA puts no AIA URLs in the certificates it issues, so clients that lack the CA certificate cannot build the chain.'
             }
@@ -943,7 +943,7 @@ begin {
                     New-Result -CA $CA -Check 'AIA' -Target $url -Status 'Error' -Message "The file at this location is not a certificate this script can read: $($_.Exception.Message)"
                     continue
                 }
-                $thumbs = @($found | ForEach-Object -Process { $_.Thumbprint })
+                $thumbs = @($found | ForEach-Object { $_.Thumbprint })
                 if ($thumbs -contains $c.Certificate.Thumbprint) {
                     $notAfter = $c.Certificate.NotAfter.ToUniversalTime()
                     New-Result -CA $CA -Check 'AIA' -Target $url -Status 'OK' -ExpiresUtc $notAfter -Message "The location has the CA certificate $($c.Certificate.Thumbprint)."

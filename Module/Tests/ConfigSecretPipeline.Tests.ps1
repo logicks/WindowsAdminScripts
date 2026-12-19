@@ -44,7 +44,7 @@ Describe 'Find-PlaintextConfigSecret' {
         $found.Count | Should -Be 3
         $found[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.ConfigSecret'
         $found[0].ComputerName | Should -Be 'WEB01'
-        @($found | Where-Object -FilterScript { $_.CanProtect }).Count | Should -Be 2
+        @($found | Where-Object { $_.CanProtect }).Count | Should -Be 2
     }
 
     It 'searches only the folders of piped applications, with one call per group of servers' {
@@ -71,14 +71,14 @@ Describe 'Protect-ConfigSection' {
 
     It 'encrypts exactly the sections of the piped findings, and skips the JSON one with a warning' {
         $rows = @(Find-PlaintextConfigSecret -ComputerName WEB01, WEB02 -AcceptDisclaimer | Protect-ConfigSection -LogFolder $TestDrive -Confirm:$false -WarningVariable w -WarningAction SilentlyContinue 6>$null)
-        @($w | Where-Object -FilterScript { "$_" -like '*appsettings.json*' }).Count | Should -Be 2
+        @($w | Where-Object { "$_" -like '*appsettings.json*' }).Count | Should -Be 2
         Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
             $Options.Mode -eq 'Apply' -and @($ComputerName).Count -eq 2 -and @($Options.Only).Count -eq 2 -and
             @($Options.Only) -contains 'C:\inetpub\Shop\web.config|appSettings' -and @($Options.Path) -eq @('C:\inetpub\Shop\web.config')
         }
         $rows.Count | Should -Be 4
         $rows[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.ConfigSectionChange'
-        @($rows | Where-Object -FilterScript { $_.Action -eq 'Encrypted' }).Count | Should -Be 4
+        @($rows | Where-Object { $_.Action -eq 'Encrypted' }).Count | Should -Be 4
         @(Get-ChildItem -Path $TestDrive -Filter 'ProtectConfigSection-*.csv').Count | Should -Be 1
     }
 

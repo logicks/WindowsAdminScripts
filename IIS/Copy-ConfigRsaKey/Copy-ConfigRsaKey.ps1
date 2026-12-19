@@ -181,12 +181,12 @@ function Invoke-RemoteWorker {
         [string]$ConfigurationName
     )
     $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    $targets = @($ComputerName | Where-Object -FilterScript { $_ } | Select-Object -Unique)
+    $targets = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
     $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    $remoteTargets = @($targets | Where-Object -FilterScript { $localNames -notcontains $_ })
+    $remoteTargets = @($targets | Where-Object { $localNames -notcontains $_ })
     if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
-        $name = @($targets | Where-Object -FilterScript { $localNames -contains $_ } | Select-Object -First 1)
+        $name = @($targets | Where-Object { $localNames -contains $_ } | Select-Object -First 1)
         $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
         foreach ($r in @(& $Worker -Options $Options)) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
@@ -204,7 +204,7 @@ function Invoke-RemoteWorker {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
             $results.Add($r)
         }
-        $answered = @($remoteResults | ForEach-Object -Process { $_.PSComputerName })
+        $answered = @($remoteResults | ForEach-Object { $_.PSComputerName })
         foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
     }
     return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
@@ -225,7 +225,7 @@ function Register-OutputFormat {
         # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
         # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object -Process { $_.ToString('x2') }) }
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
@@ -319,7 +319,7 @@ $Worker = {
     $ProviderAttrs = $Options['ProviderAttributes']
     $KeyBlob       = [string]$Options['KeyBlob']
     $KeyHash       = [string]$Options['KeyHash']
-    $GrantAccount  = [string[]]@($Options['GrantAccount'] | Where-Object -FilterScript { $_ })
+    $GrantAccount  = [string[]]@($Options['GrantAccount'] | Where-Object { $_ })
     $AppPoolAccess = [bool]$Options['GrantAppPoolAccess']
     $Exportable    = [bool]$Options['Exportable']
     $Stamp         = [string]$Options['Stamp']
@@ -353,7 +353,7 @@ $Worker = {
     function Get-KeyHash([byte[]]$Bytes) {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $h = $sha.ComputeHash($Bytes) } finally { $sha.Dispose() }
-        (-join ($h | ForEach-Object -Process { $_.ToString('x2') })).Substring(0, 16)
+        (-join ($h | ForEach-Object { $_.ToString('x2') })).Substring(0, 16)
     }
 
     function New-CspParameters([string]$Container, [bool]$Existing) {
@@ -388,7 +388,7 @@ $Worker = {
             $info.KeyHash = Get-KeyHash -Bytes $rsa.ExportCspBlob($false)
             try {
                 $acl = Get-Acl -LiteralPath (Get-KeyFile -Rsa $rsa)
-                $info.Readers = (@($acl.Access | Where-Object -FilterScript { $_.AccessControlType -eq 'Allow' } | ForEach-Object -Process { [string]$_.IdentityReference } | Sort-Object -Unique) -join '; ')
+                $info.Readers = (@($acl.Access | Where-Object { $_.AccessControlType -eq 'Allow' } | ForEach-Object { [string]$_.IdentityReference } | Sort-Object -Unique) -join '; ')
             }
             catch { $info.Readers = '(could not read)' }
         }
@@ -417,7 +417,7 @@ $Worker = {
             $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @((New-Object -TypeName Security.Principal.SecurityIdentifier -ArgumentList $sid), $full, $allow)))
         }
         $granted = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($a in ($Accounts | Where-Object -FilterScript { $_ } | Sort-Object -Unique)) {
+        foreach ($a in ($Accounts | Where-Object { $_ } | Sort-Object -Unique)) {
             try {
                 $sid = (New-Object -TypeName Security.Principal.NTAccount -ArgumentList $a).Translate([Security.Principal.SecurityIdentifier])
                 $sec.AddAccessRule((New-Object -TypeName System.Security.AccessControl.CryptoKeyAccessRule -ArgumentList @($sid, $read, $allow)))
@@ -636,12 +636,12 @@ end {
 if (-not $accepted) { return }
 if ($sources.Count -gt 0) {
     $distinct = @($sources | Select-Object -Property ComputerName, Container -Unique)
-    if ($distinct.Count -gt 1) { throw "Copy one key at a time. The piped providers name $($distinct.Count) keys: $(($distinct | ForEach-Object -Process { "$($_.Container) on $($_.ComputerName)" }) -join ', ')." }
+    if ($distinct.Count -gt 1) { throw "Copy one key at a time. The piped providers name $($distinct.Count) keys: $(($distinct | ForEach-Object { "$($_.Container) on $($_.ComputerName)" }) -join ', ')." }
     if ($KeyFile) { throw 'A piped provider is the source of the copy, so -KeyFile can''t be used with it.' }
     if ($SourceComputer -and $SourceComputer -ne $sources[0].ComputerName) { throw "The piped provider is on $($sources[0].ComputerName), but -SourceComputer names $SourceComputer." }
     $SourceComputer = $sources[0].ComputerName
     if (-not $ContainerName) { $ContainerName = $sources[0].Container }
-    if (-not $ProviderName) { $ProviderName = @($sources | ForEach-Object -Process { $_.Provider } | Select-Object -First 1)[0] }
+    if (-not $ProviderName) { $ProviderName = @($sources | ForEach-Object { $_.Provider } | Select-Object -First 1)[0] }
 }
 $ComputerName = $targets.ToArray()
 if ($ComputerName.Count -eq 0) { throw 'Name the servers to copy the key to with -ComputerName, or pipe their names in.' }
@@ -673,7 +673,7 @@ if ($KeyFile) {
         if ($rsa.PublicOnly) { throw "$KeyFile holds only the public key. Export it again with aspnet_regiis -px <container> <file> -pri." }
         $source = [pscustomobject]@{ Server = $KeyFile; Container = $ContainerName; KeySize = $rsa.KeySize; KeyBlob = [Convert]::ToBase64String($rsa.ExportCspBlob($true)); ProviderAttributes = $null; Error = '' }
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        try { $source | Add-Member -NotePropertyName KeyHash -NotePropertyValue ((-join ($sha.ComputeHash($rsa.ExportCspBlob($false)) | ForEach-Object -Process { $_.ToString('x2') })).Substring(0, 16)) } finally { $sha.Dispose() }
+        try { $source | Add-Member -NotePropertyName KeyHash -NotePropertyValue ((-join ($sha.ComputeHash($rsa.ExportCspBlob($false)) | ForEach-Object { $_.ToString('x2') })).Substring(0, 16)) } finally { $sha.Dispose() }
     }
     finally { $rsa.Dispose(); $xml = $null }
 }
@@ -695,8 +695,8 @@ $options = $baseOptions.Clone(); $options.Mode = 'Discover'
 $discovered = Invoke-Worker -Targets $ComputerName -Options $options
 $discovered | Format-Table -AutoSize -Property ComputerName, Action, ProviderState, @{ Name = 'Read access'; Expression = { $_.Accounts -join ', ' } }, Error | Out-String -Width 220 | Write-Host
 foreach ($r in $discovered) { foreach ($w in $r.Warnings) { Write-Warning -Message "$($r.ComputerName): $w" } }
-$errors = @($discovered | Where-Object -FilterScript { $_.Error })
-if ($errors.Count -gt 0) { throw "Nothing was changed. Fix the problems on: $(($errors | ForEach-Object -Process { $_.ComputerName }) -join ', ')." }
+$errors = @($discovered | Where-Object { $_.Error })
+if ($errors.Count -gt 0) { throw "Nothing was changed. Fix the problems on: $(($errors | ForEach-Object { $_.ComputerName }) -join ', ')." }
 
 if (-not $PSCmdlet.ShouldProcess($ComputerName -join ', ', "Copy the RSA key $ContainerName$(if ($ProviderName) { " and register the provider $ProviderName" })")) {
     $source.KeyBlob = $null
@@ -712,6 +712,6 @@ if ($KeyFile) { Write-Host -Object "Delete $KeyFile once every server has the ke
 $logFile = Write-ResultLog -Path $LogFolder -BaseName 'CopyConfigRsaKey' -Stamp $stamp -Rows $imported -Property ComputerName, Server, Container, Action, ProviderState, Accounts, Error
 Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
 Get-Output -Results $imported
-$failed = @($imported | Where-Object -FilterScript { $_.Error })
-if ($failed.Count -gt 0) { throw "The copy did not complete on: $(($failed | ForEach-Object -Process { $_.ComputerName }) -join ', '). Fix the cause and run the same command again." }
+$failed = @($imported | Where-Object { $_.Error })
+if ($failed.Count -gt 0) { throw "The copy did not complete on: $(($failed | ForEach-Object { $_.ComputerName }) -join ', '). Fix the cause and run the same command again." }
 }

@@ -85,7 +85,7 @@ end {
     foreach ($r in $result.Results) {
         if ($r.Error) { Write-Error -Message "$($r.ComputerName): $($r.Error)$(if (-not $r.IsAdmin) { ' The backups can only be read by administrators.' })" -ErrorAction $callerErrorAction; continue }
         foreach ($b in @($r.Elements | Sort-Object -Property Run)) {
-            if ($Run -and -not @($Run | Where-Object -FilterScript { $b.Run -like $_ }).Count) { continue }
+            if ($Run -and -not @($Run | Where-Object { $b.Run -like $_ }).Count) { continue }
             [pscustomobject]@{
                 PSTypeName = 'WindowsAdminScripts.MachineKeyBackup'
                 ComputerName = $r.ComputerName; Server = $b.Server; Run = $b.Run; Files = $b.Files; Status = $b.Status; Folder = $b.Folder

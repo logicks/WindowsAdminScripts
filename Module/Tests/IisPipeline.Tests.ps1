@@ -33,7 +33,7 @@ Describe 'Get-IisApplication' {
         $apps = @(Get-IisApplication -ComputerName WEB01, WEB02 -AcceptDisclaimer)
         $apps.Count | Should -Be 4
         $apps[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.IisApplication'
-        @($apps | Where-Object -FilterScript { $_.ComputerName -eq 'WEB02' }).Count | Should -Be 2
+        @($apps | Where-Object { $_.ComputerName -eq 'WEB02' }).Count | Should -Be 2
     }
 
     It 'makes one remoting call for all piped server names' {
@@ -56,8 +56,8 @@ Describe 'Get-IisApplication' {
         }
         $apps = @(Get-IisApplication -ComputerName WEB01, WEB02 -AcceptDisclaimer -ErrorAction SilentlyContinue -ErrorVariable errs)
         $apps.Count | Should -Be 0
-        ($errs | ForEach-Object -Process { "$_" }) -join ' ' | Should -Match 'WEB01: not admin'
-        ($errs | ForEach-Object -Process { "$_" }) -join ' ' | Should -Match 'WEB02 did not answer'
+        ($errs | ForEach-Object { "$_" }) -join ' ' | Should -Match 'WEB01: not admin'
+        ($errs | ForEach-Object { "$_" }) -join ' ' | Should -Match 'WEB02 did not answer'
     }
 }
 
@@ -82,7 +82,7 @@ Describe 'Get-IisBindingCertificate' {
         $b.Count | Should -Be 2
         $b[0].PSObject.TypeNames[0] | Should -Be 'WindowsAdminScripts.IisBindingCertificate'
         $b[0].ComputerName | Should -Be 'WEB01'
-        @($b | Where-Object -FilterScript { $_.Site -eq 'Shop' })[0].Findings | Should -Contain 'Medium: expires in 10 days'
+        @($b | Where-Object { $_.Site -eq 'Shop' })[0].Findings | Should -Contain 'Medium: expires in 10 days'
     }
 
     It 'checks only the sites piped in from Get-IisApplication, per server' {
@@ -92,8 +92,8 @@ Describe 'Get-IisBindingCertificate' {
         )
         $b = @($apps | Get-IisBindingCertificate -AcceptDisclaimer)
         $b.Count | Should -Be 2
-        ($b | Where-Object -FilterScript { $_.ComputerName -eq 'WEB01' }).Site | Should -Be 'Shop'
-        ($b | Where-Object -FilterScript { $_.ComputerName -eq 'WEB02' }).Site | Should -Be 'Intranet'
+        ($b | Where-Object { $_.ComputerName -eq 'WEB01' }).Site | Should -Be 'Shop'
+        ($b | Where-Object { $_.ComputerName -eq 'WEB02' }).Site | Should -Be 'Intranet'
         Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter { @($ComputerName).Count -eq 2 }
     }
 
@@ -138,7 +138,7 @@ Describe 'Update-IisBindingCertificate' {
         $null = Update-IisBindingCertificate -ComputerName WEB01 -OldThumbprint $old -NewThumbprint $new -LogFolder $folder -Confirm:$false -AcceptDisclaimer 6>$null
         $log = @(Get-ChildItem -Path $folder -Filter 'IisCertificateUpdate-*.csv')
         $log.Count | Should -Be 1
-        @(Import-Csv -LiteralPath $log[0].FullName | Where-Object -FilterScript { $_.Action -eq 'Updated' }).Count | Should -Be 2
+        @(Import-Csv -LiteralPath $log[0].FullName | Where-Object { $_.Action -eq 'Updated' }).Count | Should -Be 2
     }
 
     It 'changes nothing with -WhatIf' {
@@ -159,7 +159,7 @@ Describe 'Update-IisBindingCertificate' {
         )
         $rows = @($piped | Update-IisBindingCertificate -NewThumbprint $new -LogFolder $TestDrive -Confirm:$false -AcceptDisclaimer 6>$null)
         $rows.Count | Should -Be 2
-        @($rows | Where-Object -FilterScript { $_.Site -eq 'Intranet' }).Count | Should -Be 0
+        @($rows | Where-Object { $_.Site -eq 'Intranet' }).Count | Should -Be 0
         Should -Invoke -ModuleName WindowsAdminScripts -CommandName Invoke-RemoteWorker -Times 1 -Exactly -ParameterFilter {
             $Options.Mode -eq 'Discover' -and @($ComputerName).Count -eq 2 -and @($Options.Bindings) -contains 'Shop|*:443:shop'
         }
@@ -207,9 +207,9 @@ Describe 'Standalone scripts' {
 
     It 'have every include expanded, also includes inside includes' {
         $root = Join-Path -Path $PSScriptRoot -ChildPath '..\..'
-        $left = @(Get-ChildItem -Path $root -Filter '*.ps1' -Recurse | Where-Object -FilterScript { $_.FullName -notmatch '\\Module\\' } | Select-String -Pattern '^\s*#@include\s' | ForEach-Object -Process { "$($_.Filename):$($_.LineNumber)" })
+        $left = @(Get-ChildItem -Path $root -Filter '*.ps1' -Recurse | Where-Object { $_.FullName -notmatch '\\Module\\' } | Select-String -Pattern '^\s*#@include\s' | ForEach-Object { "$($_.Filename):$($_.LineNumber)" })
         $left | Should -BeNullOrEmpty
-        $module = @(Get-Command -Module WindowsAdminScripts -CommandType Function | Where-Object -FilterScript { $_.Definition -match '(?m)^\s*#@include\s' } | ForEach-Object -Process { $_.Name })
+        $module = @(Get-Command -Module WindowsAdminScripts -CommandType Function | Where-Object { $_.Definition -match '(?m)^\s*#@include\s' } | ForEach-Object { $_.Name })
         $module | Should -BeNullOrEmpty
     }
 

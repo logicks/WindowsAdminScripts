@@ -157,7 +157,7 @@ function Get-SectionProblem([string]$Name) {
     }
     return ''
 }
-$Section = @($Section | ForEach-Object -Process { $_.Trim().Trim('/').Replace('\', '/') } | Where-Object -FilterScript { $_ })
+$Section = @($Section | ForEach-Object { $_.Trim().Trim('/').Replace('\', '/') } | Where-Object { $_ })
 foreach ($s in $Section) { $problem = Get-SectionProblem -Name $s; if ($problem) { throw $problem } }
 
 # Computer name -> what was piped in for it: Paths (files and folders) and Only ("file|section" entries from
@@ -183,14 +183,14 @@ $Worker = {
         [hashtable]$Options
     )
     $Mode         = [string]$Options['Mode']
-    $Path         = [string[]]@($Options['Path'] | Where-Object -FilterScript { $_ })
+    $Path         = [string[]]@($Options['Path'] | Where-Object { $_ })
     $Sections     = [string[]]@($Options['Section'])
     $ProviderName = [string]$Options['ProviderName']
     $Unprotect    = [bool]$Options['Unprotect']
     $GrantAccess  = [bool]$Options['GrantAppPoolAccess']
     $Stamp        = [string]$Options['Stamp']
     # "file|section" entries: when given, only those sections of those files are touched.
-    $Only         = [string[]]@($Options['Only'] | Where-Object -FilterScript { $_ })
+    $Only         = [string[]]@($Options['Only'] | Where-Object { $_ })
 
     Set-StrictMode -Version 2.0
     $ErrorActionPreference = 'Stop'
@@ -232,7 +232,7 @@ $Worker = {
     try {
         # ---- The provider: named, or the default from machine.config ----
         if (-not $ProviderName) {
-            $ProviderName = @($defaultProviders | Sort-Object -Property @{ Expression = { $_.File -notlike '*Framework64\v4*' } } | ForEach-Object -Process { $_.Name }) | Select-Object -First 1
+            $ProviderName = @($defaultProviders | Sort-Object -Property @{ Expression = { $_.File -notlike '*Framework64\v4*' } } | ForEach-Object { $_.Name }) | Select-Object -First 1
             if (-not $ProviderName) { $ProviderName = 'RsaProtectedConfigurationProvider' }
         }
         $out.Provider = $ProviderName
@@ -254,7 +254,7 @@ $Worker = {
             }
             $out.KeyHash = $info.KeyHash
             if ($info.KeySize -lt 2048) { $warnings.Add("The key $container is $($info.KeySize) bits. Set-ConfigRsaKey.ps1 can move sections to a bigger key.") }
-            $readers = @($info.Readers -split ';\s*' | Where-Object -FilterScript { $_ })
+            $readers = @($info.Readers -split ';\s*' | Where-Object { $_ })
         }
         $provider = New-Provider -Name $ProviderName -Settings $settings
 
@@ -264,7 +264,7 @@ $Worker = {
         else {
             # Without -Path only the IIS sites are searched. The framework files apply to every app on the server.
             $frameworkFiles = @(Get-FrameworkConfigFiles -Names @('machine.config', 'web.config'))
-            $files = @(Get-ConfigFiles | Where-Object -FilterScript { $frameworkFiles -notcontains $_ })
+            $files = @(Get-ConfigFiles | Where-Object { $frameworkFiles -notcontains $_ })
         }
         if ($missingPaths.Count -gt 0) { throw "These -Path entries were not found on this server: $($missingPaths -join ', ')." }
 
@@ -278,7 +278,7 @@ $Worker = {
             $changed = $false
             foreach ($node in @($doc.SelectNodes('//*'))) {
                 $name = (Get-SectionName -Node $node) -replace ' \(location .*\)$', ''
-                if (-not ($Sections | Where-Object -FilterScript { $_ -ieq $name })) { continue }
+                if (-not ($Sections | Where-Object { $_ -ieq $name })) { continue }
                 if ($Only.Count -gt 0 -and -not ($Only -contains "$file|$name")) { continue }
                 $row = [pscustomobject]@{ Server = $env:COMPUTERNAME; File = $file; Section = (Get-SectionName -Node $node); Provider = $ProviderName; Action = '' }
                 $rows.Add($row)
@@ -309,7 +309,7 @@ $Worker = {
                 if ($node.ChildNodes.Count -eq 0 -and $node.Attributes.Count -eq 0) { $row.Action = 'Skipped: the section is empty'; continue }
                 if ($out.ProviderType -eq 'RSA') {
                     foreach ($a in (Get-AccountsForFile -File $file)) {
-                        $covered = $readers | Where-Object -FilterScript { $_ -ieq $a -or $_ -ieq 'BUILTIN\IIS_IUSRS' -or $_ -ieq 'Everyone' }
+                        $covered = $readers | Where-Object { $_ -ieq $a -or $_ -ieq 'BUILTIN\IIS_IUSRS' -or $_ -ieq 'Everyone' }
                         if (-not $covered) { [void]$accounts.Add($a) }
                     }
                 }
@@ -330,7 +330,7 @@ $Worker = {
             }
 
             if ($Mode -ne 'Apply' -or -not $changed) { continue }
-            if (@($fileRows | Where-Object -FilterScript { $_.Action -like 'Error*' }).Count -gt 0) {
+            if (@($fileRows | Where-Object { $_.Action -like 'Error*' }).Count -gt 0) {
                 foreach ($r in $fileRows) { if ($r.Action -in @('Encrypted', 'Decrypted')) { $r.Action = 'Not written: another section in this file failed' } }
                 continue
             }
@@ -401,10 +401,10 @@ end {
         foreach ($c in $names) { $t = Get-Target -Name $c; foreach ($p in @($Path)) { if ($p) { $t.Paths.Add($p) } } }
     }
     $localNames = @('', '.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    if (@($targets.Keys | Where-Object -FilterScript { $localNames -contains $_ }).Count -gt 0 -and $PSVersionTable.PSEdition -ne 'Desktop') {
+    if (@($targets.Keys | Where-Object { $localNames -contains $_ }).Count -gt 0 -and $PSVersionTable.PSEdition -ne 'Desktop') {
         throw 'Run this from Windows PowerShell 5.1 (powershell.exe). The protected configuration providers do not work in PowerShell 7.'
     }
-    $allComputers = @($targets.Keys | Where-Object -FilterScript { $_ })
+    $allComputers = @($targets.Keys | Where-Object { $_ })
     $targetsText = if ($allComputers.Count -gt 0) { $allComputers -join ', ' } else { "$env:COMPUTERNAME (local)" }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 
@@ -416,9 +416,9 @@ end {
         foreach ($g in $groups) {
             $t = $targets[$g.Group[0]]
             $only = @($t.Only)
-            $sections = if ($only.Count -gt 0) { @($only | ForEach-Object -Process { ($_ -split '\|')[-1] } | Sort-Object -Unique) } else { $Section }
+            $sections = if ($only.Count -gt 0) { @($only | ForEach-Object { ($_ -split '\|')[-1] } | Sort-Object -Unique) } else { $Section }
             $options = @{ Mode = $Mode; Path = @($t.Paths); Section = $sections; Only = $only; ProviderName = $ProviderName; Unprotect = [bool]$Unprotect; GrantAppPoolAccess = [bool]$GrantAppPoolAccess; Stamp = $stamp }
-            $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object -FilterScript { $_ }) -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+            $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object { $_ }) -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
             foreach ($r in $run.Results) { foreach ($row in @($r.Rows)) { $row | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.ComputerName -Force }; $all.Add($r) }
             foreach ($m in $run.Missing) { $missing.Add($m) }
         }
@@ -444,20 +444,20 @@ end {
     $discovered = Invoke-Groups -Mode 'Discover'
     foreach ($r in $discovered.Results) { Write-ServerResult -Result $r }
 
-    $problems = @($discovered.Missing | ForEach-Object -Process { "$_ did not answer." }) +
-                @($discovered.Results | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { "$($_.ComputerName): $($_.Error)" })
+    $problems = @($discovered.Missing | ForEach-Object { "$_ did not answer." }) +
+                @($discovered.Results | Where-Object { $_.Error } | ForEach-Object { "$($_.ComputerName): $($_.Error)" })
     if ($problems.Count -gt 0) {
         foreach ($p in $problems) { Write-Warning -Message $p }
         throw 'Nothing was changed. Fix the problems above and run the command again.'
     }
-    $hashes = @($discovered.Results | Where-Object -FilterScript { $_.KeyHash } | ForEach-Object -Process { $_.KeyHash } | Sort-Object -Unique)
+    $hashes = @($discovered.Results | Where-Object { $_.KeyHash } | ForEach-Object { $_.KeyHash } | Sort-Object -Unique)
     if ($hashes.Count -gt 1) {
         Write-Warning -Message 'The servers have different RSA keys for this provider. That is fine while each server only reads its own files, but a file encrypted on one server can''t be read on another. Use Set-ConfigRsaKey or Copy-ConfigRsaKey to give them the same key.'
     }
 
     $verb = if ($Unprotect) { 'decrypt' } else { 'encrypt' }
-    $allRows = @($discovered.Results | ForEach-Object -Process { $_.Rows })
-    $pending = @($allRows | Where-Object -FilterScript { $_.Action -like 'Will *' })
+    $allRows = @($discovered.Results | ForEach-Object { $_.Rows })
+    $pending = @($allRows | Where-Object { $_.Action -like 'Will *' })
     if ($pending.Count -eq 0) {
         Write-Host -Object "Nothing to $verb." -ForegroundColor Green
         Get-Output -Rows $allRows
@@ -471,13 +471,13 @@ end {
         Write-ServerResult -Result $r
         if ($r.BackupFolder) { Write-Host -Object "  Backups: $($r.BackupFolder)" -ForegroundColor DarkGray }
     }
-    $rows = @($applied.Results | ForEach-Object -Process { $_.Rows })
+    $rows = @($applied.Results | ForEach-Object { $_.Rows })
     $logFile = Write-ResultLog -Path $LogFolder -BaseName 'ProtectConfigSection' -Stamp $stamp -Rows $rows -Property ComputerName, Server, File, Section, Provider, Action
     Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
     Get-Output -Rows $rows
 
-    $failed = @($applied.Missing) + @($applied.Results | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { $_.ComputerName }) +
-              @($rows | Where-Object -FilterScript { $_.Action -like 'Error*' -or $_.Action -like 'Not written*' } | ForEach-Object -Process { $_.ComputerName })
+    $failed = @($applied.Missing) + @($applied.Results | Where-Object { $_.Error } | ForEach-Object { $_.ComputerName }) +
+              @($rows | Where-Object { $_.Action -like 'Error*' -or $_.Action -like 'Not written*' } | ForEach-Object { $_.ComputerName })
     $failed = @($failed | Sort-Object -Unique)
     if ($failed.Count -gt 0) { throw "The run did not complete on: $($failed -join ', '). Fix the cause and run the same command again. Sections that are already done are skipped." }
 }

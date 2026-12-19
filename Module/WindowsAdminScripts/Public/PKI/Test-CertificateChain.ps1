@@ -226,9 +226,9 @@ begin {
     }
 
     function Add-Item([hashtable]$Item, [string[]]$Computers) {
-        $names = @($Computers | Where-Object -FilterScript { $_ })
-        $hasLocal = ($names.Count -eq 0) -or (@($names | Where-Object -FilterScript { Test-LocalName -Name $_ }).Count -gt 0)
-        $remoteNames = @($names | Where-Object -FilterScript { -not (Test-LocalName -Name $_) } | Select-Object -Unique)
+        $names = @($Computers | Where-Object { $_ })
+        $hasLocal = ($names.Count -eq 0) -or (@($names | Where-Object { Test-LocalName -Name $_ }).Count -gt 0)
+        $remoteNames = @($names | Where-Object { -not (Test-LocalName -Name $_) } | Select-Object -Unique)
         $script:itemId++
         $Item['Id'] = $script:itemId
         $Item['Purpose'] = if ($Purpose) { $Purpose } elseif ($Item['Kind'] -eq 'Endpoint') { 'ServerAuth' } else { 'Any' }
@@ -350,7 +350,7 @@ begin {
         function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
             # Reads the DNS names and IP addresses from the Subject Alternative Name extension.
             $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-            $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
             if ($ext) {
                 $d = $ext.RawData
                 $outer = @(Get-DerChildren -Data $d -Start 0 -End $d.Length)
@@ -495,7 +495,7 @@ begin {
                 $e = $chain.ChainElements[$i]
                 $c = $e.Certificate
                 $key = Get-KeySize -Cert $c
-                $flags = @($e.ChainElementStatus | ForEach-Object -Process { [string]$_.Status } | Where-Object -FilterScript { $_ -and $_ -ne 'NoError' })
+                $flags = @($e.ChainElementStatus | ForEach-Object { [string]$_.Status } | Where-Object { $_ -and $_ -ne 'NoError' })
                 foreach ($s in $flags) { if (-not $allStatus.Contains($s)) { $allStatus.Add($s) } }
                 $role = if ($i -eq 0) { 'Certificate' } elseif ((Test-SelfSigned -Cert $c) -and $i -eq $count - 1) { 'Root' } else { 'Intermediate' }
                 $elements.Add([pscustomobject]@{
@@ -504,7 +504,7 @@ begin {
                     KeyAlgorithm = $key.Algorithm; KeySize = $key.Size; Status = ($flags -join ', ')
                 })
             }
-            foreach ($s in @($chain.ChainStatus | ForEach-Object -Process { [string]$_.Status } | Where-Object -FilterScript { $_ -and $_ -ne 'NoError' })) {
+            foreach ($s in @($chain.ChainStatus | ForEach-Object { [string]$_.Status } | Where-Object { $_ -and $_ -ne 'NoError' })) {
                 if (-not $allStatus.Contains($s)) { $allStatus.Add($s) }
             }
 
@@ -529,7 +529,7 @@ begin {
                 $name = if ($i -eq 0) { 'The certificate' } else { "$($el.Role) '$($el.Subject)'" }
                 # Problems with one certificate are joined into one line per severity.
                 $byLevel = @{ High = New-Object -TypeName 'System.Collections.Generic.List[string]'; Medium = New-Object -TypeName 'System.Collections.Generic.List[string]' }
-                foreach ($s in @($el.Status -split ', ' | Where-Object -FilterScript { $_ -and $ignore -notcontains $_ })) {
+                foreach ($s in @($el.Status -split ', ' | Where-Object { $_ -and $ignore -notcontains $_ })) {
                     # A usage problem is reported once for the whole chain.
                     if ($s -eq 'NotValidForUsage') { $line = "High: The certificate is not valid for $($Item['Purpose'])."; if (-not $f.Contains($line)) { $f.Add($line) }; continue }
                     $text = if ($messages.ContainsKey($s)) { $messages[$s] } else { "has chain status $s" }
@@ -585,8 +585,8 @@ begin {
                 }
                 if ($null -ne $Tls.Sent) {
                     $sentCount = @($Tls.Sent).Count
-                    $sentPrints = @($Tls.Sent | ForEach-Object -Process { $_.Thumbprint })
-                    $missing = @($elements | Where-Object -FilterScript { $_.Role -eq 'Intermediate' -and $sentPrints -notcontains $_.Thumbprint })
+                    $sentPrints = @($Tls.Sent | ForEach-Object { $_.Thumbprint })
+                    $missing = @($elements | Where-Object { $_.Role -eq 'Intermediate' -and $sentPrints -notcontains $_.Thumbprint })
                     if ($missing.Count -gt 0) {
                         $f.Add("Medium: The server didn't send the intermediate certificate '$($missing[0].Subject)'. Clients that can't download it will fail.")
                     }
@@ -704,20 +704,20 @@ process {
         'Path' {
             foreach ($p in $Path) {
                 $files = @()
-                try { $files = @(Resolve-Path -Path $p | ForEach-Object -Process { $_.ProviderPath }) }
+                try { $files = @(Resolve-Path -Path $p | ForEach-Object { $_.ProviderPath }) }
                 catch { New-ErrorResult -Source 'File' -Target $p -Message "The file $p was not found."; continue }
                 foreach ($file in $files) {
                     $raw = $null
                     try { $raw = @(Read-CertificateFile -File $file) }
                     catch { New-ErrorResult -Source 'File' -Target $file -Message "$file could not be read as a certificate ($($_.Exception.GetBaseException().Message))."; continue }
                     if ($raw.Count -eq 0) { New-ErrorResult -Source 'File' -Target $file -Message "$file holds no certificates."; continue }
-                    $certs = @($raw | ForEach-Object -Process { New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList @(, [byte[]]$_) })
+                    $certs = @($raw | ForEach-Object { New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList @(, [byte[]]$_) })
                     # Check only the certificates that didn't issue another certificate in the file.
-                    $issuers = @($certs | ForEach-Object -Process { $c = $_; $certs | Where-Object -FilterScript { $_.Thumbprint -ne $c.Thumbprint -and $_.Issuer -eq $c.Subject } | Select-Object -First 1 | ForEach-Object -Process { $c.Thumbprint } })
-                    $leaves = @($certs | Where-Object -FilterScript { $issuers -notcontains $_.Thumbprint })
+                    $issuers = @($certs | ForEach-Object { $c = $_; $certs | Where-Object { $_.Thumbprint -ne $c.Thumbprint -and $_.Issuer -eq $c.Subject } | Select-Object -First 1 | ForEach-Object { $c.Thumbprint } })
+                    $leaves = @($certs | Where-Object { $issuers -notcontains $_.Thumbprint })
                     if ($leaves.Count -eq 0) { $leaves = $certs }
                     foreach ($leaf in $leaves) {
-                        $extra = @($certs | Where-Object -FilterScript { $_.Thumbprint -ne $leaf.Thumbprint } | ForEach-Object -Process { , $_.RawData })
+                        $extra = @($certs | Where-Object { $_.Thumbprint -ne $leaf.Thumbprint } | ForEach-Object { , $_.RawData })
                         Add-Item -Item @{ Kind = 'Raw'; Raw = $leaf.RawData; Extra = $extra; Source = 'File'; Target = $file; HasPrivateKey = $null } -Computers $ComputerName
                     }
                 }
@@ -804,7 +804,7 @@ end {
             $o = [ordered]@{ PSTypeName = $OutputTypeName }
             foreach ($p in $props) { $o[$p] = $r.$p }
             # Keep the arrays as arrays after remoting.
-            foreach ($p in 'Findings', 'ChainStatus', 'DnsNames', 'CrlUrls', 'OcspUrls', 'CAIssuerUrls') { $o[$p] = [string[]]@($r.$p | Where-Object -FilterScript { $null -ne $_ }) }
+            foreach ($p in 'Findings', 'ChainStatus', 'DnsNames', 'CrlUrls', 'OcspUrls', 'CAIssuerUrls') { $o[$p] = [string[]]@($r.$p | Where-Object { $null -ne $_ }) }
             $o['Chain'] = @(foreach ($el in @($r.Chain)) {
                 if ($null -ne $el) {
                     [pscustomobject]@{ Role = $el.Role; Subject = $el.Subject; Thumbprint = $el.Thumbprint; NotAfter = $el.NotAfter; Signature = $el.Signature; Key = $el.Key; Status = $el.Status }

@@ -94,12 +94,12 @@ process {
 end {
     if (-not $accepted) { return }
     $localNames = @('', '.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    if (@($targets.Keys | Where-Object -FilterScript { $localNames -contains $_ }).Count -gt 0 -and $PSVersionTable.PSEdition -ne 'Desktop') {
+    if (@($targets.Keys | Where-Object { $localNames -contains $_ }).Count -gt 0 -and $PSVersionTable.PSEdition -ne 'Desktop') {
         throw 'Run this from Windows PowerShell 5.1 (powershell.exe) to read this server. The RSA protected configuration provider does not work in PowerShell 7.'
     }
     # One remoting call for every group of servers that have the same paths.
     foreach ($g in @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' })) {
-        $computers = @($g.Group | Where-Object -FilterScript { $_ })
+        $computers = @($g.Group | Where-Object { $_ })
         $run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options @{ Mode = 'Discover'; Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
         foreach ($m in $run.Missing) { Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
         foreach ($r in $run.Results) {

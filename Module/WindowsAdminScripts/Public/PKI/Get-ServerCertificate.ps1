@@ -142,7 +142,7 @@ begin {
         function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
             # DNS names from the Subject Alternative Name extension (DER: SEQUENCE of GeneralName, dNSName is [2]).
             $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-            $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+            $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
             if ($ext) {
                 try {
                     $d = $ext.RawData
@@ -162,7 +162,7 @@ begin {
 
         function Get-TemplateName([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
             # Version 2 and later templates (1.3.6.1.4.1.311.21.7). Windows shows the name when it can resolve the OID.
-            $v2 = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '1.3.6.1.4.1.311.21.7' } | Select-Object -First 1
+            $v2 = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '1.3.6.1.4.1.311.21.7' } | Select-Object -First 1
             if ($v2) {
                 $text = $v2.Format($false)
                 if ($text -match '^[^=]+=(.*?)\(([\d.]+)\)') {
@@ -191,7 +191,7 @@ begin {
                 return ''
             }
             # Version 1 templates (1.3.6.1.4.1.311.20.2) hold the name as a BMPString or UTF8String.
-            $v1 = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '1.3.6.1.4.1.311.20.2' } | Select-Object -First 1
+            $v1 = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '1.3.6.1.4.1.311.20.2' } | Select-Object -First 1
             if ($v1) {
                 try {
                     $d = $v1.RawData
@@ -263,12 +263,12 @@ begin {
             if (-not $sig) { $sig = [string]$Cert.SignatureAlgorithm.Value }
             $selfSigned = ($Cert.SubjectName.RawData.Length -eq $Cert.IssuerName.RawData.Length) -and ([Convert]::ToBase64String($Cert.SubjectName.RawData) -eq [Convert]::ToBase64String($Cert.IssuerName.RawData))
             $isCA = $false
-            $bc = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.19' } | Select-Object -First 1
+            $bc = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' } | Select-Object -First 1
             if ($bc) { $isCA = [bool]([System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]$bc).CertificateAuthority }
             $eku = @()
-            $ekuExt = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
+            $ekuExt = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
             if ($ekuExt) {
-                $eku = @(([System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]$ekuExt).EnhancedKeyUsages | ForEach-Object -Process {
+                $eku = @(([System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]$ekuExt).EnhancedKeyUsages | ForEach-Object {
                     if ($_.FriendlyName) { $_.FriendlyName } else { $_.Value }
                 })
             }
@@ -296,7 +296,7 @@ begin {
             if ($pk.Note) { $f.Add(@('Info', $pk.Note)) }
 
             $rank = @{ Info = 1; Low = 2; Medium = 3; High = 4 }
-            $top = @($f | ForEach-Object -Process { $_[0] } | Sort-Object -Property @{ Expression = { $rank[$_] } } -Descending)
+            $top = @($f | ForEach-Object { $_[0] } | Sort-Object -Property @{ Expression = { $rank[$_] } } -Descending)
 
             [pscustomobject]@{
                 Store              = $Store
@@ -321,7 +321,7 @@ begin {
                 EnhancedKeyUsage   = [string[]]$eku
                 Template           = (Get-TemplateName -Cert $Cert)
                 Severity           = $(if ($top.Count -gt 0) { $top[0] } else { '' })
-                Findings           = [string[]]@($f | ForEach-Object -Process { "$($_[0]): $($_[1])" })
+                Findings           = [string[]]@($f | ForEach-Object { "$($_[0]): $($_[1])" })
             }
         }
 
@@ -332,7 +332,7 @@ begin {
 
             $stores = @($Options.StoreName)
             if ($stores -contains '*') {
-                $stores = @(Get-ChildItem -Path Cert:\LocalMachine | ForEach-Object -Process { $_.Name } | Sort-Object)
+                $stores = @(Get-ChildItem -Path Cert:\LocalMachine | ForEach-Object { $_.Name } | Sort-Object)
             }
             $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
             foreach ($name in $stores) {
@@ -402,8 +402,8 @@ end {
     if ($cancelled) { return }
     $options = @{ StoreName = $StoreName; WarningDays = $WarningDays; WarnMissingStore = $PSBoundParameters.ContainsKey('StoreName') }
 
-    $local = @($targets | Where-Object -FilterScript { $localNames -contains $_ })
-    $remote = @($targets | Where-Object -FilterScript { $localNames -notcontains $_ })
+    $local = @($targets | Where-Object { $localNames -contains $_ })
+    $remote = @($targets | Where-Object { $localNames -notcontains $_ })
 
     if ($targets.Count -eq 0 -or $local.Count -gt 0) {
         Write-Verbose -Message "Reading the certificate stores on $env:COMPUTERNAME."
@@ -431,7 +431,7 @@ end {
                 $target = [string]$child.Location
                 $results = @(Receive-Job -Job $child -Keep -ErrorAction Ignore)
                 foreach ($r in $results) { Write-Result -Result $r -Target $target }
-                $problems = @(@($child.Error) | ForEach-Object -Process { $_.Exception.Message })
+                $problems = @(@($child.Error) | ForEach-Object { $_.Exception.Message })
                 if ($child.State -eq 'Failed' -and $child.JobStateInfo.Reason) { $problems += $child.JobStateInfo.Reason.Message }
                 foreach ($m in @($problems | Select-Object -Unique)) {
                     Write-Error -Message "Remoting error: $m" -TargetObject $target -Category ConnectionError -ErrorAction $callerErrorAction

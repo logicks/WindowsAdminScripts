@@ -15,4 +15,4 @@ foreach ($file in $publicFiles) {
     Set-Item -Path "function:script:$($file.BaseName)" -Value $bound
 }
 
-Export-ModuleMember -Function @($publicFiles | ForEach-Object -Process { $_.BaseName })
+Export-ModuleMember -Function @($publicFiles | ForEach-Object { $_.BaseName })

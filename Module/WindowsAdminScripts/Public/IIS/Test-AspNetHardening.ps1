@@ -136,7 +136,7 @@ $Worker = {
         [Parameter(Mandatory = $true)]
         [hashtable]$Options
     )
-    $Path = [string[]]@($Options['Path'] | Where-Object -FilterScript { $_ })
+    $Path = [string[]]@($Options['Path'] | Where-Object { $_ })
 
     Set-StrictMode -Version 2.0
     $ErrorActionPreference = 'Stop'
@@ -196,7 +196,7 @@ $Worker = {
         $findings.Add([pscustomobject]@{ Server = $env:COMPUTERNAME; Severity = $Severity; Finding = $Title; File = $File; Where = $Where; Value = $Value; Fix = $Fix })
     }
     function Get-XPath([string]$Element) {
-        '//' + ((($Element -split '/') | ForEach-Object -Process { "*[local-name()='$_']" }) -join '/')
+        '//' + ((($Element -split '/') | ForEach-Object { "*[local-name()='$_']" }) -join '/')
     }
 
     try {
@@ -210,7 +210,7 @@ $Worker = {
 
         # deployment retail="true" in machine.config overrides debug, trace and customErrors for every app.
         $retail = $false
-        foreach ($m in @(Get-FrameworkConfigFiles -Names @('machine.config') | Where-Object -FilterScript { $_ -like '*\v4.0.30319\*' })) {
+        foreach ($m in @(Get-FrameworkConfigFiles -Names @('machine.config') | Where-Object { $_ -like '*\v4.0.30319\*' })) {
             $x = New-Object -TypeName System.Xml.XmlDocument
             $x.Load($m)
             $d = $x.SelectSingleNode("/configuration/*[local-name()='system.web']/*[local-name()='deployment']")
@@ -260,7 +260,7 @@ $Worker = {
         }
 
         # Settings that are unsafe when nobody sets them.
-        foreach ($rule in @($rules | Where-Object -FilterScript { $_.ContainsKey('Default') })) {
+        foreach ($rule in @($rules | Where-Object { $_.ContainsKey('Default') })) {
             $key = "$($rule.Element)|$($rule.Attribute)"
             # When some file sets a bad value it is already reported above. Report the default only when nobody sets it.
             if ($explicit[$key].Count -eq 0) { Add-Finding -Severity $rule.Severity -Title $rule.Title -File '(not set)' -Where "$($rule.Element) $($rule.Attribute)" -Value "default: $($rule.Default)" -Fix $rule.Fix }
@@ -290,12 +290,12 @@ end {
     $failed = New-Object -TypeName 'System.Collections.Generic.List[string]'
     # One remoting call for every group of servers that have the same paths.
     foreach ($g in @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' })) {
-        $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object -FilterScript { $_ }) -Worker $Worker -Options @{ Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+        $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object { $_ }) -Worker $Worker -Options @{ Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
         foreach ($m in $run.Missing) { $failed.Add($m); Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
         foreach ($r in $run.Results) {
             foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.ComputerName): $w" } }
             if ($r.Error) { $failed.Add($r.ComputerName); Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
-            foreach ($x in @($r.Findings | Where-Object -FilterScript { $severityRank[$_.Severity] -ge $severityRank[$MinimumSeverity] -or ($_.Severity -eq 'Info' -and $MinimumSeverity -eq 'Low') } |
+            foreach ($x in @($r.Findings | Where-Object { $severityRank[$_.Severity] -ge $severityRank[$MinimumSeverity] -or ($_.Severity -eq 'Info' -and $MinimumSeverity -eq 'Low') } |
                     Sort-Object -Property @{ Expression = { -$severityRank[$_.Severity] } }, Finding, File)) {
                 $output.Add([pscustomobject]@{
                     PSTypeName = 'WindowsAdminScripts.AspNetHardeningFinding'
@@ -307,7 +307,7 @@ end {
     foreach ($x in $output) { $x }
     if ($FailOnSeverity) {
         if ($failed.Count -gt 0) { throw "The check did not finish on: $(@($failed | Select-Object -Unique) -join ', ')." }
-        $bad = @($output | Where-Object -FilterScript { $severityRank[$_.Severity] -ge $severityRank[$FailOnSeverity] })
+        $bad = @($output | Where-Object { $severityRank[$_.Severity] -ge $severityRank[$FailOnSeverity] })
         if ($bad.Count -gt 0) { throw "$($bad.Count) findings of severity $FailOnSeverity or higher were found." }
     }
 }

@@ -497,8 +497,8 @@ function Read-ListFile {
         throw "File not found for -${ParameterName}: '$FilePath'. Create the file or pass a different path with -$ParameterName."
     }
     [string[]](Get-Content -LiteralPath $FilePath |
-        Where-Object -FilterScript { $_ -match '\S' -and $_ -notmatch '^\s*#' } |
-        ForEach-Object -Process { $_.Trim() })
+        Where-Object { $_ -match '\S' -and $_ -notmatch '^\s*#' } |
+        ForEach-Object { $_.Trim() })
 }
 
 #endregion HelperFunctions
@@ -565,7 +565,7 @@ function Invoke-LdapAudit {
     # A field the event does not have comes back as $null.
     $fieldNames = 'SourceAddress', 'DestAddress', 'DestPort'
     $selector   = [System.Diagnostics.Eventing.Reader.EventLogPropertySelector]::new(
-        [string[]]($fieldNames | ForEach-Object -Process { "Event/EventData/Data[@Name='$_']" }))
+        [string[]]($fieldNames | ForEach-Object { "Event/EventData/Data[@Name='$_']" }))
 
     if ($IsLiveLog) {
         Write-Warning -Message "Querying a live event log may be significantly slower than using a pre-exported .evtx file, particularly on busy domain controllers where the log is large and actively being written to."
@@ -740,7 +740,7 @@ function Write-LdapAuditReport {
         Write-Host $hr -ForegroundColor DarkCyan
 
         if ($AuditResult.ClientIPCount -gt 0) {
-            $AuditResult.ClientIPs | ForEach-Object -Process { Write-Host ('    {0}' -f $_) }
+            $AuditResult.ClientIPs | ForEach-Object { Write-Host ('    {0}' -f $_) }
         }
         else {
             Write-Host '    (no client IPs matched the filter criteria)' -ForegroundColor DarkGray
@@ -757,7 +757,7 @@ function Write-LdapAuditReport {
         Write-Host $hr -ForegroundColor DarkCyan
 
         if ($AuditResult.InactiveDcCount -gt 0) {
-            $AuditResult.InactiveDcs | ForEach-Object -Process {
+            $AuditResult.InactiveDcs | ForEach-Object {
                 Write-Host ('    {0}' -f $_) -ForegroundColor Red
             }
         }
@@ -827,7 +827,7 @@ Write-Verbose -Message "Subnets loaded: $($subnets.Count)"
 $maxPortsInQuery = 20
 $uniquePorts     = @($LdapsPorts | Sort-Object -Unique)
 if ($uniquePorts.Count -gt 0 -and $uniquePorts.Count -le $maxPortsInQuery) {
-    $portTerms   = ($uniquePorts | ForEach-Object -Process { "Data[@Name='DestPort']=$_" }) -join ' or '
+    $portTerms   = ($uniquePorts | ForEach-Object { "Data[@Name='DestPort']=$_" }) -join ' or '
     $filterXPath = "*[System[EventID=$EventId] and EventData[$portTerms]]"
 }
 else {

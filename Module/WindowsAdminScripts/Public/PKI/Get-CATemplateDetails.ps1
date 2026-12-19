@@ -406,7 +406,7 @@ function ConvertFrom-TemplatePermissions {
     # Allow entries first, then Deny entries, each grouped by principal
     $parts = [System.Collections.Generic.List[string]]::new()
     foreach ($type in 'Allow', 'Deny') {
-        $typed = @($rules | Where-Object -FilterScript { $_.AccessControlType -eq $type })
+        $typed = @($rules | Where-Object { $_.AccessControlType -eq $type })
         foreach ($group in ($typed | Group-Object -Property { $_.IdentityReference.Value })) {
             $identity = Resolve-SidName -Sid $group.Name
             $rights = [System.Collections.Generic.List[string]]::new()
@@ -660,15 +660,15 @@ function Find-EnrollmentService {
     param([object[]]$Services, [string]$ComputerName, [string]$CAName)
 
     $shortHost = $ComputerName.Split('.')[0]
-    $sameHost = @($Services | Where-Object -FilterScript {
+    $sameHost = @($Services | Where-Object {
         $_.DnsHostName -and ($_.DnsHostName -eq $ComputerName -or $_.DnsHostName.Split('.')[0] -eq $shortHost)
     })
 
     foreach ($candidates in @($sameHost, $Services)) {
-        $match = @($candidates | Where-Object -FilterScript { $_.DisplayName -eq $CAName })
+        $match = @($candidates | Where-Object { $_.DisplayName -eq $CAName })
         if ($match.Count -eq 1) { return $match[0] }
     }
-    $match = @($sameHost | Where-Object -FilterScript { $_.Cn -eq $CAName })
+    $match = @($sameHost | Where-Object { $_.Cn -eq $CAName })
     if ($match.Count -eq 1) { return $match[0] }
     if ($sameHost.Count -eq 1) { return $sameHost[0] }
     return $null
@@ -903,7 +903,7 @@ elseif ($CAConfig -eq 'Prompt') {
     }
     Write-Verbose -Message 'Enumerating enterprise CAs for selection...'
     $allConfigs = Get-EnterpriseCAConfigStrings
-    $caItems = $allConfigs | ForEach-Object -Process {
+    $caItems = $allConfigs | ForEach-Object {
         $parts = $_.Split('\')
         [PSCustomObject]@{
             ConfigString = $_
@@ -915,7 +915,7 @@ elseif ($CAConfig -eq 'Prompt') {
     if ($selected.Count -eq 0) {
         throw 'No Certificate Authority was selected. Exiting.'
     }
-    $caConfigStrings = @($selected | ForEach-Object -Process { $_.ConfigString })
+    $caConfigStrings = @($selected | ForEach-Object { $_.ConfigString })
 }
 else {
     $caConfigStrings = @(Get-SingleCAConfigString -Constant $CAConfigMap[$CAConfig])

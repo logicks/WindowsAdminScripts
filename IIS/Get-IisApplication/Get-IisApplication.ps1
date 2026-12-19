@@ -121,12 +121,12 @@ function Invoke-RemoteWorker {
         [string]$ConfigurationName
     )
     $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    $targets = @($ComputerName | Where-Object -FilterScript { $_ } | Select-Object -Unique)
+    $targets = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
     $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    $remoteTargets = @($targets | Where-Object -FilterScript { $localNames -notcontains $_ })
+    $remoteTargets = @($targets | Where-Object { $localNames -notcontains $_ })
     if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
-        $name = @($targets | Where-Object -FilterScript { $localNames -contains $_ } | Select-Object -First 1)
+        $name = @($targets | Where-Object { $localNames -contains $_ } | Select-Object -First 1)
         $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
         foreach ($r in @(& $Worker -Options $Options)) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
@@ -144,7 +144,7 @@ function Invoke-RemoteWorker {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
             $results.Add($r)
         }
-        $answered = @($remoteResults | ForEach-Object -Process { $_.PSComputerName })
+        $answered = @($remoteResults | ForEach-Object { $_.PSComputerName })
         foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
     }
     return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
@@ -165,7 +165,7 @@ function Register-OutputFormat {
         # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
         # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object -Process { $_.ToString('x2') }) }
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
@@ -318,7 +318,7 @@ $OutputFormats = @{
         # machine.config and the root web.config apply to every app, so every app pool needs the key.
         # A web.config belongs to the app whose folder contains it (the deepest match wins).
         $frameworkRoot = Join-Path -Path $env:windir -ChildPath 'Microsoft.NET\'
-        if ($File.StartsWith($frameworkRoot, [StringComparison]::OrdinalIgnoreCase)) { return @($poolAccounts.Values | Where-Object -FilterScript { $_ }) }
+        if ($File.StartsWith($frameworkRoot, [StringComparison]::OrdinalIgnoreCase)) { return @($poolAccounts.Values | Where-Object { $_ }) }
         $dir = Split-Path -Path $File -Parent
         $best = $null
         foreach ($a in $apps) {
@@ -334,7 +334,7 @@ $OutputFormats = @{
             $warnings.Add("The app pool '$($best.Pool)' for $File is not defined in IIS. Use -GrantAccount for the account that reads it.")
             return @()
         }
-        return @($poolAccounts[$best.Pool] | Where-Object -FilterScript { $_ })
+        return @($poolAccounts[$best.Pool] | Where-Object { $_ })
     }
 
         try {
@@ -347,7 +347,7 @@ $OutputFormats = @{
                 $sitePool = $globalPool
                 $sd = $s.SelectSingleNode('applicationDefaults')
                 if ($sd -and $sd.GetAttribute('applicationPool')) { $sitePool = $sd.GetAttribute('applicationPool') }
-                $bindings = @($s.SelectNodes('bindings/binding') | ForEach-Object -Process { "$($_.GetAttribute('protocol')) $($_.GetAttribute('bindingInformation'))" })
+                $bindings = @($s.SelectNodes('bindings/binding') | ForEach-Object { "$($_.GetAttribute('protocol')) $($_.GetAttribute('bindingInformation'))" })
                 foreach ($app in @($s.SelectNodes('application'))) {
                     $pool = if ($app.GetAttribute('applicationPool')) { $app.GetAttribute('applicationPool') } else { $sitePool }
                     $root = $app.SelectSingleNode("virtualDirectory[@path='/']")
@@ -383,7 +383,7 @@ end {
         if ($r.Error) { Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
         foreach ($w in $r.Warnings) { Write-Warning -Message "$($r.ComputerName): $w" }
         foreach ($a in @($r.Applications)) {
-            if ($Site -and -not @($Site | Where-Object -FilterScript { $a.Site -like $_ }).Count) { continue }
+            if ($Site -and -not @($Site | Where-Object { $a.Site -like $_ }).Count) { continue }
             [pscustomobject]@{
                 PSTypeName = 'WindowsAdminScripts.IisApplication'
                 ComputerName = $r.ComputerName; Site = $a.Site; SiteId = $a.SiteId; Application = $a.Application

@@ -170,8 +170,8 @@ $Worker = {
                     foreach ($x in $check.Findings) { $f.Add($x) }
                 }
             }
-            $row.Findings = @($f | ForEach-Object -Process { "$($_[0]): $($_[1])" })
-            $top = @($f | ForEach-Object -Process { $_[0] } | Sort-Object -Property @{ Expression = { @{ Info = 1; Low = 2; Medium = 3; High = 4 }[$_] } } -Descending)
+            $row.Findings = @($f | ForEach-Object { "$($_[0]): $($_[1])" })
+            $top = @($f | ForEach-Object { $_[0] } | Sort-Object -Property @{ Expression = { @{ Info = 1; Low = 2; Medium = 3; High = 4 }[$_] } } -Descending)
             $row.Severity = if ($top.Count -gt 0) { $top[0] } else { '' }
             $rows.Add($row)
         }
@@ -196,7 +196,7 @@ process {
 
 end {
     if (-not $accepted) { return }
-    $computers = @($targets.Keys | Where-Object -FilterScript { $_ })
+    $computers = @($targets.Keys | Where-Object { $_ })
     $run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options @{ WarningDays = $WarningDays } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
     foreach ($m in $run.Missing) { Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
     $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
@@ -207,7 +207,7 @@ end {
         $sites = @(if ($targets.Contains($key)) { $targets[$key] })
         if ($sites -contains '*') { $sites = @() }
         foreach ($b in @($r.Bindings | Sort-Object -Property Site, Binding)) {
-            if ($sites.Count -gt 0 -and -not @($sites | Where-Object -FilterScript { $b.Site -like $_ }).Count) { continue }
+            if ($sites.Count -gt 0 -and -not @($sites | Where-Object { $b.Site -like $_ }).Count) { continue }
             $row = [pscustomobject]@{
                 PSTypeName = 'WindowsAdminScripts.IisBindingCertificate'
                 ComputerName = $r.ComputerName; Site = $b.Site; Binding = $b.Binding; HostName = $b.HostName; Sni = $b.Sni; Ccs = $b.Ccs

@@ -35,7 +35,7 @@
         foreach ($c in $candidates) {
             $text = @(& netsh.exe http show sslcert $c 2>$null)
             if ($LASTEXITCODE -ne 0) { continue }
-            $values = @($text | Where-Object -FilterScript { $_ -match '^\s{2,}\S.*?:\s' } | ForEach-Object -Process { ($_ -split ':\s', 2)[1].Trim() })
+            $values = @($text | Where-Object { $_ -match '^\s{2,}\S.*?:\s' } | ForEach-Object { ($_ -split ':\s', 2)[1].Trim() })
             $hashIndex = -1
             for ($k = 0; $k -lt $values.Count; $k++) { if ($values[$k] -match '^[0-9A-Fa-f]{40,}$') { $hashIndex = $k; break } }
             if ($hashIndex -lt 0) { continue }
@@ -60,7 +60,7 @@
     function Get-DnsNames([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert) {
         # Reads the DNS names from the Subject Alternative Name extension (DER: SEQUENCE of GeneralName, dNSName is [2]).
         $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        $ext = $Cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+        $ext = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
         if ($ext) {
             $d = $ext.RawData
             function Read-Length([byte[]]$Data, [ref]$Pos) {
@@ -129,7 +129,7 @@
             try {
                 $chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
                 if (-not $chain.Build($cert)) {
-                    $status = @($chain.ChainStatus | ForEach-Object -Process { $_.Status.ToString() } | Where-Object -FilterScript { $_ -notin @('NotTimeValid', 'RevocationStatusUnknown', 'OfflineRevocation') } | Select-Object -Unique)
+                    $status = @($chain.ChainStatus | ForEach-Object { $_.Status.ToString() } | Where-Object { $_ -notin @('NotTimeValid', 'RevocationStatusUnknown', 'OfflineRevocation') } | Select-Object -Unique)
                     if ($status.Count -gt 0) { $f.Add(@('Medium', "The certificate chain is not trusted on this server ($($status -join ', ')). Install the intermediate certificates.")) }
                 }
             }

@@ -142,12 +142,12 @@ function Invoke-RemoteWorker {
         [string]$ConfigurationName
     )
     $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    $targets = @($ComputerName | Where-Object -FilterScript { $_ } | Select-Object -Unique)
+    $targets = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
     $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    $remoteTargets = @($targets | Where-Object -FilterScript { $localNames -notcontains $_ })
+    $remoteTargets = @($targets | Where-Object { $localNames -notcontains $_ })
     if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
-        $name = @($targets | Where-Object -FilterScript { $localNames -contains $_ } | Select-Object -First 1)
+        $name = @($targets | Where-Object { $localNames -contains $_ } | Select-Object -First 1)
         $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
         foreach ($r in @(& $Worker -Options $Options)) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
@@ -165,7 +165,7 @@ function Invoke-RemoteWorker {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
             $results.Add($r)
         }
-        $answered = @($remoteResults | ForEach-Object -Process { $_.PSComputerName })
+        $answered = @($remoteResults | ForEach-Object { $_.PSComputerName })
         foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
     }
     return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
@@ -186,7 +186,7 @@ function Register-OutputFormat {
         # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
         # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object -Process { $_.ToString('x2') }) }
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
@@ -341,7 +341,7 @@ $Worker = {
         # machine.config and the root web.config apply to every app, so every app pool needs the key.
         # A web.config belongs to the app whose folder contains it (the deepest match wins).
         $frameworkRoot = Join-Path -Path $env:windir -ChildPath 'Microsoft.NET\'
-        if ($File.StartsWith($frameworkRoot, [StringComparison]::OrdinalIgnoreCase)) { return @($poolAccounts.Values | Where-Object -FilterScript { $_ }) }
+        if ($File.StartsWith($frameworkRoot, [StringComparison]::OrdinalIgnoreCase)) { return @($poolAccounts.Values | Where-Object { $_ }) }
         $dir = Split-Path -Path $File -Parent
         $best = $null
         foreach ($a in $apps) {
@@ -357,7 +357,7 @@ $Worker = {
             $warnings.Add("The app pool '$($best.Pool)' for $File is not defined in IIS. Use -GrantAccount for the account that reads it.")
             return @()
         }
-        return @($poolAccounts[$best.Pool] | Where-Object -FilterScript { $_ })
+        return @($poolAccounts[$best.Pool] | Where-Object { $_ })
     }
 
     $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
@@ -457,16 +457,16 @@ public static class RegTime {
         $suiteSource = ''
         $policy = Get-RegValue -Key 'HKLM:\SOFTWARE\Policies\Microsoft\Cryptography\Configuration\SSL\00010002' -Name 'Functions'
         if ($policy) {
-            $suites = @($policy -split ',' | ForEach-Object -Process { $_.Trim() } | Where-Object -FilterScript { $_ })
+            $suites = @($policy -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
             $suiteSource = 'Group Policy'
         }
         elseif (Get-Command -Name Get-TlsCipherSuite -ErrorAction SilentlyContinue) {
-            $suites = @(Get-TlsCipherSuite | ForEach-Object -Process { $_.Name })
+            $suites = @(Get-TlsCipherSuite | ForEach-Object { $_.Name })
             $suiteSource = 'Get-TlsCipherSuite'
         }
         else {
             $local = Get-RegValue -Key 'HKLM:\SYSTEM\CurrentControlSet\Control\Cryptography\Configuration\Local\SSL\00010002' -Name 'Functions'
-            $suites = @($local | Where-Object -FilterScript { $_ })
+            $suites = @($local | Where-Object { $_ })
             $suiteSource = 'registry'
         }
         if ($suites.Count -eq 0) { $warnings.Add('The list of enabled cipher suites could not be read.') }
@@ -475,7 +475,7 @@ public static class RegTime {
             elseif ($s -match '_NULL_') { Add-Row -Area 'Cipher suite' -Item $s -Setting "Enabled ($suiteSource)" -Severity 'Low' -Note 'No encryption. Windows only uses NULL suites when an app asks for them, but removing them from the list is safer.' }
             elseif ($s -match '^TLS_RSA_WITH_') { Add-Row -Area 'Cipher suite' -Item $s -Setting "Enabled ($suiteSource)" -Severity 'Low' -Note 'No forward secrecy. Remove it once every client supports ECDHE suites.' }
         }
-        if ($suites.Count -gt 0 -and -not @($rows | Where-Object -FilterScript { $_.Area -eq 'Cipher suite' })) {
+        if ($suites.Count -gt 0 -and -not @($rows | Where-Object { $_.Area -eq 'Cipher suite' })) {
             Add-Row -Area 'Cipher suite' -Item "$($suites.Count) suites" -Setting "Enabled ($suiteSource)" -Severity 'OK' -Note 'No weak suites found.'
         }
 
@@ -516,7 +516,7 @@ public static class RegTime {
                 else { Add-Row -Area 'HSTS' -Item $name -Setting 'Off' -Severity 'Info' -Note "IIS $iisVersion has no built-in HSTS setting. Send the header with a custom header or URL Rewrite." }
             }
         }
-        if ($changedKeys.Count -gt 0) { $warnings.Add("Some SCHANNEL settings changed after Windows last started ($($bootTime.ToString('yyyy-MM-dd HH:mm'))). Restart the server for them to take effect: $(($changedKeys | ForEach-Object -Process { ($_ -split '\\Protocols\\')[-1] }) -join ', ').") }
+        if ($changedKeys.Count -gt 0) { $warnings.Add("Some SCHANNEL settings changed after Windows last started ($($bootTime.ToString('yyyy-MM-dd HH:mm'))). Restart the server for them to take effect: $(($changedKeys | ForEach-Object { ($_ -split '\\Protocols\\')[-1] }) -join ', ').") }
     }
     catch { $out.Error = $_.Exception.Message }
     $out.Rows = $rows.ToArray()
@@ -541,7 +541,7 @@ end {
     $failed = New-Object -TypeName 'System.Collections.Generic.List[string]'
     # One remoting call for every group of servers that have the same paths.
     foreach ($g in @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' })) {
-        $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object -FilterScript { $_ }) -Worker $Worker -Options @{ Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+        $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object { $_ }) -Worker $Worker -Options @{ Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
         foreach ($m in $run.Missing) { $failed.Add($m); Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
         foreach ($r in $run.Results) {
             foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.ComputerName): $w" } }
@@ -557,7 +557,7 @@ end {
     foreach ($x in $output) { $x }
     if ($FailOnSeverity) {
         if ($failed.Count -gt 0) { throw "The check did not finish on: $(@($failed | Select-Object -Unique) -join ', ')." }
-        $bad = @($output | Where-Object -FilterScript { $severityRank[$_.Severity] -ge $severityRank[$FailOnSeverity] })
+        $bad = @($output | Where-Object { $severityRank[$_.Severity] -ge $severityRank[$FailOnSeverity] })
         if ($bad.Count -gt 0) { throw "$($bad.Count) findings of severity $FailOnSeverity or higher were found." }
     }
 }

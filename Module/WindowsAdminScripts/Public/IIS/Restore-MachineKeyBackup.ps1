@@ -130,7 +130,7 @@ function Get-BackupRuns {
         if (-not $r.IsAdmin) { $issues.Add("$($r.Server): $($r.Error) The backups can only be read by administrators.") }
         elseif ($r.Error) { $issues.Add("$($r.Server): $($r.Error)") }
     }
-    return @{ Runs = @($list | ForEach-Object -Process { $_.Elements }); Issues = $issues.ToArray(); Servers = @($list | ForEach-Object -Process { $_.Server }) }
+    return @{ Runs = @($list | ForEach-Object { $_.Elements }); Issues = $issues.ToArray(); Servers = @($list | ForEach-Object { $_.Server }) }
 }
 
 }
@@ -151,14 +151,14 @@ end {
     if ($Run -eq 'Latest') {
         $found = Get-BackupRuns
         if ($found.Issues.Count -gt 0) {
-            $found.Issues | ForEach-Object -Process { Write-Warning -Message $_ }
+            $found.Issues | ForEach-Object { Write-Warning -Message $_ }
             throw 'Could not read the backups on every server. Nothing was changed.'
         }
-        $usable = @($found.Runs | Where-Object -FilterScript { $_.Status -notlike 'No manifest*' })
+        $usable = @($found.Runs | Where-Object { $_.Status -notlike 'No manifest*' })
         if ($usable.Count -eq 0) { throw 'No backups that can be restored were found. Nothing was changed.' }
         # Latest is the newest run that every listed server has, so the servers are put back to the same point.
         $serverCount = @($found.Servers).Count
-        $latest = @($usable | Group-Object -Property Run | Where-Object -FilterScript { @($_.Group | Select-Object -ExpandProperty Server -Unique).Count -eq $serverCount } |
+        $latest = @($usable | Group-Object -Property Run | Where-Object { @($_.Group | Select-Object -ExpandProperty Server -Unique).Count -eq $serverCount } |
             Sort-Object -Property Name -Descending | Select-Object -First 1)
         if ($latest.Count -eq 0) {
             throw ('No backup run exists on every listed server, so Latest is not clear. Use Get-MachineKeyBackup to compare the servers, ' +
@@ -181,7 +181,7 @@ end {
         elseif ($r.Error) { $problems.Add("$($r.Server): $($r.Error)") }
         foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.Server): $w" } }
     }
-    $rows = @($check | ForEach-Object -Process { $_.Elements })
+    $rows = @($check | ForEach-Object { $_.Elements })
     $revertHints = @{
         'Changed since rotation' = 'The file was changed after the rotation, so restoring it would undo those changes. Add -Force to restore it anyway.'
         'File missing'           = 'The file no longer exists. Add -Force to put the backup back in its place.'
@@ -191,11 +191,11 @@ end {
     # With several servers, the run must have the same number of backups on each of them. Otherwise a revert
     # would put the old keys back on some servers and not on others.
     if ($remote) {
-        $answered = @($check | Where-Object -FilterScript { $_.IsAdmin -and -not $_.Error } | ForEach-Object -Process { $_.Server })
-        $perServer = foreach ($srv in $answered) { [pscustomobject]@{ Server = $srv; Count = @($rows | Where-Object -FilterScript { $_.Server -eq $srv }).Count } }
+        $answered = @($check | Where-Object { $_.IsAdmin -and -not $_.Error } | ForEach-Object { $_.Server })
+        $perServer = foreach ($srv in $answered) { [pscustomobject]@{ Server = $srv; Count = @($rows | Where-Object { $_.Server -eq $srv }).Count } }
         $perServer = @($perServer)
         if (@($perServer | Select-Object -ExpandProperty Count -Unique).Count -gt 1) {
-            $countText = ($perServer | ForEach-Object -Process { "$($_.Server): $($_.Count)" }) -join ', '
+            $countText = ($perServer | ForEach-Object { "$($_.Server): $($_.Count)" }) -join ', '
             $mismatch = "Run $revertStamp does not have the same number of backups on every server ($countText). Restoring it would leave the servers with different keys. " +
                         'Check with Get-MachineKeyBackup. If these servers are not a web farm, restore them one at a time.'
             if ($Force) { Write-Warning -Message "$mismatch Going ahead because -Force was used." }
@@ -218,10 +218,10 @@ end {
     Write-Host -Object ''
 
     if ($problems.Count -gt 0) {
-        $problems | ForEach-Object -Process { Write-Warning -Message $_ }
+        $problems | ForEach-Object { Write-Warning -Message $_ }
         throw 'Phase 1 found problems. Nothing was restored.'
     }
-    $toRestore = @($rows | Where-Object -FilterScript { $_.Action -eq 'Will restore' })
+    $toRestore = @($rows | Where-Object { $_.Action -eq 'Will restore' })
     if ($toRestore.Count -eq 0) {
         Write-Host -Object 'Nothing to restore. Nothing was changed.' -ForegroundColor Green
         return
@@ -238,8 +238,8 @@ end {
     $revertOptions = $revertOptions.Clone()
     $revertOptions.Mode = 'Revert'
     $done = Invoke-OnTargets -Options $revertOptions
-    $restored = @($done | ForEach-Object -Process { $_.Elements })
-    foreach ($row in ($restored | Where-Object -FilterScript { $_.Action -eq 'Restored' -or $_.Action -like 'Error*' } | Sort-Object -Property Server, File)) {
+    $restored = @($done | ForEach-Object { $_.Elements })
+    foreach ($row in ($restored | Where-Object { $_.Action -eq 'Restored' -or $_.Action -like 'Error*' } | Sort-Object -Property Server, File)) {
         $color = if ($row.Action -eq 'Restored') { 'Green' } else { 'Red' }
         Write-Host -Object ("  {0}: {1}  {2}" -f $row.Server, $row.Action, $row.File) -ForegroundColor $color
     }
@@ -253,8 +253,8 @@ end {
     foreach ($x in @($restored | Sort-Object -Property ComputerName, File)) {
         [pscustomobject]@{ PSTypeName = 'WindowsAdminScripts.MachineKeyRestore'; ComputerName = $x.ComputerName; Server = $x.Server; Run = $x.Run; File = $x.File; Action = $x.Action }
     }    $failed = @(@(Get-MissingTargets -Results $done) +
-                @($done | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { $_.Server }) +
-                @($restored | Where-Object -FilterScript { $_.Action -like 'Error*' } | ForEach-Object -Process { $_.Server }) | Sort-Object -Unique)
+                @($done | Where-Object { $_.Error } | ForEach-Object { $_.Server }) +
+                @($restored | Where-Object { $_.Action -like 'Error*' } | ForEach-Object { $_.Server }) | Sort-Object -Unique)
     if ($failed.Count -gt 0) {
         throw "The restore did not complete on: $($failed -join ', '). Fix the cause and run the same command again. Files that were already restored are skipped."
     }

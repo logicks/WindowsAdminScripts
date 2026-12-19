@@ -152,7 +152,7 @@ function Register-OutputFormat {
         # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
         # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object -Process { $_.ToString('x2') }) }
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
@@ -238,7 +238,7 @@ $OutputFormats = @{
                 if (-not (Test-Path -LiteralPath $file)) { return $null }
                 $lines = @(Get-Content -LiteralPath $file | Select-Object -Skip 1)
                 $rows = @($lines | ConvertFrom-Csv -Header Machine, Target, Subcategory, Guid, Inclusion, Exclusion, Value)
-                $row = @($rows | Where-Object -FilterScript { $_.Guid -eq $guid }) | Select-Object -First 1
+                $row = @($rows | Where-Object { $_.Guid -eq $guid }) | Select-Object -First 1
                 if ($row -and "$($row.Value)" -match '^\d+$') { return [int]$row.Value }
                 return 0
             }
@@ -258,7 +258,7 @@ $OutputFormats = @{
             $locations = @($doc.SelectNodes('/configuration/location'))
             foreach ($site in @($doc.SelectNodes('/configuration/system.applicationHost/sites/site'))) {
                 $siteName = $site.GetAttribute('name')
-                $protocols = @($site.SelectNodes('bindings/binding') | ForEach-Object -Process { $_.GetAttribute('protocol') })
+                $protocols = @($site.SelectNodes('bindings/binding') | ForEach-Object { $_.GetAttribute('protocol') })
                 foreach ($app in @($site.SelectNodes('application'))) {
                     $appPath = $app.GetAttribute('path')
                     if ($appPath -notmatch '^/certsrv$' -and $appPath -notmatch '_CES_') { continue }
@@ -267,7 +267,7 @@ $OutputFormats = @{
                     $token = ''
                     $winAuth = ''
                     foreach ($scope in @('', $siteName, "$siteName$appPath")) {
-                        foreach ($loc in @($locations | Where-Object -FilterScript { $_.GetAttribute('path').TrimEnd('/') -ieq $scope })) {
+                        foreach ($loc in @($locations | Where-Object { $_.GetAttribute('path').TrimEnd('/') -ieq $scope })) {
                             $access = $loc.SelectSingleNode('system.webServer/security/access')
                             if ($access -and $access.HasAttribute('sslFlags')) { $sslFlags = $access.GetAttribute('sslFlags') }
                             $wa = $loc.SelectSingleNode('system.webServer/security/authentication/windowsAuthentication')
@@ -344,7 +344,7 @@ $OutputFormats = @{
                 Provider             = Get-RegValue -Key "$key\CSP" -Name 'Provider'
                 PolicyModule         = $policyName
                 EditFlags            = Get-RegValue -Key $policyKey -Name 'EditFlags'
-                DisableExtensionList = @(Get-RegValue -Key $policyKey -Name 'DisableExtensionList' | Where-Object -FilterScript { $_ })
+                DisableExtensionList = @(Get-RegValue -Key $policyKey -Name 'DisableExtensionList' | Where-Object { $_ })
                 InterfaceFlags       = Get-RegValue -Key $key -Name 'InterfaceFlags'
                 AuditFilter          = Get-RegValue -Key $key -Name 'AuditFilter'
                 RoleSeparation       = Get-RegValue -Key $key -Name 'RoleSeparationEnabled'
@@ -440,7 +440,7 @@ $OutputFormats = @{
                 @(16, 'security changes'), @(32, 'key archival'), @(64, 'configuration changes')
             )
             $filter = if ($null -eq $Data.AuditFilter) { 0 } else { [int64]$Data.AuditFilter }
-            $missing = @($auditNames | Where-Object -FilterScript { ($filter -band $_[0]) -eq 0 } | ForEach-Object -Process { $_[1] })
+            $missing = @($auditNames | Where-Object { ($filter -band $_[0]) -eq 0 } | ForEach-Object { $_[1] })
             if ($missing.Count -eq 0) { Add-Finding -Area 'Auditing' -Check 'CA audit filter' -Setting "AuditFilter=$filter" -Severity 'OK' -Recommendation '' }
             elseif ($missing.Count -eq 1 -and $missing[0] -eq 'start and stop') {
                 Add-Finding -Area 'Auditing' -Check 'CA audit filter' -Setting "AuditFilter=$filter" -Severity 'Low' -Recommendation 'Start and stop events are not audited. Turning them on makes the CA hash its database at every start and stop, which can be slow on a large database.'
@@ -491,7 +491,7 @@ $OutputFormats = @{
             $root = 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration'
             if (-not (Test-Path -LiteralPath $root)) { throw 'Active Directory Certificate Services is not installed on this server.' }
             $active = Get-RegValue -Key $root -Name 'Active'
-            $names = @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object -Process { $_.PSChildName })
+            $names = @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
             if ($names.Count -eq 0) { throw 'No CA is configured on this server.' }
 
             $svc = Get-Service -Name CertSvc -ErrorAction SilentlyContinue
@@ -517,7 +517,7 @@ $OutputFormats = @{
         $rootDse = [adsi]'LDAP://RootDSE'
         $base = "CN=Enrollment Services,CN=Public Key Services,CN=Services,$($rootDse.configurationNamingContext)"
         $searcher = New-Object -TypeName System.DirectoryServices.DirectorySearcher -ArgumentList @([adsi]"LDAP://$base", '(objectClass=pKIEnrollmentService)', @('dNSHostName'))
-        try { @($searcher.FindAll() | ForEach-Object -Process { [string]$_.Properties['dnshostname'][0] } | Where-Object -FilterScript { $_ } | Sort-Object -Unique) }
+        try { @($searcher.FindAll() | ForEach-Object { [string]$_.Properties['dnshostname'][0] } | Where-Object { $_ } | Sort-Object -Unique) }
         finally { $searcher.Dispose() }
     }
 }
@@ -559,8 +559,8 @@ end {
         $icmErrors = @()
         $results = @(Invoke-Command @icm)
         foreach ($e in $icmErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
-        $answered = @($results | ForEach-Object -Process { $_.PSComputerName })
-        $missing = @($targets | Where-Object -FilterScript { $answered -notcontains $_ })
+        $answered = @($results | ForEach-Object { $_.PSComputerName })
+        $missing = @($targets | Where-Object { $answered -notcontains $_ })
     }
 
     $all = New-Object -TypeName 'System.Collections.Generic.List[object]'
@@ -585,10 +585,10 @@ end {
     }
     foreach ($m in $missing) { Write-Warning -Message "$m did not answer." }
 
-    $failedServers = @($missing) + @($results | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { if ($_.PSObject.Properties['PSComputerName'] -and $_.PSComputerName) { $_.PSComputerName } else { $_.Server } })
+    $failedServers = @($missing) + @($results | Where-Object { $_.Error } | ForEach-Object { if ($_.PSObject.Properties['PSComputerName'] -and $_.PSComputerName) { $_.PSComputerName } else { $_.Server } })
     if ($failedServers.Count -gt 0) { throw "The check did not finish on: $($failedServers -join ', ')." }
     if ($FailOnSeverity) {
-        $bad = @($all | Where-Object -FilterScript { $severityRank[$_.Severity] -ge $severityRank[$FailOnSeverity] })
+        $bad = @($all | Where-Object { $severityRank[$_.Severity] -ge $severityRank[$FailOnSeverity] })
         if ($bad.Count -gt 0) { throw "$($bad.Count) findings of severity $FailOnSeverity or higher were found." }
     }
 }

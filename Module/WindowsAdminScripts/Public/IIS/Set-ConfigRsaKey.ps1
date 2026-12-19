@@ -250,13 +250,13 @@ end {
         foreach ($c in $names) { $t = Get-Target -Name $c; foreach ($p in @($Path)) { if ($p) { $t.Paths.Add($p) } } }
     }
     $localNames = @('', '.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    if (@($targets.Keys | Where-Object -FilterScript { $localNames -contains $_ }).Count -gt 0 -and $PSVersionTable.PSEdition -ne 'Desktop') {
+    if (@($targets.Keys | Where-Object { $localNames -contains $_ }).Count -gt 0 -and $PSVersionTable.PSEdition -ne 'Desktop') {
         throw 'Run this from Windows PowerShell 5.1 (powershell.exe). The RSA protected configuration provider does not work in PowerShell 7.'
     }
-    $allComputers = @($targets.Keys | Where-Object -FilterScript { $_ })
+    $allComputers = @($targets.Keys | Where-Object { $_ })
     $targetsText = if ($allComputers.Count -gt 0) { $allComputers -join ', ' } else { "$env:COMPUTERNAME (local)" }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $grantList = @($GrantAccount | Where-Object -FilterScript { $_ })
+    $grantList = @($GrantAccount | Where-Object { $_ })
     $baseOptions = @{
         ProviderName  = $ProviderName
         ContainerName = $ContainerName
@@ -280,7 +280,7 @@ end {
             $options.Mode = $Mode
             $options.Path = @($t.Paths)
             $options.Only = @($t.Only)
-            $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object -FilterScript { $_ }) -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+            $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object { $_ }) -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
             foreach ($r in $run.Results) { foreach ($row in @($r.Sections)) { $row | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.ComputerName -Force }; $all.Add($r) }
             foreach ($m in $run.Missing) { $missing.Add($m) }
         }
@@ -314,13 +314,13 @@ end {
     }
 
     # The key container: new on every server, or already there with the same key on every server.
-    $containers = @($discovered.Results | ForEach-Object -Process { $_.Container })
-    $present = @($containers | Where-Object -FilterScript { $_.Exists })
-    $openErrors = @($containers | Where-Object -FilterScript { -not $_.Exists -and $_.Error })
-    if ($openErrors.Count -gt 0) { throw "The key container $ContainerName could not be checked on every server: $(($openErrors | ForEach-Object -Process { $_.Error }) -join '; '). Nothing was changed." }
+    $containers = @($discovered.Results | ForEach-Object { $_.Container })
+    $present = @($containers | Where-Object { $_.Exists })
+    $openErrors = @($containers | Where-Object { -not $_.Exists -and $_.Error })
+    if ($openErrors.Count -gt 0) { throw "The key container $ContainerName could not be checked on every server: $(($openErrors | ForEach-Object { $_.Error }) -join '; '). Nothing was changed." }
     $newKey = $present.Count -eq 0
     if (-not $newKey) {
-        $hashes = @($present | ForEach-Object -Process { $_.KeyHash } | Sort-Object -Unique)
+        $hashes = @($present | ForEach-Object { $_.KeyHash } | Sort-Object -Unique)
         if ($present.Count -ne @($discovered.Results).Count -or $hashes.Count -ne 1) {
             throw "The key container $ContainerName already exists on some servers, or holds different keys on different servers. Use another -ContainerName and -ProviderName, or remove that container first. Nothing was changed."
         }
@@ -330,10 +330,10 @@ end {
         Write-Host -Object "The key container $ContainerName already holds the same $KeySize-bit key on every server. It will be reused." -ForegroundColor Cyan
     }
 
-    $allSections = @($discovered.Results | ForEach-Object -Process { $_.Sections })
-    $toMove = @($allSections | Where-Object -FilterScript { $_.Action -eq 'Will move' })
-    foreach ($s in @($allSections | Where-Object -FilterScript { $_.Action -like 'Skipped*' })) { Write-Warning -Message "$($s.ComputerName) $($s.File) $($s.Section): $($s.Action)" }
-    $poolAccounts = @($discovered.Results | ForEach-Object -Process { $_.Accounts } | Sort-Object -Unique)
+    $allSections = @($discovered.Results | ForEach-Object { $_.Sections })
+    $toMove = @($allSections | Where-Object { $_.Action -eq 'Will move' })
+    foreach ($s in @($allSections | Where-Object { $_.Action -like 'Skipped*' })) { Write-Warning -Message "$($s.ComputerName) $($s.File) $($s.Section): $($s.Action)" }
+    $poolAccounts = @($discovered.Results | ForEach-Object { $_.Accounts } | Sort-Object -Unique)
 
     Write-Host -Object ''
     Write-Host -Object "Plan for $targetsText" -ForegroundColor Cyan
@@ -361,15 +361,15 @@ end {
         $imported = Invoke-RemoteWorker -ComputerName $allComputers -Worker $Worker -Options $importOptions -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
         $blob = $null
         $importOptions = $null
-        $importFailed = @($imported.Missing | ForEach-Object -Process { "$_ did not answer." }) + @($imported.Results | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { "$($_.ComputerName): $($_.Error)" })
+        $importFailed = @($imported.Missing | ForEach-Object { "$_ did not answer." }) + @($imported.Results | Where-Object { $_.Error } | ForEach-Object { "$($_.ComputerName): $($_.Error)" })
         if ($importFailed.Count -gt 0) {
             foreach ($x in $importFailed) { Write-Warning -Message $x }
-            $created = @($imported.Results | Where-Object -FilterScript { $_.Created })
+            $created = @($imported.Results | Where-Object { $_.Created })
             if ($created.Count -gt 0) {
-                Write-Host -Object "Removing the new key container from $(($created | ForEach-Object -Process { $_.ComputerName }) -join ', ') ..." -ForegroundColor Yellow
+                Write-Host -Object "Removing the new key container from $(($created | ForEach-Object { $_.ComputerName }) -join ', ') ..." -ForegroundColor Yellow
                 $removeOptions = $baseOptions.Clone()
                 $removeOptions.Mode = 'RemoveKey'
-                $removed = Invoke-RemoteWorker -ComputerName @($created | ForEach-Object -Process { $_.ComputerName }) -Worker $Worker -Options $removeOptions -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+                $removed = Invoke-RemoteWorker -ComputerName @($created | ForEach-Object { $_.ComputerName }) -Worker $Worker -Options $removeOptions -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
                 foreach ($r in $removed.Results) { if ($r.Error) { Write-Warning -Message "$($r.ComputerName): $($r.Error). Remove it by hand with: aspnet_regiis -pz $ContainerName" } }
             }
             throw 'The key could not be imported on every server. No configuration file was changed.'
@@ -379,7 +379,7 @@ end {
     # ---- Phase 2b: access, provider registration and the sections ----
     Write-Host -Object 'Moving the sections ...' -ForegroundColor Cyan
     $applied = Invoke-Groups -Mode 'Apply'
-    $rows = @($applied.Results | ForEach-Object -Process { $_.Sections })
+    $rows = @($applied.Results | ForEach-Object { $_.Sections })
     foreach ($r in $applied.Results) {
         Write-ServerReport -Result $r
         if ($r.Container -and $r.Container.Exists) { Write-Host -Object "  Key $ContainerName`: $($r.Container.KeySize) bits, readers: $($r.Container.Readers)" }
@@ -395,8 +395,8 @@ end {
         }
     }
 
-    $failed = @($applied.Missing) + @($applied.Results | Where-Object -FilterScript { $_.Error } | ForEach-Object -Process { $_.ComputerName }) +
-              @($rows | Where-Object -FilterScript { $_.Action -like 'Error*' -or $_.Action -like 'Not written*' } | ForEach-Object -Process { $_.ComputerName })
+    $failed = @($applied.Missing) + @($applied.Results | Where-Object { $_.Error } | ForEach-Object { $_.ComputerName }) +
+              @($rows | Where-Object { $_.Action -like 'Error*' -or $_.Action -like 'Not written*' } | ForEach-Object { $_.ComputerName })
     $failed = @($failed | Sort-Object -Unique)
     Write-Host -Object ''
     Write-Host -Object "The old key containers and providers were left in place. Remove them once nothing uses them (aspnet_regiis -pz <container>)." -ForegroundColor DarkGray

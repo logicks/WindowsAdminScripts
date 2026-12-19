@@ -115,12 +115,12 @@ function Invoke-RemoteWorker {
         [string]$ConfigurationName
     )
     $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    $targets = @($ComputerName | Where-Object -FilterScript { $_ } | Select-Object -Unique)
+    $targets = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
     $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    $remoteTargets = @($targets | Where-Object -FilterScript { $localNames -notcontains $_ })
+    $remoteTargets = @($targets | Where-Object { $localNames -notcontains $_ })
     if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
-        $name = @($targets | Where-Object -FilterScript { $localNames -contains $_ } | Select-Object -First 1)
+        $name = @($targets | Where-Object { $localNames -contains $_ } | Select-Object -First 1)
         $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
         foreach ($r in @(& $Worker -Options $Options)) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
@@ -138,7 +138,7 @@ function Invoke-RemoteWorker {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
             $results.Add($r)
         }
-        $answered = @($remoteResults | ForEach-Object -Process { $_.PSComputerName })
+        $answered = @($remoteResults | ForEach-Object { $_.PSComputerName })
         foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
     }
     return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
@@ -159,7 +159,7 @@ function Register-OutputFormat {
         # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
         # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object -Process { $_.ToString('x2') }) }
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
@@ -231,8 +231,8 @@ $Worker = {
     $IncludeAutoGenerate = [bool]$Options['IncludeAutoGenerate']
     $Stamp               = [string]$Options['Stamp']
     $RestartIIS          = [bool]$Options['RestartIIS']
-    $SkipIds             = @($Options['SkipIds'] | Where-Object -FilterScript { $_ })    # current keys that are already the new keys (key file mode)
-    $Only                = @($Options['Only'] | Where-Object -FilterScript { $_ })
+    $SkipIds             = @($Options['SkipIds'] | Where-Object { $_ })    # current keys that are already the new keys (key file mode)
+    $Only                = @($Options['Only'] | Where-Object { $_ })
 
     Set-StrictMode -Version 2.0
     $ErrorActionPreference = 'Stop'
@@ -246,7 +246,7 @@ $Worker = {
         $bytes = New-Object -TypeName 'byte[]' -ArgumentList $ByteCount
         $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
         try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-        -join ($bytes | ForEach-Object -Process { $_.ToString('X2') })
+        -join ($bytes | ForEach-Object { $_.ToString('X2') })
     }
 
     function Split-KeyValue([string]$Value) {
@@ -261,7 +261,7 @@ $Worker = {
     function Get-Sha256Hex([string]$Text) {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $h = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)) } finally { $sha.Dispose() }
-        -join ($h | ForEach-Object -Process { $_.ToString('x2') })
+        -join ($h | ForEach-Object { $_.ToString('x2') })
     }
 
     function Test-ExplicitKey([string]$Value) {
@@ -362,8 +362,8 @@ $Worker = {
             $doc = New-Object -TypeName System.Xml.XmlDocument
             $doc.Load($config)
             $paths = @($doc.SelectNodes('/configuration/system.applicationHost/sites/site/application/virtualDirectory/@physicalPath') |
-                ForEach-Object -Process { [Environment]::ExpandEnvironmentVariables($_.Value) } |
-                Where-Object -FilterScript { $_ })
+                ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.Value) } |
+                Where-Object { $_ })
         }
         catch {
             $warnings.Add("$config could not be read ($($_.Exception.GetBaseException().Message)), so the IIS site list is unknown. Only $($fallback -join ', ') was searched. Use -Path if sites live elsewhere.")
@@ -380,7 +380,7 @@ $Worker = {
         # Drops folders that sit inside another folder in the list, so each tree is only searched once.
         # (Applications usually live under their site's folder, and a recursive search of the site already covers them.)
         $kept = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($f in ($Folders | ForEach-Object -Process { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
+        foreach ($f in ($Folders | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
             $covered = $false
             foreach ($k in $kept) {
                 if ($f.Equals($k, [StringComparison]::OrdinalIgnoreCase) -or $f.StartsWith($k + '\', [StringComparison]::OrdinalIgnoreCase)) { $covered = $true; break }
@@ -425,7 +425,7 @@ $Worker = {
         foreach ($folder in (Get-TopLevelFolders -Folders $folders.ToArray())) {
             $searchErrors = @()
             Get-ChildItem -LiteralPath $folder -Filter 'web.config' -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable searchErrors |
-                ForEach-Object -Process { $files.Add($_.FullName) }
+                ForEach-Object { $files.Add($_.FullName) }
             $shown = 0
             foreach ($e in $searchErrors) {
                 $shown++
@@ -515,7 +515,7 @@ $Worker = {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         $fs = [IO.File]::OpenRead($File)
         try { $h = $sha.ComputeHash($fs) } finally { $fs.Dispose(); $sha.Dispose() }
-        -join ($h | ForEach-Object -Process { $_.ToString('x2') })
+        -join ($h | ForEach-Object { $_.ToString('x2') })
     }
 
     function Read-BackupManifest([string]$Folder) {
@@ -557,7 +557,7 @@ $Worker = {
         $runs = New-Object -TypeName 'System.Collections.Generic.List[object]'
         try {
             if (Test-Path -LiteralPath $backupRoot -PathType Container) {
-                foreach ($dir in @(Get-ChildItem -LiteralPath $backupRoot -Directory | Where-Object -FilterScript { $_.Name -match '^\d{8}-\d{6}$' } | Sort-Object -Property Name)) {
+                foreach ($dir in @(Get-ChildItem -LiteralPath $backupRoot -Directory | Where-Object { $_.Name -match '^\d{8}-\d{6}$' } | Sort-Object -Property Name)) {
                     $run = [pscustomobject]@{ Server = $env:COMPUTERNAME; Run = $dir.Name; Files = 0; Status = ''; Folder = $dir.FullName }
                     try {
                         $entries = Read-BackupManifest -Folder $dir.FullName
@@ -567,7 +567,7 @@ $Worker = {
                         }
                         else {
                             $run.Files = $entries.Count
-                            $states = @($entries | ForEach-Object -Process { Get-BackupFileState -Entry $_ -Folder $dir.FullName })
+                            $states = @($entries | ForEach-Object { Get-BackupFileState -Entry $_ -Folder $dir.FullName })
                             $counts = foreach ($g in ($states | Group-Object | Sort-Object -Property Name)) {
                                 $label = switch ($g.Name) {
                                     'Will restore'           { 'still rotated' }
@@ -604,7 +604,7 @@ $Worker = {
                 if ($null -eq $entries) {
                     throw "The backups from run $RevertStamp have no manifest.json (they were made by an older version of the script), so the original paths are not known. Restore them by hand from $folder."
                 }
-                $inScope = @($entries | Where-Object -FilterScript { Test-InScope -File ([string]$_.File) })
+                $inScope = @($entries | Where-Object { Test-InScope -File ([string]$_.File) })
                 if ($Path -and $inScope.Count -eq 0) { $warnings.Add("None of the backups from run $RevertStamp match -Path.") }
                 foreach ($entry in $inScope) {
                     $file = [string]$entry.File
@@ -848,7 +848,7 @@ end {
     foreach ($r in $result.Results) {
         if ($r.Error) { Write-Error -Message "$($r.ComputerName): $($r.Error)$(if (-not $r.IsAdmin) { ' The backups can only be read by administrators.' })" -ErrorAction $callerErrorAction; continue }
         foreach ($b in @($r.Elements | Sort-Object -Property Run)) {
-            if ($Run -and -not @($Run | Where-Object -FilterScript { $b.Run -like $_ }).Count) { continue }
+            if ($Run -and -not @($Run | Where-Object { $b.Run -like $_ }).Count) { continue }
             [pscustomobject]@{
                 PSTypeName = 'WindowsAdminScripts.MachineKeyBackup'
                 ComputerName = $r.ComputerName; Server = $b.Server; Run = $b.Run; Files = $b.Files; Status = $b.Status; Folder = $b.Folder

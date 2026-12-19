@@ -556,12 +556,12 @@ begin {
                     $bytes = [Convert]::FromBase64String(([string]$Values['RawCertificate'] -replace '-----[^-]+-----', '' -replace '\s', ''))
                     $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$bytes)
                     $signature = $cert.SignatureAlgorithm.FriendlyName
-                    $san = $cert.Extensions | Where-Object -FilterScript { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+                    $san = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
                     if ($null -ne $san) {
                         # Format(false) gives "DNS Name=a, DNS Name=b" on English Windows. Only DNS entries are kept.
                         $dnsNames = @(([string]$san.Format($false)) -split ',\s*' |
-                            Where-Object -FilterScript { $_ -match '^\s*DNS[^=:]*[=:]\s*(.+)$' } |
-                            ForEach-Object -Process { $Matches[1].Trim() })
+                            Where-Object { $_ -match '^\s*DNS[^=:]*[=:]\s*(.+)$' } |
+                            ForEach-Object { $Matches[1].Trim() })
                     }
                 }
                 catch {
@@ -622,7 +622,7 @@ process {
     # Work out the template keys to seek. An empty key means no template filter.
     $templateKeys = [System.Collections.Generic.List[string]]::new()
     $wantNoTemplate = $false
-    $templateValues = @($Template | Where-Object -FilterScript { $_ })
+    $templateValues = @($Template | Where-Object { $_ })
     if ($templateValues.Count -eq 0 -and $PipelineTemplateOID) { $templateValues = @($PipelineTemplateOID) }
     foreach ($value in $templateValues) {
         if ($value -eq $NoTemplateKey) { $wantNoTemplate = $true; continue }

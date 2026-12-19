@@ -172,12 +172,12 @@ function Invoke-RemoteWorker {
         [string]$ConfigurationName
     )
     $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    $targets = @($ComputerName | Where-Object -FilterScript { $_ } | Select-Object -Unique)
+    $targets = @($ComputerName | Where-Object { $_ } | Select-Object -Unique)
     $results = New-Object -TypeName 'System.Collections.Generic.List[object]'
     $missing = New-Object -TypeName 'System.Collections.Generic.List[string]'
-    $remoteTargets = @($targets | Where-Object -FilterScript { $localNames -notcontains $_ })
+    $remoteTargets = @($targets | Where-Object { $localNames -notcontains $_ })
     if ($targets.Count -eq 0 -or $remoteTargets.Count -lt $targets.Count) {
-        $name = @($targets | Where-Object -FilterScript { $localNames -contains $_ } | Select-Object -First 1)
+        $name = @($targets | Where-Object { $localNames -contains $_ } | Select-Object -First 1)
         $name = if ($name.Count -gt 0 -and $name[0] -ne '.') { $name[0] } else { $env:COMPUTERNAME }
         foreach ($r in @(& $Worker -Options $Options)) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $name -Force
@@ -195,7 +195,7 @@ function Invoke-RemoteWorker {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
             $results.Add($r)
         }
-        $answered = @($remoteResults | ForEach-Object -Process { $_.PSComputerName })
+        $answered = @($remoteResults | ForEach-Object { $_.PSComputerName })
         foreach ($t in $remoteTargets) { if ($answered -notcontains $t) { $missing.Add($t) } }
     }
     return [pscustomobject]@{ Results = $results.ToArray(); Missing = $missing.ToArray() }
@@ -216,7 +216,7 @@ function Register-OutputFormat {
         # PowerShell reads every loaded view file again whenever another one is added, so the file has to stay.
         # Its name has a hash of the content, so the same view is written once and a changed view gets a new file.
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object -Process { $_.ToString('x2') }) }
+        try { $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($formats[$t]))[0..7] | ForEach-Object { $_.ToString('x2') }) }
         finally { $sha.Dispose() }
         $folder = Join-Path -Path ([IO.Path]::GetTempPath()) -ChildPath 'WindowsAdminScripts'
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false -Confirm:$false | Out-Null }
@@ -280,7 +280,7 @@ $Worker = {
         [Parameter(Mandatory = $true)]
         [hashtable]$Options
     )
-    $Path = [string[]]@($Options['Path'] | Where-Object -FilterScript { $_ })
+    $Path = [string[]]@($Options['Path'] | Where-Object { $_ })
 
     Set-StrictMode -Version 2.0
     $ErrorActionPreference = 'Stop'
@@ -385,7 +385,7 @@ $Worker = {
         # machine.config and the root web.config apply to every app, so every app pool needs the key.
         # A web.config belongs to the app whose folder contains it (the deepest match wins).
         $frameworkRoot = Join-Path -Path $env:windir -ChildPath 'Microsoft.NET\'
-        if ($File.StartsWith($frameworkRoot, [StringComparison]::OrdinalIgnoreCase)) { return @($poolAccounts.Values | Where-Object -FilterScript { $_ }) }
+        if ($File.StartsWith($frameworkRoot, [StringComparison]::OrdinalIgnoreCase)) { return @($poolAccounts.Values | Where-Object { $_ }) }
         $dir = Split-Path -Path $File -Parent
         $best = $null
         foreach ($a in $apps) {
@@ -401,12 +401,12 @@ $Worker = {
             $warnings.Add("The app pool '$($best.Pool)' for $File is not defined in IIS. Use -GrantAccount for the account that reads it.")
             return @()
         }
-        return @($poolAccounts[$best.Pool] | Where-Object -FilterScript { $_ })
+        return @($poolAccounts[$best.Pool] | Where-Object { $_ })
     }
 
     function Get-TopLevelFolders([string[]]$Folders) {
         $kept = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        foreach ($f in ($Folders | ForEach-Object -Process { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
+        foreach ($f in ($Folders | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique)) {
             $covered = $false
             foreach ($k in $kept) {
                 if ($f.Equals($k, [StringComparison]::OrdinalIgnoreCase) -or $f.StartsWith($k + '\', [StringComparison]::OrdinalIgnoreCase)) { $covered = $true; break }
@@ -428,7 +428,7 @@ $Worker = {
         }
         else {
             foreach ($f in @(Get-FrameworkConfigFiles -Names @('machine.config', 'web.config'))) { $files.Add($f) }
-            $roots = @($apps | ForEach-Object -Process { $_.Path } | Sort-Object -Unique)
+            $roots = @($apps | ForEach-Object { $_.Path } | Sort-Object -Unique)
             if (-not $iis) {
                 $roots = @("$env:SystemDrive\inetpub")
                 $warnings.Add("The IIS site list could not be read. Only $($roots -join ', ') was searched. Use -Path if sites live elsewhere.")
@@ -441,7 +441,7 @@ $Worker = {
         foreach ($folder in (Get-TopLevelFolders -Folders $folders.ToArray())) {
             $searchErrors = @()
             Get-ChildItem -LiteralPath $folder -Filter 'web.config' -Recurse -File -Force -ErrorAction SilentlyContinue -ErrorVariable searchErrors |
-                ForEach-Object -Process { $files.Add($_.FullName) }
+                ForEach-Object { $files.Add($_.FullName) }
             $shown = 0
             foreach ($e in $searchErrors) {
                 $shown++
@@ -543,7 +543,7 @@ $Worker = {
         $findings.Add([pscustomobject]@{ Server = $env:COMPUTERNAME; Severity = $Severity; Finding = $Title; File = $File; Where = $Where; Value = $Value; Fix = $Fix })
     }
     function Get-XPath([string]$Element) {
-        '//' + ((($Element -split '/') | ForEach-Object -Process { "*[local-name()='$_']" }) -join '/')
+        '//' + ((($Element -split '/') | ForEach-Object { "*[local-name()='$_']" }) -join '/')
     }
 
     try {
@@ -557,7 +557,7 @@ $Worker = {
 
         # deployment retail="true" in machine.config overrides debug, trace and customErrors for every app.
         $retail = $false
-        foreach ($m in @(Get-FrameworkConfigFiles -Names @('machine.config') | Where-Object -FilterScript { $_ -like '*\v4.0.30319\*' })) {
+        foreach ($m in @(Get-FrameworkConfigFiles -Names @('machine.config') | Where-Object { $_ -like '*\v4.0.30319\*' })) {
             $x = New-Object -TypeName System.Xml.XmlDocument
             $x.Load($m)
             $d = $x.SelectSingleNode("/configuration/*[local-name()='system.web']/*[local-name()='deployment']")
@@ -607,7 +607,7 @@ $Worker = {
         }
 
         # Settings that are unsafe when nobody sets them.
-        foreach ($rule in @($rules | Where-Object -FilterScript { $_.ContainsKey('Default') })) {
+        foreach ($rule in @($rules | Where-Object { $_.ContainsKey('Default') })) {
             $key = "$($rule.Element)|$($rule.Attribute)"
             # When some file sets a bad value it is already reported above. Report the default only when nobody sets it.
             if ($explicit[$key].Count -eq 0) { Add-Finding -Severity $rule.Severity -Title $rule.Title -File '(not set)' -Where "$($rule.Element) $($rule.Attribute)" -Value "default: $($rule.Default)" -Fix $rule.Fix }
@@ -637,12 +637,12 @@ end {
     $failed = New-Object -TypeName 'System.Collections.Generic.List[string]'
     # One remoting call for every group of servers that have the same paths.
     foreach ($g in @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' })) {
-        $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object -FilterScript { $_ }) -Worker $Worker -Options @{ Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
+        $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object { $_ }) -Worker $Worker -Options @{ Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
         foreach ($m in $run.Missing) { $failed.Add($m); Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
         foreach ($r in $run.Results) {
             foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.ComputerName): $w" } }
             if ($r.Error) { $failed.Add($r.ComputerName); Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
-            foreach ($x in @($r.Findings | Where-Object -FilterScript { $severityRank[$_.Severity] -ge $severityRank[$MinimumSeverity] -or ($_.Severity -eq 'Info' -and $MinimumSeverity -eq 'Low') } |
+            foreach ($x in @($r.Findings | Where-Object { $severityRank[$_.Severity] -ge $severityRank[$MinimumSeverity] -or ($_.Severity -eq 'Info' -and $MinimumSeverity -eq 'Low') } |
                     Sort-Object -Property @{ Expression = { -$severityRank[$_.Severity] } }, Finding, File)) {
                 $output.Add([pscustomobject]@{
                     PSTypeName = 'WindowsAdminScripts.AspNetHardeningFinding'
@@ -654,7 +654,7 @@ end {
     foreach ($x in $output) { $x }
     if ($FailOnSeverity) {
         if ($failed.Count -gt 0) { throw "The check did not finish on: $(@($failed | Select-Object -Unique) -join ', ')." }
-        $bad = @($output | Where-Object -FilterScript { $severityRank[$_.Severity] -ge $severityRank[$FailOnSeverity] })
+        $bad = @($output | Where-Object { $severityRank[$_.Severity] -ge $severityRank[$FailOnSeverity] })
         if ($bad.Count -gt 0) { throw "$($bad.Count) findings of severity $FailOnSeverity or higher were found." }
     }
 }

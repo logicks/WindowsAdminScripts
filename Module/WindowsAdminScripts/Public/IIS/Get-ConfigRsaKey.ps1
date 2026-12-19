@@ -91,7 +91,7 @@ process {
 end {
     if (-not $accepted) { return }
     $localNames = @('.', 'localhost', $env:COMPUTERNAME, "$env:COMPUTERNAME.$env:USERDNSDOMAIN")
-    if (@($computers | Where-Object -FilterScript { $localNames -notcontains $_ }).Count -lt $computers.Count -or $computers.Count -eq 0) {
+    if (@($computers | Where-Object { $localNames -notcontains $_ }).Count -lt $computers.Count -or $computers.Count -eq 0) {
         if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Run this from Windows PowerShell 5.1 (powershell.exe) to read this server. The RSA protected configuration provider does not work in PowerShell 7.' }
     }
     $run = Invoke-RemoteWorker -ComputerName $computers.ToArray() -Worker $Worker -Options @{ Mode = 'Discover'; ProvidersOnly = $true } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
@@ -99,17 +99,17 @@ end {
     foreach ($r in $run.Results) {
         if ($r.Error) { Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
         foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.ComputerName): $w" } }
-        $defaults = @($r.DefaultProvider -split ',\s*' | Where-Object -FilterScript { $_ })
+        $defaults = @($r.DefaultProvider -split ',\s*' | Where-Object { $_ })
         # A provider is usually defined in several machine.config files (32 and 64 bit, v2.0 and v4.0): one object for each.
-        foreach ($g in @($r.Providers | Where-Object -FilterScript { $_.Type -eq 'RSA' } | Group-Object -Property Provider, Container | Sort-Object -Property Name)) {
+        foreach ($g in @($r.Providers | Where-Object { $_.Type -eq 'RSA' } | Group-Object -Property Provider, Container | Sort-Object -Property Name)) {
             $p = $g.Group[0]
-            if ($Provider -and -not @($Provider | Where-Object -FilterScript { $p.Provider -like $_ }).Count) { continue }
+            if ($Provider -and -not @($Provider | Where-Object { $p.Provider -like $_ }).Count) { continue }
             [pscustomobject]@{
                 PSTypeName = 'WindowsAdminScripts.ConfigRsaKey'
                 ComputerName = $r.ComputerName; Server = $p.Server; Provider = $p.Provider; IsDefault = ($defaults -contains $p.Provider)
                 Container = $p.Container; Store = $p.Store; KeySize = $p.KeySize; Exportable = $p.Exportable; KeyHash = $p.KeyHash
-                Readers = @($p.Readers -split ';\s*' | Where-Object -FilterScript { $_ }); Note = $p.Note
-                DefinedIn = @($g.Group | ForEach-Object -Process { $_.DefinedIn } | Sort-Object -Unique)
+                Readers = @($p.Readers -split ';\s*' | Where-Object { $_ }); Note = $p.Note
+                DefinedIn = @($g.Group | ForEach-Object { $_.DefinedIn } | Sort-Object -Unique)
             }
         }
     }
