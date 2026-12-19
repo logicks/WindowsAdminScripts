@@ -243,7 +243,7 @@ begin {
             try {
                 if ($useSrm) { Test-Metadata -File $e } else { Test-Text -File $e }
             }
-            catch { Write-Verbose -Message "Could not read $($e.FullName) ($($_.Exception.GetBaseException().Message))" }
+            catch { Write-Verbose "Could not read $($e.FullName) ($($_.Exception.GetBaseException().Message))" }
         }
     }
     #endregion
@@ -258,7 +258,7 @@ process {
 end {
     if ($cancelled) { return }
     if (-not $ComputerName -and -not $HostName -and $PSVersionTable.PSVersion.Major -lt 6) {
-        Write-Warning -Message 'Windows PowerShell has no metadata reader, so the scan searches for type names only. Run it in PowerShell 7 for exact results.'
+        Write-Warning 'Windows PowerShell has no metadata reader, so the scan searches for type names only. Run it in PowerShell 7 for exact results.'
     }
     Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude; IncludeFrameworkAssemblies = [bool]$IncludeFrameworkAssemblies } | Add-OutputType -TypeName 'ServerGuard.DotNetUnsafeDeserializer'
 }

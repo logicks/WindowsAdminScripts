@@ -98,10 +98,10 @@ end {
     foreach ($g in @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' })) {
         $computers = @($g.Group | Where-Object { $_ })
         $run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options @{ Mode = 'Discover'; Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
-        foreach ($m in $run.Missing) { Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
+        foreach ($m in $run.Missing) { Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
         foreach ($r in $run.Results) {
-            if ($r.Error) { Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
-            foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.ComputerName): $w" } }
+            if ($r.Error) { Write-Error "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
+            foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning "$($r.ComputerName): $w" } }
             foreach ($s in @($r.Sections | Sort-Object -Property File, Section)) {
                 $note = if ($s.Action -like 'Skipped*') { $s.Action -replace '^Skipped: ', '' } else { '' }
                 [pscustomobject]@{

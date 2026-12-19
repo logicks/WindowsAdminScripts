@@ -270,9 +270,9 @@ begin {
         'KeyAlgorithm', 'KeySize', 'SignatureAlgorithm', 'HasPrivateKey', 'Exportable', 'KeyProvider', 'SelfSigned', 'IsCA', 'DnsNames', 'EnhancedKeyUsage', 'Template', 'Severity', 'Findings')
 
     function Write-Result([object]$Result, [string]$Target) {
-        foreach ($w in @($Result.Warnings)) { Write-Warning -Message "$($Result.Server): $w" }
+        foreach ($w in @($Result.Warnings)) { Write-Warning "$($Result.Server): $w" }
         if ($Result.Error) {
-            Write-Error -Message "$($Result.Server): $($Result.Error)" -TargetObject $Target -Category ReadError -ErrorAction $callerErrorAction
+            Write-Error "$($Result.Server): $($Result.Error)" -TargetObject $Target -Category ReadError -ErrorAction $callerErrorAction
             return
         }
         foreach ($c in @($Result.Certificates)) {
@@ -301,17 +301,17 @@ end {
     $options = @{ StoreName = $StoreName; WarningDays = $WarningDays; WarnMissingStore = $PSBoundParameters.ContainsKey('StoreName') }
 
     $where = if ($targets.Count -gt 0) { $targets -join ', ' } else { $env:COMPUTERNAME }
-    Write-Verbose -Message "Reading the certificate stores on $where."
+    Write-Verbose "Reading the certificate stores on $where."
     # Remoting errors are reported here, one per server and message, so a caller's -ErrorVariable gets one error
     # per server that failed.
     $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
     $run = Invoke-RemoteWorker -Worker $Worker -Options $options -ComputerName $targets.ToArray() -ReturnErrors @remoting
     foreach ($r in $run.Results) { Write-Result -Result $r -Target $r.ComputerName }
     foreach ($e in @($run.Errors | Sort-Object -Property ComputerName, Message -Unique)) {
-        Write-Error -Message "Remoting error: $($e.Message)" -TargetObject $e.ComputerName -Category ConnectionError -ErrorAction $callerErrorAction
+        Write-Error "Remoting error: $($e.Message)" -TargetObject $e.ComputerName -Category ConnectionError -ErrorAction $callerErrorAction
     }
     $failed = @($run.Errors | ForEach-Object { $_.ComputerName })
     foreach ($m in @($run.Missing | Where-Object { $failed -notcontains $_ })) {
-        Write-Error -Message "$m did not answer." -TargetObject $m -Category ConnectionError -ErrorAction $callerErrorAction
+        Write-Error "$m did not answer." -TargetObject $m -Category ConnectionError -ErrorAction $callerErrorAction
     }
 }

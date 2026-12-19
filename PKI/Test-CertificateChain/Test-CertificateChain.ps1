@@ -224,10 +224,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -288,9 +288,9 @@ function Invoke-Parallel {
         foreach ($r in $runs) {
             $output = $null
             try { $output = $r.PowerShell.EndInvoke($r.Handle) }
-            catch { Write-Error -Message $_.Exception.GetBaseException().Message -ErrorAction Continue }
-            foreach ($v in $r.PowerShell.Streams.Verbose) { Write-Verbose -Message $v.Message }
-            foreach ($w in $r.PowerShell.Streams.Warning) { Write-Warning -Message $w.Message }
+            catch { Write-Error $_.Exception.GetBaseException().Message -ErrorAction Continue }
+            foreach ($v in $r.PowerShell.Streams.Verbose) { Write-Verbose $v.Message }
+            foreach ($w in $r.PowerShell.Streams.Warning) { Write-Warning $w.Message }
             foreach ($e in $r.PowerShell.Streams.Error) { Write-Error -ErrorRecord $e -ErrorAction Continue }
             if ($output) { foreach ($o in $output) { $o } }
         }
@@ -384,7 +384,7 @@ function Invoke-RemoteWorker {
         foreach ($e in @($icmErrors)) {
             $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
             $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
-            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+            if (-not $ReturnErrors) { Write-Warning "Remoting error: $($e.Exception.Message)" }
         }
         foreach ($r in $answers) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
@@ -1110,7 +1110,7 @@ end {
         $options['Items'] = $items
         $computers = @($key -split ',' | Where-Object { $_ })
         $where = if ($computers.Count -gt 0) { $computers -join ', ' } else { [Environment]::MachineName }
-        Write-Verbose -Message "Checking $($items.Count) item(s) on $where."
+        Write-Verbose "Checking $($items.Count) item(s) on $where."
         if ($computers.Count -eq 0 -and $items.Count -gt 1) {
             # On this computer each item is checked in its own runspace, so endpoints that answer slowly and CRL
             # downloads are waited on at the same time.
@@ -1121,7 +1121,7 @@ end {
             $run = Invoke-RemoteWorker -Worker $Worker -Options $options -ComputerName $computers -ReturnErrors @remoting
             foreach ($err in $run.Errors) {
                 $who = if ($err.ComputerName) { " on $($err.ComputerName)" } else { '' }
-                Write-Error -Message "Could not run the check$($who): $($err.Message)" -ErrorAction Continue
+                Write-Error "Could not run the check$($who): $($err.Message)" -ErrorAction Continue
             }
             $results = $run.Results
         }

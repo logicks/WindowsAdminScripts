@@ -103,10 +103,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -247,9 +247,9 @@ $OutputFormats = @{
             }
             if ($source) {
                 try { $data = [pscustomobject]@{ Entry = $entry; Releases = @((Read-JsonSource -Source $source).releases) } }
-                catch { Write-Warning -Message "The release data for .NET $Channel could not be read ($($_.Exception.Message))." }
+                catch { Write-Warning "The release data for .NET $Channel could not be read ($($_.Exception.Message))." }
             }
-            else { Write-Warning -Message "No releases.json file was found for .NET $Channel next to $ReleaseIndex." }
+            else { Write-Warning "No releases.json file was found for .NET $Channel next to $ReleaseIndex." }
         }
         $channelData[$Channel] = $data
         return $data
@@ -281,7 +281,7 @@ process {
 
     if ($null -eq $index -and -not $indexError) {
         try { $script:index = Read-JsonSource -Source $ReleaseIndex }
-        catch { $script:indexError = "The .NET release index could not be read from $ReleaseIndex ($($_.Exception.Message))."; Write-Warning -Message $indexError }
+        catch { $script:indexError = "The .NET release index could not be read from $ReleaseIndex ($($_.Exception.Message))."; Write-Warning $indexError }
     }
 
     $out = [ordered]@{

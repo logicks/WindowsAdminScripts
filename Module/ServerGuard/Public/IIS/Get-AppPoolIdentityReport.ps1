@@ -223,11 +223,11 @@ end {
     # One remoting call for every group of servers that have the same paths.
     foreach ($g in @($targets.Keys | Group-Object -Property { @($targets[$_] | Sort-Object) -join '|' })) {
         $run = Invoke-RemoteWorker -ComputerName @($g.Group | Where-Object { $_ }) -Worker $Worker -Options @{ Path = @($targets[$g.Group[0]]) } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
-        foreach ($m in $run.Missing) { $failed.Add($m); Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
+        foreach ($m in $run.Missing) { $failed.Add($m); Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
         foreach ($r in $run.Results) {
-            foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.ComputerName): $w" } }
-            if ($r.Error) { $failed.Add($r.ComputerName); Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
-            if (@($r.AdminGroups).Count -gt 0) { Write-Warning -Message "$($r.ComputerName): groups in the local Administrators group (their members were not checked): $($r.AdminGroups -join ', ')" }
+            foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning "$($r.ComputerName): $w" } }
+            if ($r.Error) { $failed.Add($r.ComputerName); Write-Error "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
+            if (@($r.AdminGroups).Count -gt 0) { Write-Warning "$($r.ComputerName): groups in the local Administrators group (their members were not checked): $($r.AdminGroups -join ', ')" }
             foreach ($x in @($r.Pools | Sort-Object -Property @{ Expression = { $severityRank[$_.Severity] }; Descending = $true }, Pool)) {
                 $output.Add([pscustomobject]@{
                     PSTypeName = 'ServerGuard.AppPoolIdentity'

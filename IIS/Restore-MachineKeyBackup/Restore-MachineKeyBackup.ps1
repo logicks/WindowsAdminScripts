@@ -119,10 +119,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -227,7 +227,7 @@ function Invoke-RemoteWorker {
         foreach ($e in @($icmErrors)) {
             $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
             $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
-            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+            if (-not $ReturnErrors) { Write-Warning "Remoting error: $($e.Exception.Message)" }
         }
         foreach ($r in $answers) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
@@ -485,7 +485,7 @@ $Worker = {
         # .NET resolves a relative path from the process folder, not the PowerShell location, so resolve it here.
         if (-not [IO.Path]::IsPathRooted($Path)) { $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) }
         try { $entries = (New-Object -TypeName System.IO.DirectoryInfo -ArgumentList $Path).GetFileSystemInfos() }
-        catch { Write-Verbose -Message "Skipped $Path ($($_.Exception.Message))"; return $null }
+        catch { Write-Verbose "Skipped $Path ($($_.Exception.Message))"; return $null }
         $files = New-Object -TypeName 'System.Collections.Generic.List[System.IO.FileInfo]'
         $folders = New-Object -TypeName 'System.Collections.Generic.List[string]'
         foreach ($e in $entries) {
@@ -1073,7 +1073,7 @@ end {
     if ($Run -eq 'Latest') {
         $found = Get-BackupRuns
         if ($found.Issues.Count -gt 0) {
-            $found.Issues | ForEach-Object { Write-Warning -Message $_ }
+            $found.Issues | ForEach-Object { Write-Warning $_ }
             throw 'Could not read the backups on every server. Nothing was changed.'
         }
         $usable = @($found.Runs | Where-Object { $_.Status -notlike 'No manifest*' })
@@ -1087,12 +1087,12 @@ end {
                    'then pass a run name to -Run. Nothing was changed.')
         }
         $newest = @($usable | Sort-Object -Property Run -Descending)[0].Run
-        if ($newest -ne $latest[0].Name) { Write-Warning -Message "The newest run, $newest, is not on every listed server. Using $($latest[0].Name), the newest run they all have." }
+        if ($newest -ne $latest[0].Name) { Write-Warning "The newest run, $newest, is not on every listed server. Using $($latest[0].Name), the newest run they all have." }
         $revertStamp = $latest[0].Name
-        Write-Host -Object "Latest run with backups: $revertStamp" -ForegroundColor Cyan
+        Write-Host "Latest run with backups: $revertStamp" -ForegroundColor Cyan
     }
 
-    Write-Host -Object "Phase 1: checking the backups from run $revertStamp on $targetsText ..." -ForegroundColor Cyan
+    Write-Host "Phase 1: checking the backups from run $revertStamp on $targetsText ..." -ForegroundColor Cyan
     $revertOptions = @{ Mode = 'RevertCheck'; RevertStamp = $revertStamp; Force = [bool]$Force; Path = $Path; RestartIIS = [bool]$RestartIIS }
     $checkRun = Invoke-OnTargets -Options $revertOptions
 
@@ -1102,7 +1102,7 @@ end {
     foreach ($r in $check) {
         if (-not $r.IsAdmin) { $problems.Add("$($r.Server): $($r.Error) Use a domain account in the local Administrators group.") }
         elseif ($r.Error) { $problems.Add("$($r.Server): $($r.Error)") }
-        foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.Server): $w" } }
+        foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning "$($r.Server): $w" } }
     }
     $rows = @($check | ForEach-Object { $_.Elements })
     $revertHints = @{
@@ -1121,7 +1121,7 @@ end {
             $countText = ($perServer | ForEach-Object { "$($_.Server): $($_.Count)" }) -join ', '
             $mismatch = "Run $revertStamp does not have the same number of backups on every server ($countText). Restoring it would leave the servers with different keys. " +
                         'Check with Get-MachineKeyBackup. If these servers are not a web farm, restore them one at a time.'
-            if ($Force) { Write-Warning -Message "$mismatch Going ahead because -Force was used." }
+            if ($Force) { Write-Warning "$mismatch Going ahead because -Force was used." }
             else { $problems.Add("$mismatch Add -Force to restore anyway.") }
         }
     }
@@ -1129,35 +1129,35 @@ end {
         if (@('Will restore', 'Already restored') -notcontains $row.Action) { $problems.Add("$($row.Server): $($row.File): $($row.Action). $($revertHints[$row.Action])") }
     }
 
-    Write-Host -Object ''
-    Write-Host -Object "Phase 1: files from run $revertStamp (nothing changed yet)" -ForegroundColor Cyan
+    Write-Host ''
+    Write-Host "Phase 1: files from run $revertStamp (nothing changed yet)" -ForegroundColor Cyan
     foreach ($sg in ($rows | Group-Object -Property Server | Sort-Object -Property Name)) {
-        Write-Host -Object "  $($sg.Name)" -ForegroundColor White
+        Write-Host "  $($sg.Name)" -ForegroundColor White
         foreach ($row in ($sg.Group | Sort-Object -Property File)) {
             $color = switch ($row.Action) { 'Will restore' { 'Yellow' } 'Already restored' { 'DarkGray' } default { 'Red' } }
-            Write-Host -Object ("    {0,-24} {1}" -f $row.Action, $row.File) -ForegroundColor $color
+            Write-Host ("    {0,-24} {1}" -f $row.Action, $row.File) -ForegroundColor $color
         }
     }
-    Write-Host -Object ''
+    Write-Host ''
 
     if ($problems.Count -gt 0) {
-        $problems | ForEach-Object { Write-Warning -Message $_ }
+        $problems | ForEach-Object { Write-Warning $_ }
         throw 'Phase 1 found problems. Nothing was restored.'
     }
     $toRestore = @($rows | Where-Object { $_.Action -eq 'Will restore' })
     if ($toRestore.Count -eq 0) {
-        Write-Host -Object 'Nothing to restore. Nothing was changed.' -ForegroundColor Green
+        Write-Host 'Nothing to restore. Nothing was changed.' -ForegroundColor Green
         return
     }
 
-    Write-Warning -Message ('A restore puts the OLD machine keys back and signs users out again. If you rotated because the old keys ' +
+    Write-Warning ('A restore puts the OLD machine keys back and signs users out again. If you rotated because the old keys ' +
                             'may have leaked, they will be exposed again.')
     if (-not $PSCmdlet.ShouldProcess($targetsText, "Restore $(Get-Plural -Count $toRestore.Count -Singular 'file' -Plural 'files') from run $revertStamp (old machine keys, users will be signed out)")) {
-        Write-Host -Object 'Preview only. Nothing was changed.' -ForegroundColor Yellow
+        Write-Host 'Preview only. Nothing was changed.' -ForegroundColor Yellow
         return
     }
 
-    Write-Host -Object 'Phase 2: restoring ...' -ForegroundColor Cyan
+    Write-Host 'Phase 2: restoring ...' -ForegroundColor Cyan
     $revertOptions = $revertOptions.Clone()
     $revertOptions.Mode = 'Revert'
     $doneRun = Invoke-OnTargets -Options $revertOptions
@@ -1165,15 +1165,15 @@ end {
     $restored = @($done | ForEach-Object { $_.Elements })
     foreach ($row in ($restored | Where-Object { $_.Action -eq 'Restored' -or $_.Action -like 'Error*' } | Sort-Object -Property Server, File)) {
         $color = if ($row.Action -eq 'Restored') { 'Green' } else { 'Red' }
-        Write-Host -Object ("  {0}: {1}  {2}" -f $row.Server, $row.Action, $row.File) -ForegroundColor $color
+        Write-Host ("  {0}: {1}  {2}" -f $row.Server, $row.Action, $row.File) -ForegroundColor $color
     }
     foreach ($r in $done) {
-        foreach ($w in @($r.Warnings)) { if ($w -and $w -notlike 'There are no backups from run*') { Write-Warning -Message "$($r.Server): $w" } }
-        if ($r.Error) { Write-Warning -Message "$($r.Server): $($r.Error)" }
+        foreach ($w in @($r.Warnings)) { if ($w -and $w -notlike 'There are no backups from run*') { Write-Warning "$($r.Server): $w" } }
+        if ($r.Error) { Write-Warning "$($r.Server): $($r.Error)" }
     }
 
     $logFile = Write-ResultLog -Path $LogFolder -BaseName 'MachineKeyRestore' -Stamp $stamp -Rows $restored -Property ComputerName, Server, Run, File, Action
-    Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
+    Write-Host "Log: $logFile" -ForegroundColor Cyan
     foreach ($x in @($restored | Sort-Object -Property ComputerName, File)) {
         [pscustomobject]@{ PSTypeName = 'ServerGuard.MachineKeyRestore'; ComputerName = $x.ComputerName; Server = $x.Server; Run = $x.Run; File = $x.File; Action = $x.Action }
     }
@@ -1183,6 +1183,6 @@ end {
     if ($failed.Count -gt 0) {
         throw "The restore did not complete on: $($failed -join ', '). Fix the cause and run the same command again. Files that were already restored are skipped."
     }
-    Write-Host -Object 'Restore complete. The backups are kept. Delete them when you no longer need the old keys.' -ForegroundColor Green
+    Write-Host 'Restore complete. The backups are kept. Delete them when you no longer need the old keys.' -ForegroundColor Green
     return
 }

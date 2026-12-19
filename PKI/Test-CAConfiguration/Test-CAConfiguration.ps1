@@ -127,10 +127,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -233,7 +233,7 @@ function Invoke-RemoteWorker {
         foreach ($e in @($icmErrors)) {
             $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
             $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
-            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+            if (-not $ReturnErrors) { Write-Warning "Remoting error: $($e.Exception.Message)" }
         }
         foreach ($r in $answers) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
@@ -787,7 +787,7 @@ end {
     }
 
     $checking = if ($targets.Count -gt 0) { $targets -join ', ' } else { "$env:COMPUTERNAME (local)" }
-    Write-Verbose -Message "Checking $checking"
+    Write-Verbose "Checking $checking"
     $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
     $run = Invoke-RemoteWorker -Worker $Worker -Options @{} -ComputerName $targets.ToArray() @remoting
     $results = $run.Results
@@ -796,8 +796,8 @@ end {
     $all = New-Object -TypeName 'System.Collections.Generic.List[object]'
     foreach ($r in $results) {
         $server = $r.ComputerName
-        if ($r.Error) { Write-Warning -Message "$($server): $($r.Error)" }
-        foreach ($w in $r.Warnings) { Write-Warning -Message "$($server): $w" }
+        if ($r.Error) { Write-Warning "$($server): $($r.Error)" }
+        foreach ($w in $r.Warnings) { Write-Warning "$($server): $w" }
         foreach ($x in $r.Rows) {
             $finding = [pscustomobject]@{
                 PSTypeName     = $typeName
@@ -813,7 +813,7 @@ end {
             $finding
         }
     }
-    foreach ($m in $missing) { Write-Warning -Message "$m did not answer." }
+    foreach ($m in $missing) { Write-Warning "$m did not answer." }
 
     $failedServers = @($missing) + @($results | Where-Object { $_.Error } | ForEach-Object { $_.ComputerName })
     if ($failedServers.Count -gt 0) { throw "The check did not finish on: $($failedServers -join ', ')." }

@@ -134,10 +134,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -240,7 +240,7 @@ function Invoke-RemoteWorker {
         foreach ($e in @($icmErrors)) {
             $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
             $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
-            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+            if (-not $ReturnErrors) { Write-Warning "Remoting error: $($e.Exception.Message)" }
         }
         foreach ($r in $answers) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
@@ -579,7 +579,7 @@ $OutputFormats = @{
                     if ($s.SSLCertificateSHA1Hash) { $hashes.Add([pscustomobject]@{ Listener = $s.TerminalName; Hash = $s.SSLCertificateSHA1Hash }) }
                 }
             }
-            catch { Write-Verbose -Message "Win32_TSGeneralSetting could not be read: $($_.Exception.Message)" }
+            catch { Write-Verbose "Win32_TSGeneralSetting could not be read: $($_.Exception.Message)" }
             $root = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations'
             foreach ($w in @(Get-RegSubKeyName -Path $root)) {
                 $h = Get-RegValue -Path "$root\$w" -Name 'SSLCertificateSHA1Hash'
@@ -842,9 +842,9 @@ end {
     $run = Invoke-RemoteWorker -Worker $Worker -Options @{ StoreName = [string[]]$StoreName } -ComputerName $targets.ToArray() @remoting
 
     foreach ($r in $run.Results) {
-        foreach ($w in @($r.Warnings)) { Write-Warning -Message "$($r.Server): $w" }
+        foreach ($w in @($r.Warnings)) { Write-Warning "$($r.Server): $w" }
         if ($r.Error) {
-            Write-Error -Message "$($r.Server): $($r.Error)" -ErrorAction $callerErrorAction
+            Write-Error "$($r.Server): $($r.Error)" -ErrorAction $callerErrorAction
             continue
         }
         foreach ($c in @($r.Certificates)) {
@@ -853,5 +853,5 @@ end {
                 HasPrivateKey, EnhancedKeyUsage, DnsNames, InUse, Status, UsedBy, Notes | Add-OutputType -TypeName $OutputTypeName
         }
     }
-    foreach ($m in $run.Missing) { Write-Error -Message "$($m): the server did not answer, so it was not checked." -ErrorAction $callerErrorAction }
+    foreach ($m in $run.Missing) { Write-Error "$($m): the server did not answer, so it was not checked." -ErrorAction $callerErrorAction }
 }

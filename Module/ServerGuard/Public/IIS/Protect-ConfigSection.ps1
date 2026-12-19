@@ -382,7 +382,7 @@ process {
         $where = Get-Property -Object $InputObject -Names @('Where')
         $problem = if (-not $name) { 'it is not in a configuration section that can be encrypted, for example a JSON file' } else { Get-SectionProblem -Name $name }
         if ($InputObject.PSObject.Properties['CanProtect'] -and -not $InputObject.CanProtect -and -not $problem) { $problem = 'Find-PlaintextConfigSecret marked it as one that cannot be encrypted' }
-        if ($problem) { Write-Warning -Message "Skipped $file $where on $(if ($computer) { $computer } else { 'this server' }): $problem"; return }
+        if ($problem) { Write-Warning "Skipped $file $where on $(if ($computer) { $computer } else { 'this server' }): $problem"; return }
         $target = Get-Target -Name $computer
         if (-not $target.Paths.Contains($file)) { $target.Paths.Add($file) }
         if (-not $target.Only.Contains("$file|$name")) { $target.Only.Add("$file|$name") }
@@ -422,14 +422,14 @@ end {
         return [pscustomobject]@{ Results = $all.ToArray(); Missing = $missing.ToArray() }
     }
     function Write-ServerResult($Result) {
-        Write-Host -Object ''
+        Write-Host ''
         $what = if ($Result.Provider) { "provider $($Result.Provider) ($($Result.ProviderType)$(if ($Result.Container) { ", key $($Result.Container)" }))" } else { '' }
-        Write-Host -Object "=== $($Result.ComputerName) $what ===" -ForegroundColor Cyan
-        if ($Result.Error) { Write-Host -Object "Error: $($Result.Error)" -ForegroundColor Red }
+        Write-Host "=== $($Result.ComputerName) $what ===" -ForegroundColor Cyan
+        if ($Result.Error) { Write-Host "Error: $($Result.Error)" -ForegroundColor Red }
         $r = @($Result.Rows)
         if ($r.Count -gt 0) { $r | Sort-Object -Property File, Section | Format-Table -AutoSize -Wrap -Property File, Section, Provider, Action | Out-String -Width 220 | Write-Host }
-        elseif (-not $Result.Error) { Write-Host -Object 'No matching sections found.' }
-        foreach ($w in $Result.Warnings) { Write-Host -Object "  $w" -ForegroundColor DarkYellow }
+        elseif (-not $Result.Error) { Write-Host 'No matching sections found.' }
+        foreach ($w in $Result.Warnings) { Write-Host "  $w" -ForegroundColor DarkYellow }
     }
     function Get-Output([object[]]$Rows) {
         foreach ($x in @($Rows | Sort-Object -Property ComputerName, File, Section)) {
@@ -437,40 +437,40 @@ end {
         }
     }
 
-    Write-Host -Object "Checking $targetsText ..." -ForegroundColor Cyan
+    Write-Host "Checking $targetsText ..." -ForegroundColor Cyan
     $discovered = Invoke-Groups -Mode 'Discover'
     foreach ($r in $discovered.Results) { Write-ServerResult -Result $r }
 
     $problems = @($discovered.Missing | ForEach-Object { "$_ did not answer." }) +
                 @($discovered.Results | Where-Object { $_.Error } | ForEach-Object { "$($_.ComputerName): $($_.Error)" })
     if ($problems.Count -gt 0) {
-        foreach ($p in $problems) { Write-Warning -Message $p }
+        foreach ($p in $problems) { Write-Warning $p }
         throw 'Nothing was changed. Fix the problems above and run the command again.'
     }
     $hashes = @($discovered.Results | Where-Object { $_.KeyHash } | ForEach-Object { $_.KeyHash } | Sort-Object -Unique)
     if ($hashes.Count -gt 1) {
-        Write-Warning -Message 'The servers have different RSA keys for this provider. That is fine while each server only reads its own files, but a file encrypted on one server can''t be read on another. Use Set-ConfigRsaKey or Copy-ConfigRsaKey to give them the same key.'
+        Write-Warning 'The servers have different RSA keys for this provider. That is fine while each server only reads its own files, but a file encrypted on one server can''t be read on another. Use Set-ConfigRsaKey or Copy-ConfigRsaKey to give them the same key.'
     }
 
     $verb = if ($Unprotect) { 'decrypt' } else { 'encrypt' }
     $allRows = @($discovered.Results | ForEach-Object { $_.Rows })
     $pending = @($allRows | Where-Object { $_.Action -like 'Will *' })
     if ($pending.Count -eq 0) {
-        Write-Host -Object "Nothing to $verb." -ForegroundColor Green
+        Write-Host "Nothing to $verb." -ForegroundColor Green
         Get-Output -Rows $allRows
         return
     }
-    if ($Unprotect) { Write-Warning -Message 'The decrypted sections will be written to disk in plain text.' }
+    if ($Unprotect) { Write-Warning 'The decrypted sections will be written to disk in plain text.' }
     if (-not $PSCmdlet.ShouldProcess($targetsText, "$((Get-Culture).TextInfo.ToTitleCase($verb)) $($pending.Count) sections")) { return }
 
     $applied = Invoke-Groups -Mode 'Apply'
     foreach ($r in $applied.Results) {
         Write-ServerResult -Result $r
-        if ($r.BackupFolder) { Write-Host -Object "  Backups: $($r.BackupFolder)" -ForegroundColor DarkGray }
+        if ($r.BackupFolder) { Write-Host "  Backups: $($r.BackupFolder)" -ForegroundColor DarkGray }
     }
     $rows = @($applied.Results | ForEach-Object { $_.Rows })
     $logFile = Write-ResultLog -Path $LogFolder -BaseName 'ProtectConfigSection' -Stamp $stamp -Rows $rows -Property ComputerName, Server, File, Section, Provider, Action
-    Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
+    Write-Host "Log: $logFile" -ForegroundColor Cyan
     Get-Output -Rows $rows
 
     $failed = @($applied.Missing) + @($applied.Results | Where-Object { $_.Error } | ForEach-Object { $_.ComputerName }) +

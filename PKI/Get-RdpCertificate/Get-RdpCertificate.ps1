@@ -166,10 +166,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -230,9 +230,9 @@ function Invoke-Parallel {
         foreach ($r in $runs) {
             $output = $null
             try { $output = $r.PowerShell.EndInvoke($r.Handle) }
-            catch { Write-Error -Message $_.Exception.GetBaseException().Message -ErrorAction Continue }
-            foreach ($v in $r.PowerShell.Streams.Verbose) { Write-Verbose -Message $v.Message }
-            foreach ($w in $r.PowerShell.Streams.Warning) { Write-Warning -Message $w.Message }
+            catch { Write-Error $_.Exception.GetBaseException().Message -ErrorAction Continue }
+            foreach ($v in $r.PowerShell.Streams.Verbose) { Write-Verbose $v.Message }
+            foreach ($w in $r.PowerShell.Streams.Warning) { Write-Warning $w.Message }
             foreach ($e in $r.PowerShell.Streams.Error) { Write-Error -ErrorRecord $e -ErrorAction Continue }
             if ($output) { foreach ($o in $output) { $o } }
         }
@@ -326,7 +326,7 @@ function Invoke-RemoteWorker {
         foreach ($e in @($icmErrors)) {
             $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
             $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
-            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+            if (-not $ReturnErrors) { Write-Warning "Remoting error: $($e.Exception.Message)" }
         }
         foreach ($r in $answers) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
@@ -914,18 +914,18 @@ end {
         $results = $run.Results
         foreach ($e in $run.Errors) {
             $target = if ($e.ComputerName) { $e.ComputerName } else { 'remoting' }
-            Write-Error -Message "${target}: $($e.Message)" -ErrorAction $serverErrorAction
+            Write-Error "${target}: $($e.Message)" -ErrorAction $serverErrorAction
         }
         $failed = @($run.Errors | ForEach-Object { $_.ComputerName })
-        foreach ($m in @($run.Missing | Where-Object { $failed -notcontains $_ })) { Write-Error -Message "${m}: the server did not answer." -ErrorAction $serverErrorAction }
+        foreach ($m in @($run.Missing | Where-Object { $failed -notcontains $_ })) { Write-Error "${m}: the server did not answer." -ErrorAction $serverErrorAction }
     }
 
     foreach ($r in $results) {
         $source = $r.ComputerName
-        foreach ($w in @($r.Warnings)) { Write-Warning -Message "${source}: $w" }
+        foreach ($w in @($r.Warnings)) { Write-Warning "${source}: $w" }
         foreach ($e in @($r.Errors)) {
             $text = if ($Network) { $e } else { "${source}: $e" }
-            Write-Error -Message $text -ErrorAction $serverErrorAction
+            Write-Error $text -ErrorAction $serverErrorAction
         }
         foreach ($l in @($r.Listeners)) {
             $o = $l | Select-Object -Property $columns | Add-OutputType -TypeName 'ServerGuard.RdpCertificate'

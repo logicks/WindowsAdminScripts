@@ -189,10 +189,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -712,7 +712,7 @@ $OutputFormats = @{
             }
         }
         catch {
-            Write-Verbose -Message "Could not look up GUID ${key}: $($_.Exception.Message)"
+            Write-Verbose "Could not look up GUID ${key}: $($_.Exception.Message)"
         }
         $script:GuidNameCache[$key] = $name
         return $name
@@ -752,7 +752,7 @@ $OutputFormats = @{
                 catch { $officer = $false }
             }
             catch {
-                Write-Verbose -Message "The CA admin interface refused the read on ${Config}: $($_.Exception.Message). Trying the remote registry."
+                Write-Verbose "The CA admin interface refused the read on ${Config}: $($_.Exception.Message). Trying the remote registry."
             }
         }
         finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($admin) }
@@ -826,7 +826,7 @@ $OutputFormats = @{
                     if ($value -eq 'All') {
                         if ($null -eq $enterprise) { $enterprise = Get-EnterpriseCAConfigStrings }
                         $configs = $enterprise
-                        if ($configs.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
+                        if ($configs.Count -eq 0) { Write-Warning 'No enterprise CAs were found in Active Directory.' }
                     }
                     elseif ($script:CAConfigMap.ContainsKey($value)) {
                         $configs = @(Get-CAConfigString -Constant $script:CAConfigMap[$value])
@@ -851,14 +851,14 @@ $OutputFormats = @{
                             $h -eq $req.ComputerName -or $h.Split('.')[0] -eq $short
                         })
                         if ($configs.Count -eq 0) {
-                            Write-Warning -Message "No enterprise CA was found on $($req.ComputerName). Add -CAName to name it."
+                            Write-Warning "No enterprise CA was found on $($req.ComputerName). Add -CAName to name it."
                             $script:Skipped.Add([string]$req.ComputerName)
                         }
                     }
                 }
             }
             catch {
-                Write-Warning -Message "Could not find the CA for '$($req.Value)$($req.ComputerName)': $($_.Exception.Message)"
+                Write-Warning "Could not find the CA for '$($req.Value)$($req.ComputerName)': $($_.Exception.Message)"
                 $script:Skipped.Add("$($req.Value)$($req.ComputerName)")
                 continue
             }
@@ -915,7 +915,7 @@ end {
                 -Filter '(objectClass=pKIEnrollmentService)' -ExtraProperties 'displayName', 'dNSHostName', 'certificateTemplates')
         }
         catch {
-            Write-Warning -Message "Could not read Active Directory, so templates and PKI objects are left out: $($_.Exception.Message)"
+            Write-Warning "Could not read Active Directory, so templates and PKI objects are left out: $($_.Exception.Message)"
             $script:Skipped.Add('Active Directory')
             $configContext = $null
         }
@@ -925,7 +925,7 @@ end {
     if ($Target -contains 'CA') {
         $cas = Resolve-CARequest -Requests $script:CARequests.ToArray()
         foreach ($ca in $cas) {
-            Write-Verbose -Message "Reading permissions on $($ca.Config)..."
+            Write-Verbose "Reading permissions on $($ca.Config)..."
             try {
                 $data = Get-CASecurityData -Config $ca.Config -ComputerName $ca.ComputerName
                 foreach ($row in (ConvertTo-CAPermissionRow -SecurityDescriptor $data.Security -CAName $ca.CAName `
@@ -934,7 +934,7 @@ end {
                 }
             }
             catch {
-                Write-Warning -Message "Could not read the permissions on $($ca.Config): $($_.Exception.Message)"
+                Write-Warning "Could not read the permissions on $($ca.Config): $($_.Exception.Message)"
                 $script:Skipped.Add($ca.Config)
                 continue
             }
@@ -949,7 +949,7 @@ end {
                 }
             }
             catch {
-                Write-Warning -Message "Could not list the local Administrators group on $($ca.ComputerName): $($_.Exception.Message)"
+                Write-Warning "Could not list the local Administrators group on $($ca.ComputerName): $($_.Exception.Message)"
             }
         }
     }
@@ -965,7 +965,7 @@ end {
                     $obj = @(Find-AdObject -SearchBase $dn -Scope Base)
                 }
                 catch {
-                    Write-Verbose -Message "Skipping ${dn}: $($_.Exception.Message)"
+                    Write-Verbose "Skipping ${dn}: $($_.Exception.Message)"
                     continue
                 }
                 foreach ($o in $obj) {
@@ -1001,7 +1001,7 @@ end {
                 }
                 if (-not $match) { continue }
                 if ($null -eq $t.SecurityDescriptor) {
-                    Write-Warning -Message "Could not read the permissions on template $($t.Name)."
+                    Write-Warning "Could not read the permissions on template $($t.Name)."
                     continue
                 }
                 $pub = if ($publishedOn.ContainsKey($t.Name)) { $publishedOn[$t.Name] -join ', ' } else { '' }
@@ -1013,7 +1013,7 @@ end {
     }
 
     if ($script:Skipped.Count -gt 0) {
-        Write-Warning -Message "Skipped: $(($script:Skipped | Select-Object -Unique) -join ', ')"
+        Write-Warning "Skipped: $(($script:Skipped | Select-Object -Unique) -join ', ')"
     }
 
     #endregion

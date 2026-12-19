@@ -153,10 +153,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -292,7 +292,7 @@ function Invoke-RemoteWorker {
         foreach ($e in @($icmErrors)) {
             $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
             $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
-            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+            if (-not $ReturnErrors) { Write-Warning "Remoting error: $($e.Exception.Message)" }
         }
         foreach ($r in $answers) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
@@ -498,7 +498,7 @@ $OutputFormats = @{
         # .NET resolves a relative path from the process folder, not the PowerShell location, so resolve it here.
         if (-not [IO.Path]::IsPathRooted($Path)) { $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) }
         try { $entries = (New-Object -TypeName System.IO.DirectoryInfo -ArgumentList $Path).GetFileSystemInfos() }
-        catch { Write-Verbose -Message "Skipped $Path ($($_.Exception.Message))"; return $null }
+        catch { Write-Verbose "Skipped $Path ($($_.Exception.Message))"; return $null }
         $files = New-Object -TypeName 'System.Collections.Generic.List[System.IO.FileInfo]'
         $folders = New-Object -TypeName 'System.Collections.Generic.List[string]'
         foreach ($e in $entries) {
@@ -599,7 +599,7 @@ $OutputFormats = @{
                         }
                     }
                 }
-                catch { Write-Warning -Message "${computer}: could not read $($f.FullName) ($($_.Exception.GetBaseException().Message))" }
+                catch { Write-Warning "${computer}: could not read $($f.FullName) ($($_.Exception.GetBaseException().Message))" }
             }
 
             # A bin folder of a .NET Framework app with no package list: use the DLL product version.

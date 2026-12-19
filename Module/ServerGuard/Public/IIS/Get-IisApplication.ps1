@@ -138,10 +138,10 @@ process {
 end {
     if (-not $accepted) { return }
     $run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options @{} -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
-    foreach ($m in $run.Missing) { Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
+    foreach ($m in $run.Missing) { Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
     foreach ($r in $run.Results) {
-        if ($r.Error) { Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
-        foreach ($w in $r.Warnings) { Write-Warning -Message "$($r.ComputerName): $w" }
+        if ($r.Error) { Write-Error "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
+        foreach ($w in $r.Warnings) { Write-Warning "$($r.ComputerName): $w" }
         foreach ($a in @($r.Applications)) {
             if ($Site -and -not @($Site | Where-Object { $a.Site -like $_ }).Count) { continue }
             [pscustomobject]@{

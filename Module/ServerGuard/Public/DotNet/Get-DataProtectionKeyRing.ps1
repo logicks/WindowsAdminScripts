@@ -121,7 +121,7 @@ begin {
         function Add-FolderRing([string]$Folder, [string]$Owner) {
             $exists = $false
             try { $exists = Test-Path -LiteralPath $Folder -PathType Container }
-            catch { Write-Warning -Message "${computer}: could not open $Folder ($($_.Exception.GetBaseException().Message)). Run the script elevated."; return }
+            catch { Write-Warning "${computer}: could not open $Folder ($($_.Exception.GetBaseException().Message)). Run the script elevated."; return }
             if (-not $exists) { return }
             foreach ($r in $rings) { if ($r.Location -eq $Folder) { return } }
             $docs = New-Object -TypeName 'System.Collections.Generic.List[object]'
@@ -133,7 +133,7 @@ begin {
                     if (-not $mode) { try { $mode = (& stat -f '%Lp' $f.FullName 2>$null) } catch { } }
                 }
                 try { $docs.Add([pscustomobject]@{ Name = $f.Name; Xml = [IO.File]::ReadAllText($f.FullName); Mode = [string]$mode }) }
-                catch { Write-Warning -Message "${computer}: could not read $($f.FullName) ($($_.Exception.GetBaseException().Message))" }
+                catch { Write-Warning "${computer}: could not read $($f.FullName) ($($_.Exception.GetBaseException().Message))" }
             }
             $rings.Add([pscustomobject]@{ Location = $Folder; Owner = $Owner; Docs = $docs.ToArray() })
         }
@@ -163,7 +163,7 @@ begin {
                             if ($v -is [string] -and $v -match '<(key|revocation)\b') { $docs.Add([pscustomobject]@{ Name = $n; Xml = $v; Mode = '' }) }
                         }
                     }
-                    catch { Write-Warning -Message "${computer}: could not read HKLM\$view\$($sidKey.PSChildName)\DataProtection ($($_.Exception.GetBaseException().Message)). The key is readable only by the app pool account." }
+                    catch { Write-Warning "${computer}: could not read HKLM\$view\$($sidKey.PSChildName)\DataProtection ($($_.Exception.GetBaseException().Message)). The key is readable only by the app pool account." }
                     $rings.Add([pscustomobject]@{ Location = "HKLM\$view\$($sidKey.PSChildName)\DataProtection"; Owner = $owner; Docs = $docs.ToArray() })
                 }
             }
@@ -199,7 +199,7 @@ begin {
             foreach ($doc in $ring.Docs) {
                 $x = New-Object -TypeName System.Xml.XmlDocument
                 $x.XmlResolver = $null
-                try { $x.LoadXml($doc.Xml) } catch { Write-Warning -Message "${computer}: $($ring.Location)\$($doc.Name) is not valid XML."; continue }
+                try { $x.LoadXml($doc.Xml) } catch { Write-Warning "${computer}: $($ring.Location)\$($doc.Name) is not valid XML."; continue }
                 $root = $x.DocumentElement
                 if ($root.LocalName -eq 'revocation') {
                     $rk = $root.SelectSingleNode('key')

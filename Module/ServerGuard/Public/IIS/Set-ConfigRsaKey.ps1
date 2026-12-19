@@ -203,7 +203,7 @@ Register-OutputFormat -TypeName 'ServerGuard.ConfigRsaKeyMove'
 $LogFolder = $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogFolder)
 if (-not $ProviderName) { $ProviderName = "RsaConfigProvider$KeySize" }
 if (-not $ContainerName) { $ContainerName = "ConfigRsaKey$KeySize" }
-if ($accepted -and $KeySize -lt 2048) { Write-Warning -Message "A $KeySize-bit key is weaker than the Windows default of 2048 bits. Use 2048 or more unless you need to match an existing key." }
+if ($accepted -and $KeySize -lt 2048) { Write-Warning "A $KeySize-bit key is weaker than the Windows default of 2048 bits. Use 2048 or more unless you need to match an existing key." }
 
 # Computer name -> what was piped in for it: Paths (files and folders) and Only ("file|section" entries from
 # piped sections). A computer with neither uses -Path, or automatic discovery.
@@ -284,19 +284,19 @@ end {
         return [pscustomobject]@{ Results = $all.ToArray(); Missing = $missing.ToArray() }
     }
     function Write-ServerReport($Result) {
-        Write-Host -Object ''
-        Write-Host -Object "=== $($Result.ComputerName) ===" -ForegroundColor Cyan
-        if ($Result.Error) { Write-Host -Object "Error: $($Result.Error)" -ForegroundColor Red }
+        Write-Host ''
+        Write-Host "=== $($Result.ComputerName) ===" -ForegroundColor Cyan
+        if ($Result.Error) { Write-Host "Error: $($Result.Error)" -ForegroundColor Red }
         $sec = @($Result.Sections)
         if ($sec.Count -gt 0) {
             $sec | Sort-Object -Property File, Section | Format-Table -AutoSize -Wrap -Property File, Section, Provider, Container, KeySize, NewProvider, Action | Out-String -Width 220 | Write-Host
         }
-        else { Write-Host -Object 'No encrypted sections found.' }
-        foreach ($w in $Result.Warnings) { Write-Host -Object "  $w" -ForegroundColor DarkYellow }
+        else { Write-Host 'No encrypted sections found.' }
+        foreach ($w in $Result.Warnings) { Write-Host "  $w" -ForegroundColor DarkYellow }
     }
 
     # ---- Phase 1: read-only check of every server ----
-    Write-Host -Object "Checking $targetsText ..." -ForegroundColor Cyan
+    Write-Host "Checking $targetsText ..." -ForegroundColor Cyan
     $discovered = Invoke-Groups -Mode 'Discover'
     $problems = New-Object -TypeName 'System.Collections.Generic.List[string]'
     foreach ($m in $discovered.Missing) { $problems.Add("$m did not answer.") }
@@ -306,7 +306,7 @@ end {
     }
     foreach ($r in $discovered.Results) { Write-ServerReport -Result $r }
     if ($problems.Count -gt 0) {
-        foreach ($p in $problems) { Write-Warning -Message $p }
+        foreach ($p in $problems) { Write-Warning $p }
         throw 'Nothing was changed. Fix the problems above and run the command again.'
     }
 
@@ -324,28 +324,28 @@ end {
         if ($present[0].KeySize -ne $KeySize) {
             throw "The key container $ContainerName already exists with a $($present[0].KeySize)-bit key. Use another -ContainerName and -ProviderName for a $KeySize-bit key. Nothing was changed."
         }
-        Write-Host -Object "The key container $ContainerName already holds the same $KeySize-bit key on every server. It will be reused." -ForegroundColor Cyan
+        Write-Host "The key container $ContainerName already holds the same $KeySize-bit key on every server. It will be reused." -ForegroundColor Cyan
     }
 
     $allSections = @($discovered.Results | ForEach-Object { $_.Sections })
     $toMove = @($allSections | Where-Object { $_.Action -eq 'Will move' })
-    foreach ($s in @($allSections | Where-Object { $_.Action -like 'Skipped*' })) { Write-Warning -Message "$($s.ComputerName) $($s.File) $($s.Section): $($s.Action)" }
+    foreach ($s in @($allSections | Where-Object { $_.Action -like 'Skipped*' })) { Write-Warning "$($s.ComputerName) $($s.File) $($s.Section): $($s.Action)" }
     $poolAccounts = @($discovered.Results | ForEach-Object { $_.Accounts } | Sort-Object -Unique)
 
-    Write-Host -Object ''
-    Write-Host -Object "Plan for $targetsText" -ForegroundColor Cyan
-    Write-Host -Object "  Key:       $(if ($newKey) { "new $KeySize-bit key in machine key container $ContainerName$(if ($Exportable) { ', exportable' } else { ', not exportable' })" } else { "reuse $ContainerName" })"
-    Write-Host -Object "  Provider:  $ProviderName, registered in machine.config$(if ($SetDefault) { ' and made the default' })"
-    Write-Host -Object "  Sections:  $($toMove.Count) to move"
-    if ($SkipAppPoolAccess) { Write-Host -Object "  Access:    $(if ($grantList.Count) { $grantList -join ', ' } else { 'SYSTEM and Administrators only' })" }
-    else { Write-Host -Object "  Access:    $(if ($poolAccounts.Count) { $poolAccounts -join ', ' } else { 'SYSTEM and Administrators only' })" }
+    Write-Host ''
+    Write-Host "Plan for $targetsText" -ForegroundColor Cyan
+    Write-Host "  Key:       $(if ($newKey) { "new $KeySize-bit key in machine key container $ContainerName$(if ($Exportable) { ', exportable' } else { ', not exportable' })" } else { "reuse $ContainerName" })"
+    Write-Host "  Provider:  $ProviderName, registered in machine.config$(if ($SetDefault) { ' and made the default' })"
+    Write-Host "  Sections:  $($toMove.Count) to move"
+    if ($SkipAppPoolAccess) { Write-Host "  Access:    $(if ($grantList.Count) { $grantList -join ', ' } else { 'SYSTEM and Administrators only' })" }
+    else { Write-Host "  Access:    $(if ($poolAccounts.Count) { $poolAccounts -join ', ' } else { 'SYSTEM and Administrators only' })" }
 
     $action = "Use a $KeySize-bit RSA key ($ContainerName, provider $ProviderName) and move $($toMove.Count) encrypted sections to it"
     if (-not $PSCmdlet.ShouldProcess($targetsText, $action)) { return }
 
     # ---- Phase 2a: put the same key on every server ----
     if ($newKey) {
-        Write-Host -Object "Creating the $KeySize-bit key ..." -ForegroundColor Cyan
+        Write-Host "Creating the $KeySize-bit key ..." -ForegroundColor Cyan
         $gen = New-Object -TypeName System.Security.Cryptography.RSACryptoServiceProvider -ArgumentList $KeySize
         try {
             $gen.PersistKeyInCsp = $false
@@ -360,30 +360,30 @@ end {
         $importOptions = $null
         $importFailed = @($imported.Missing | ForEach-Object { "$_ did not answer." }) + @($imported.Results | Where-Object { $_.Error } | ForEach-Object { "$($_.ComputerName): $($_.Error)" })
         if ($importFailed.Count -gt 0) {
-            foreach ($x in $importFailed) { Write-Warning -Message $x }
+            foreach ($x in $importFailed) { Write-Warning $x }
             $created = @($imported.Results | Where-Object { $_.Created })
             if ($created.Count -gt 0) {
-                Write-Host -Object "Removing the new key container from $(($created | ForEach-Object { $_.ComputerName }) -join ', ') ..." -ForegroundColor Yellow
+                Write-Host "Removing the new key container from $(($created | ForEach-Object { $_.ComputerName }) -join ', ') ..." -ForegroundColor Yellow
                 $removeOptions = $baseOptions.Clone()
                 $removeOptions.Mode = 'RemoveKey'
                 $removed = Invoke-RemoteWorker -ComputerName @($created | ForEach-Object { $_.ComputerName }) -Worker $Worker -Options $removeOptions -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
-                foreach ($r in $removed.Results) { if ($r.Error) { Write-Warning -Message "$($r.ComputerName): $($r.Error). Remove it by hand with: aspnet_regiis -pz $ContainerName" } }
+                foreach ($r in $removed.Results) { if ($r.Error) { Write-Warning "$($r.ComputerName): $($r.Error). Remove it by hand with: aspnet_regiis -pz $ContainerName" } }
             }
             throw 'The key could not be imported on every server. No configuration file was changed.'
         }
     }
 
     # ---- Phase 2b: access, provider registration and the sections ----
-    Write-Host -Object 'Moving the sections ...' -ForegroundColor Cyan
+    Write-Host 'Moving the sections ...' -ForegroundColor Cyan
     $applied = Invoke-Groups -Mode 'Apply'
     $rows = @($applied.Results | ForEach-Object { $_.Sections })
     foreach ($r in $applied.Results) {
         Write-ServerReport -Result $r
-        if ($r.Container -and $r.Container.Exists) { Write-Host -Object "  Key $ContainerName`: $($r.Container.KeySize) bits, readers: $($r.Container.Readers)" }
-        if ($r.BackupFolder) { Write-Host -Object "  Backups: $($r.BackupFolder)" -ForegroundColor DarkGray }
+        if ($r.Container -and $r.Container.Exists) { Write-Host "  Key $ContainerName`: $($r.Container.KeySize) bits, readers: $($r.Container.Readers)" }
+        if ($r.BackupFolder) { Write-Host "  Backups: $($r.BackupFolder)" -ForegroundColor DarkGray }
     }
     $logFile = Write-ResultLog -Path $LogFolder -BaseName 'ConfigRsaKey' -Stamp $stamp -Rows $rows -Property ComputerName, Server, File, Section, Provider, Type, Container, KeySize, NewProvider, Action
-    Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
+    Write-Host "Log: $logFile" -ForegroundColor Cyan
     foreach ($x in @($rows | Sort-Object -Property ComputerName, File, Section)) {
         [pscustomobject]@{
             PSTypeName = 'ServerGuard.ConfigRsaKeyMove'
@@ -395,8 +395,8 @@ end {
     $failed = @($applied.Missing) + @($applied.Results | Where-Object { $_.Error } | ForEach-Object { $_.ComputerName }) +
               @($rows | Where-Object { $_.Action -like 'Error*' -or $_.Action -like 'Not written*' } | ForEach-Object { $_.ComputerName })
     $failed = @($failed | Sort-Object -Unique)
-    Write-Host -Object ''
-    Write-Host -Object "The old key containers and providers were left in place. Remove them once nothing uses them (aspnet_regiis -pz <container>)." -ForegroundColor DarkGray
+    Write-Host ''
+    Write-Host "The old key containers and providers were left in place. Remove them once nothing uses them (aspnet_regiis -pz <container>)." -ForegroundColor DarkGray
     if ($failed.Count -gt 0) {
         throw "The switch did not complete on: $($failed -join ', '). Fix the cause and run the same command again. The key on the servers is reused and sections already moved are skipped."
     }

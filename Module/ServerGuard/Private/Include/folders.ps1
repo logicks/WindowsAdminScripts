@@ -5,7 +5,7 @@
         # .NET resolves a relative path from the process folder, not the PowerShell location, so resolve it here.
         if (-not [IO.Path]::IsPathRooted($Path)) { $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) }
         try { $entries = (New-Object -TypeName System.IO.DirectoryInfo -ArgumentList $Path).GetFileSystemInfos() }
-        catch { Write-Verbose -Message "Skipped $Path ($($_.Exception.Message))"; return $null }
+        catch { Write-Verbose "Skipped $Path ($($_.Exception.Message))"; return $null }
         $files = New-Object -TypeName 'System.Collections.Generic.List[System.IO.FileInfo]'
         $folders = New-Object -TypeName 'System.Collections.Generic.List[string]'
         foreach ($e in $entries) {

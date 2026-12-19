@@ -268,7 +268,7 @@ begin {
                     $done[$proj.DirectoryName] = $true
                     Out-Result -Kind 'Project' -Item $proj.FullName -Name $proj.BaseName -Tfm $tfm -Style $style -Findings $f
                 }
-                catch { Write-Warning -Message "${computer}: could not read $($proj.FullName) ($($_.Exception.GetBaseException().Message))" }
+                catch { Write-Warning "${computer}: could not read $($proj.FullName) ($($_.Exception.GetBaseException().Message))" }
             }
             if ($projects.Count -gt 0) { continue }
 
@@ -310,7 +310,7 @@ begin {
                     $done[$dir] = $true
                     Out-Result -Kind 'WebApp' -Item $dir -Name (Split-Path -Path $dir -Leaf) -Tfm $tfm -Style '' -Findings $f
                 }
-                catch { Write-Warning -Message "${computer}: could not read $($webConfig.FullName) ($($_.Exception.GetBaseException().Message))" }
+                catch { Write-Warning "${computer}: could not read $($webConfig.FullName) ($($_.Exception.GetBaseException().Message))" }
                 continue
             }
 
@@ -339,7 +339,7 @@ begin {
                     }
                     Out-Result -Kind 'App' -Item $exe -Name ([IO.Path]::GetFileNameWithoutExtension($exe)) -Tfm $tfm -Style '' -Findings $f
                 }
-                catch { Write-Warning -Message "${computer}: could not read $($cfg.FullName) ($($_.Exception.GetBaseException().Message))" }
+                catch { Write-Warning "${computer}: could not read $($cfg.FullName) ($($_.Exception.GetBaseException().Message))" }
             }
             # A project or web app was handled above with its whole tree. Anything else: keep looking further down.
             foreach ($d in $folder.Folders) { $stack.Push($d) }

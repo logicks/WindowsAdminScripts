@@ -126,10 +126,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -177,9 +177,9 @@ function Invoke-Parallel {
         foreach ($r in $runs) {
             $output = $null
             try { $output = $r.PowerShell.EndInvoke($r.Handle) }
-            catch { Write-Error -Message $_.Exception.GetBaseException().Message -ErrorAction Continue }
-            foreach ($v in $r.PowerShell.Streams.Verbose) { Write-Verbose -Message $v.Message }
-            foreach ($w in $r.PowerShell.Streams.Warning) { Write-Warning -Message $w.Message }
+            catch { Write-Error $_.Exception.GetBaseException().Message -ErrorAction Continue }
+            foreach ($v in $r.PowerShell.Streams.Verbose) { Write-Verbose $v.Message }
+            foreach ($w in $r.PowerShell.Streams.Warning) { Write-Warning $w.Message }
             foreach ($e in $r.PowerShell.Streams.Error) { Write-Error -ErrorRecord $e -ErrorAction Continue }
             if ($output) { foreach ($o in $output) { $o } }
         }
@@ -283,7 +283,7 @@ $OutputFormats = @{
         }
         foreach ($d in $domains) {
             try { foreach ($dc in @($d.DomainControllers)) { $dc.Name } }
-            catch { Write-Warning -Message "Could not list the domain controllers of $($d.Name): $($_.Exception.GetBaseException().Message)" }
+            catch { Write-Warning "Could not list the domain controllers of $($d.Name): $($_.Exception.GetBaseException().Message)" }
         }
     }
 
@@ -483,7 +483,7 @@ $OutputFormats = @{
             # returns, so an alias such as ldap.contoso.com that points at a DC isn't flagged by mistake.
             $namesToMatch = New-Object -TypeName 'System.Collections.Generic.List[string]'
             if ($Server.Contains('.')) { $namesToMatch.Add($Server.TrimEnd('.')) }
-            try { $namesToMatch.Add([System.Net.Dns]::GetHostEntry($Server).HostName) } catch { Write-Verbose -Message "Could not resolve $Server ($($_.Exception.GetBaseException().Message))." }
+            try { $namesToMatch.Add([System.Net.Dns]::GetHostEntry($Server).HostName) } catch { Write-Verbose "Could not resolve $Server ($($_.Exception.GetBaseException().Message))." }
             if ($namesToMatch.Count -eq 0) { $namesToMatch.Add($Server) }
             $fqdn = $namesToMatch[0]
             $isAddress = $false
@@ -506,7 +506,7 @@ $OutputFormats = @{
                 $f.Add(@('High', "No LDAPS on port $PortNumber. $why"))
             }
             else {
-                if ($tls.Error) { Write-Verbose -Message "$($Server):$PortNumber handshake ended with: $($tls.Error)" }
+                if ($tls.Error) { Write-Verbose "$($Server):$PortNumber handshake ended with: $($tls.Error)" }
                 $now = Get-Date
                 $row.Certificate = $cert
                 $row.Thumbprint = $cert.Thumbprint
@@ -559,7 +559,7 @@ $OutputFormats = @{
             return $row
         }
 
-        Write-Verbose -Message "Checking $($Options['Server']):$($Options['Port'])"
+        Write-Verbose "Checking $($Options['Server']):$($Options['Port'])"
         Test-LdapsServer -Server $Options['Server'] -PortNumber ([int]$Options['Port'])
     }
     #endregion
@@ -599,8 +599,8 @@ end {
         catch {
             throw "Could not find the domain controllers ($($_.Exception.GetBaseException().Message)). Run the script on a domain-joined machine or use -ComputerName."
         }
-        if ($names.Count -eq 0) { Write-Warning -Message 'No domain controllers were found.'; return }
-        Write-Verbose -Message "Found $($names.Count) domain controllers."
+        if ($names.Count -eq 0) { Write-Warning 'No domain controllers were found.'; return }
+        Write-Verbose "Found $($names.Count) domain controllers."
         foreach ($name in $names) { Add-Check -Server $name }
     }
 

@@ -431,7 +431,7 @@ end {
     }
 
     $checking = if ($targets.Count -gt 0) { $targets -join ', ' } else { "$env:COMPUTERNAME (local)" }
-    Write-Verbose -Message "Checking $checking"
+    Write-Verbose "Checking $checking"
     $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
     $run = Invoke-RemoteWorker -Worker $Worker -Options @{} -ComputerName $targets.ToArray() @remoting
     $results = $run.Results
@@ -440,8 +440,8 @@ end {
     $all = New-Object -TypeName 'System.Collections.Generic.List[object]'
     foreach ($r in $results) {
         $server = $r.ComputerName
-        if ($r.Error) { Write-Warning -Message "$($server): $($r.Error)" }
-        foreach ($w in $r.Warnings) { Write-Warning -Message "$($server): $w" }
+        if ($r.Error) { Write-Warning "$($server): $($r.Error)" }
+        foreach ($w in $r.Warnings) { Write-Warning "$($server): $w" }
         foreach ($x in $r.Rows) {
             $finding = [pscustomobject]@{
                 PSTypeName     = $typeName
@@ -457,7 +457,7 @@ end {
             $finding
         }
     }
-    foreach ($m in $missing) { Write-Warning -Message "$m did not answer." }
+    foreach ($m in $missing) { Write-Warning "$m did not answer." }
 
     $failedServers = @($missing) + @($results | Where-Object { $_.Error } | ForEach-Object { $_.ComputerName })
     if ($failedServers.Count -gt 0) { throw "The check did not finish on: $($failedServers -join ', ')." }

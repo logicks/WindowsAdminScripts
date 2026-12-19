@@ -103,7 +103,7 @@ begin {
         $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
         $isAdmin = (New-Object -TypeName System.Security.Principal.WindowsPrincipal -ArgumentList @(, $identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
         $folders = New-Object -TypeName 'System.Collections.Generic.List[string]'
-        if (-not $isAdmin) { Write-Warning -Message "${computer}: the session for '$($identity.Name)' is not elevated, so only the -Path folders are cleaned." }
+        if (-not $isAdmin) { Write-Warning "${computer}: the session for '$($identity.Name)' is not elevated, so only the -Path folders are cleaned." }
         foreach ($fw in @(if ($isAdmin) { 'Framework', 'Framework64' })) {
             foreach ($ver in @('v4.0.30319', 'v2.0.50727')) {
                 $folders.Add((Join-Path -Path $env:windir -ChildPath "Microsoft.NET\$fw\$ver\Temporary ASP.NET Files"))
@@ -116,7 +116,7 @@ begin {
                         $c = $x.SelectSingleNode('/configuration/system.web/compilation[@tempDirectory]')
                         if ($c) { $folders.Add([Environment]::ExpandEnvironmentVariables($c.GetAttribute('tempDirectory'))) }
                     }
-                    catch { Write-Warning -Message "${computer}: could not read $rootConfig ($($_.Exception.GetBaseException().Message))." }
+                    catch { Write-Warning "${computer}: could not read $rootConfig ($($_.Exception.GetBaseException().Message))." }
                 }
             }
         }
@@ -206,7 +206,7 @@ end {
     if ($rows.Count -gt 0) {
         $logFile = Write-ResultLog -Path $LogFolder -BaseName 'AspNetTempFiles' -Stamp (Get-Date -Format 'yyyyMMdd-HHmmss') -Rows $rows.ToArray() `
             -Property 'ComputerName', 'Folder', 'Files', 'SizeMB', 'OldFiles', 'OldSizeMB', 'Deleted', 'Failed', 'FreedMB', 'Status'
-        Write-Verbose -Message "Log written to $logFile"
-        if (@($rows | Where-Object { $_.Failed -gt 0 }).Count -gt 0) { Write-Warning -Message 'Some files were in use and were not deleted. Recycle the app pools and run the script again to remove them.' }
+        Write-Verbose "Log written to $logFile"
+        if (@($rows | Where-Object { $_.Failed -gt 0 }).Count -gt 0) { Write-Warning 'Some files were in use and were not deleted. Recycle the app pools and run the script again to remove them.' }
     }
 }

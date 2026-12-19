@@ -81,9 +81,9 @@ process {
 end {
     if (-not $accepted) { return }
     $result = Invoke-RemoteWorker -ComputerName @($computers | Select-Object -Unique) -Worker $Worker -Options @{ Mode = 'ListBackups' } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
-    foreach ($m in $result.Missing) { Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
+    foreach ($m in $result.Missing) { Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
     foreach ($r in $result.Results) {
-        if ($r.Error) { Write-Error -Message "$($r.ComputerName): $($r.Error)$(if (-not $r.IsAdmin) { ' The backups can only be read by administrators.' })" -ErrorAction $callerErrorAction; continue }
+        if ($r.Error) { Write-Error "$($r.ComputerName): $($r.Error)$(if (-not $r.IsAdmin) { ' The backups can only be read by administrators.' })" -ErrorAction $callerErrorAction; continue }
         foreach ($b in @($r.Elements | Sort-Object -Property Run)) {
             if ($Run -and -not @($Run | Where-Object { $b.Run -like $_ }).Count) { continue }
             [pscustomobject]@{

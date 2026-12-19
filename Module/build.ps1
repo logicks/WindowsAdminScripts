@@ -151,7 +151,7 @@ foreach ($file in $publicFiles) {
     $target = Join-Path -Path $repoRoot -ChildPath "$category\$name\$name.ps1"
     $current = if (Test-Path -LiteralPath $target -PathType Leaf) { ConvertTo-Crlf -Text ([IO.File]::ReadAllText($target)) } else { $null }
     if ($current -ceq $output) {
-        Write-Host -Object "Up to date: $category\$name\$name.ps1"
+        Write-Host "Up to date: $category\$name\$name.ps1"
         continue
     }
     if ($Check) {
@@ -161,10 +161,10 @@ foreach ($file in $publicFiles) {
     $folder = Split-Path -Path $target -Parent
     if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
     [IO.File]::WriteAllText($target, $output, (New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false))
-    Write-Host -Object "Built: $category\$name\$name.ps1" -ForegroundColor Green
+    Write-Host "Built: $category\$name\$name.ps1" -ForegroundColor Green
 }
 
 if ($problems.Count -gt 0) {
-    foreach ($p in $problems) { Write-Host -Object $p -ForegroundColor Red }
+    foreach ($p in $problems) { Write-Host $p -ForegroundColor Red }
     throw "The build check failed with $($problems.Count) problem(s)."
 }

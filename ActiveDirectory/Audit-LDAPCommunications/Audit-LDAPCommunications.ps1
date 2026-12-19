@@ -199,10 +199,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -602,7 +602,7 @@ function Invoke-LdapAudit {
         [string[]]($fieldNames | ForEach-Object { "Event/EventData/Data[@Name='$_']" }))
 
     if ($IsLiveLog) {
-        Write-Warning -Message "Querying a live event log may be significantly slower than using a pre-exported .evtx file, particularly on busy domain controllers where the log is large and actively being written to."
+        Write-Warning "Querying a live event log may be significantly slower than using a pre-exported .evtx file, particularly on busy domain controllers where the log is large and actively being written to."
         $pathType = [System.Diagnostics.Eventing.Reader.PathType]::LogName
     }
     else {
@@ -680,10 +680,10 @@ function Invoke-LdapAudit {
         $selector.Dispose()
     }
 
-    Write-Verbose -Message "Events matched (after port filter): $eventCount"
+    Write-Verbose "Events matched (after port filter): $eventCount"
 
     if ($skippedCount -gt 0) {
-        Write-Warning -Message "$skippedCount event(s) were skipped because they did not contain $($fieldNames -join ', ') data."
+        Write-Warning "$skippedCount event(s) were skipped because they did not contain $($fieldNames -join ', ') data."
     }
 
     # Apply subnet filter to produce the set of client IPs.
@@ -701,7 +701,7 @@ function Invoke-LdapAudit {
         }
     }
 
-    Write-Verbose -Message "Unique client IPs after subnet filter: $($clientIPs.Count)"
+    Write-Verbose "Unique client IPs after subnet filter: $($clientIPs.Count)"
 
     # Identify active DCs (communicated with at least one client IP)
     $activeDcIPs = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -758,49 +758,49 @@ function Write-LdapAuditReport {
         }
         else { 'all ports' }
 
-        Write-Host -Object ''
-        Write-Host -Object $hr -ForegroundColor DarkCyan
-        Write-Host -Object ('  LDAP Communications Audit  {0}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm')) -ForegroundColor Cyan
-        Write-Host -Object $hr -ForegroundColor DarkCyan
-        Write-Host -Object ('  Log Source    : {0}' -f $AuditResult.EventLogPath)
-        Write-Host -Object ('  Filter Mode   : {0}' -f $AuditResult.SubnetFilterMode)
-        Write-Host -Object ('  Ports Scoped  : {0}' -f $portsLabel)
-        Write-Host -Object ('  Events Parsed : {0:N0}' -f $AuditResult.EventsProcessed)
+        Write-Host ''
+        Write-Host $hr -ForegroundColor DarkCyan
+        Write-Host ('  LDAP Communications Audit  {0}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm')) -ForegroundColor Cyan
+        Write-Host $hr -ForegroundColor DarkCyan
+        Write-Host ('  Log Source    : {0}' -f $AuditResult.EventLogPath)
+        Write-Host ('  Filter Mode   : {0}' -f $AuditResult.SubnetFilterMode)
+        Write-Host ('  Ports Scoped  : {0}' -f $portsLabel)
+        Write-Host ('  Events Parsed : {0:N0}' -f $AuditResult.EventsProcessed)
 
         # Client IPs section
-        Write-Host -Object ''
-        Write-Host -Object $hr -ForegroundColor DarkCyan
-        Write-Host -Object ('  Client IPs on port {0}  [{1} unique addresses]' -f $portsLabel, $AuditResult.ClientIPCount) -ForegroundColor Yellow
-        Write-Host -Object $hr -ForegroundColor DarkCyan
+        Write-Host ''
+        Write-Host $hr -ForegroundColor DarkCyan
+        Write-Host ('  Client IPs on port {0}  [{1} unique addresses]' -f $portsLabel, $AuditResult.ClientIPCount) -ForegroundColor Yellow
+        Write-Host $hr -ForegroundColor DarkCyan
 
         if ($AuditResult.ClientIPCount -gt 0) {
-            $AuditResult.ClientIPs | ForEach-Object { Write-Host -Object ('    {0}' -f $_) }
+            $AuditResult.ClientIPs | ForEach-Object { Write-Host ('    {0}' -f $_) }
         }
         else {
-            Write-Host -Object '    (no client IPs matched the filter criteria)' -ForegroundColor DarkGray
+            Write-Host '    (no client IPs matched the filter criteria)' -ForegroundColor DarkGray
         }
 
         # DC status section
-        Write-Host -Object ''
-        Write-Host -Object $hr -ForegroundColor DarkCyan
+        Write-Host ''
+        Write-Host $hr -ForegroundColor DarkCyan
         $dcStatusColor = if ($AuditResult.InactiveDcCount -gt 0) { 'Red' } else { 'Green' }
-        Write-Host -Object (
+        Write-Host (
             '  DCs with NO observed LDAPS/{0} traffic  [{1} of {2} monitored DCs]' -f
             $portsLabel, $AuditResult.InactiveDcCount, $AuditResult.TotalDcCount
         ) -ForegroundColor $dcStatusColor
-        Write-Host -Object $hr -ForegroundColor DarkCyan
+        Write-Host $hr -ForegroundColor DarkCyan
 
         if ($AuditResult.InactiveDcCount -gt 0) {
             $AuditResult.InactiveDcs | ForEach-Object {
-                Write-Host -Object ('    {0}' -f $_) -ForegroundColor Red
+                Write-Host ('    {0}' -f $_) -ForegroundColor Red
             }
         }
         else {
-            Write-Host -Object '    All monitored DCs observed handling secure LDAP traffic.' -ForegroundColor Green
+            Write-Host '    All monitored DCs observed handling secure LDAP traffic.' -ForegroundColor Green
         }
 
-        Write-Host -Object $hr -ForegroundColor DarkCyan
-        Write-Host -Object ''
+        Write-Host $hr -ForegroundColor DarkCyan
+        Write-Host ''
     }
 }
 
@@ -826,7 +826,7 @@ if (-not $dcIpList) {
     throw "No DC IP addresses found in '$ExcludedIPPath'. Add one domain controller IP per line."
 }
 
-Write-Verbose -Message "DC IPs loaded: $($dcIpList.Count) entries from '$ExcludedIPPath'"
+Write-Verbose "DC IPs loaded: $($dcIpList.Count) entries from '$ExcludedIPPath'"
 
 # Parse the subnet file into network descriptors (ranges are not expanded)
 if ($PSCmdlet.ParameterSetName -eq 'IncludedSubnet') {
@@ -840,7 +840,7 @@ else {
     $subnetParam    = 'ExcludedSubnetPath'
 }
 
-Write-Verbose -Message "Subnet mode: $filterMode  ('$subnetFilePath')"
+Write-Verbose "Subnet mode: $filterMode  ('$subnetFilePath')"
 
 $subnets = [System.Collections.Generic.List[object]]::new()
 foreach ($line in (Read-ListFile -FilePath $subnetFilePath -ParameterName $subnetParam)) {
@@ -852,7 +852,7 @@ foreach ($line in (Read-ListFile -FilePath $subnetFilePath -ParameterName $subne
     }
 }
 
-Write-Verbose -Message "Subnets loaded: $($subnets.Count)"
+Write-Verbose "Subnets loaded: $($subnets.Count)"
 
 # Filter the event ID and the ports in the query itself, so the event log service
 # skips everything else. The service rejects queries with more than about 20 terms,
@@ -866,12 +866,12 @@ if ($uniquePorts.Count -gt 0 -and $uniquePorts.Count -le $maxPortsInQuery) {
 }
 else {
     if ($uniquePorts.Count -gt $maxPortsInQuery) {
-        Write-Verbose -Message "More than $maxPortsInQuery ports given; ports will be checked per event instead of in the query."
+        Write-Verbose "More than $maxPortsInQuery ports given; ports will be checked per event instead of in the query."
     }
     $filterXPath = "*[System[EventID=$EventId]]"
 }
 
-Write-Verbose -Message "Event log query: $filterXPath"
+Write-Verbose "Event log query: $filterXPath"
 
 # Compute (pure data, no formatting)
 $auditParams = @{
@@ -886,7 +886,7 @@ $auditParams = @{
 }
 
 if ($NoQueryFilter) {
-    Write-Verbose -Message 'Reading every event and filtering in the script (-NoQueryFilter).'
+    Write-Verbose 'Reading every event and filtering in the script (-NoQueryFilter).'
     $auditResult = Invoke-LdapAudit @auditParams -FilterXPath '*' -FilterInScript
 }
 else {
@@ -896,13 +896,13 @@ else {
     # looks the same as a log with no matching events. For a file, read it again and
     # filter in the script before reporting that nothing was found.
     if ($auditResult.EventsProcessed -eq 0 -and -not $isLiveLog) {
-        Write-Warning -Message "The filtered query found no events in '$logSource'. Reading every event in the file and filtering in the script instead. This takes longer."
+        Write-Warning "The filtered query found no events in '$logSource'. Reading every event in the file and filtering in the script instead. This takes longer."
         $auditResult = Invoke-LdapAudit @auditParams -FilterXPath '*' -FilterInScript
     }
 }
 
 if ($auditResult.EventsProcessed -eq 0) {
-    Write-Warning -Message "No events matching event ID $EventId on the LDAPS ports were found in '$logSource'."
+    Write-Warning "No events matching event ID $EventId on the LDAPS ports were found in '$logSource'."
 }
 
 # Format and display (suppressed when -PassThru is set)

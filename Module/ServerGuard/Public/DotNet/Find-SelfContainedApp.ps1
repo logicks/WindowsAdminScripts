@@ -197,7 +197,7 @@ begin {
                 return [pscustomobject]@{ Version = "$major.$minor"; Config = $config; HasRuntime = $hasRuntime }
             }
             catch {
-                Write-Verbose -Message "Could not read $($File.FullName) ($($_.Exception.Message))"
+                Write-Verbose "Could not read $($File.FullName) ($($_.Exception.Message))"
                 return $null
             }
             finally { if ($fs) { $fs.Dispose() } }
@@ -228,7 +228,7 @@ begin {
 
                 if ($file.Name -like '*.runtimeconfig.json') {
                     try { $cfg = Read-RuntimeConfig -Json ([IO.File]::ReadAllText($file.FullName)) }
-                    catch { Write-Verbose -Message "Could not read $($file.FullName) ($($_.Exception.Message))"; continue }
+                    catch { Write-Verbose "Could not read $($file.FullName) ($($_.Exception.Message))"; continue }
                     if ($cfg -and $cfg.Included.Count -gt 0) {
                         foreach ($f in $cfg.Included) { New-Result -App $file -Kind 'SelfContained' -Framework $f -Tfm $cfg.Tfm -BundleVersion '' }
                     }

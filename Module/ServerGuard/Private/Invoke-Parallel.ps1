@@ -39,9 +39,9 @@ function Invoke-Parallel {
         foreach ($r in $runs) {
             $output = $null
             try { $output = $r.PowerShell.EndInvoke($r.Handle) }
-            catch { Write-Error -Message $_.Exception.GetBaseException().Message -ErrorAction Continue }
-            foreach ($v in $r.PowerShell.Streams.Verbose) { Write-Verbose -Message $v.Message }
-            foreach ($w in $r.PowerShell.Streams.Warning) { Write-Warning -Message $w.Message }
+            catch { Write-Error $_.Exception.GetBaseException().Message -ErrorAction Continue }
+            foreach ($v in $r.PowerShell.Streams.Verbose) { Write-Verbose $v.Message }
+            foreach ($w in $r.PowerShell.Streams.Warning) { Write-Warning $w.Message }
             foreach ($e in $r.PowerShell.Streams.Error) { Write-Error -ErrorRecord $e -ErrorAction Continue }
             if ($output) { foreach ($o in $output) { $o } }
         }

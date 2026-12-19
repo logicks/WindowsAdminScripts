@@ -242,7 +242,7 @@ begin {
                         }
                     }
                 }
-                catch { Write-Warning -Message "${computer}: could not read $($webConfig.FullName) ($($_.Exception.GetBaseException().Message))" }
+                catch { Write-Warning "${computer}: could not read $($webConfig.FullName) ($($_.Exception.GetBaseException().Message))" }
             }
             $sep = [IO.Path]::DirectorySeparatorChar
             foreach ($u in $units) {
@@ -281,7 +281,7 @@ begin {
                     Add-Flat -Node (ConvertFrom-JsonText -Text ([IO.File]::ReadAllText($jf.FullName))) -Prefix '' -Into $flat -Source $jf.FullName
                     $parsed[$jf.Name.ToLowerInvariant()] = $flat
                 }
-                catch { Write-Warning -Message "${computer}: could not read $($jf.FullName) ($($_.Exception.GetBaseException().Message))"; continue }
+                catch { Write-Warning "${computer}: could not read $($jf.FullName) ($($_.Exception.GetBaseException().Message))"; continue }
                 foreach ($k in $flat.Keys) {
                     $v = $flat[$k].Value
                     if (-not $v) { continue }

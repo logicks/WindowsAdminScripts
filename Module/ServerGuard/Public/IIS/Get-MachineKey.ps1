@@ -101,10 +101,10 @@ end {
         $paths = @($targets[$g.Group[0]])
         $options = @{ Mode = 'Discover'; KeyMap = @{}; SkipIds = @(); GenerateMissing = $false; Path = $paths; IncludeAutoGenerate = $true; Stamp = ''; RestartIIS = $false }
         $run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
-        foreach ($m in $run.Missing) { Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
+        foreach ($m in $run.Missing) { Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
         foreach ($r in $run.Results) {
-            if ($r.Error) { Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
-            foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.ComputerName): $w" } }
+            if ($r.Error) { Write-Error "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
+            foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning "$($r.ComputerName): $w" } }
             foreach ($e in @($r.Elements | Sort-Object -Property File, Location)) {
                 # The worker marks every element it could read as one it would rotate. Anything else is a note.
                 $note = if ($e.Action -eq 'Will rotate') { '' } else { $e.Action -replace '^(Skipped|Not changed): ', '' }

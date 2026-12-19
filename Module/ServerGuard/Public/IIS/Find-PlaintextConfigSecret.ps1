@@ -358,11 +358,11 @@ end {
         $computers = @($g.Group | Where-Object { $_ })
         $options = @{ Path = @($targets[$g.Group[0]]); ExcludeJson = [bool]$ExcludeJson }
         $run = Invoke-RemoteWorker -ComputerName $computers -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
-        foreach ($m in $run.Missing) { $failed.Add($m); Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
+        foreach ($m in $run.Missing) { $failed.Add($m); Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
         foreach ($r in $run.Results) {
-            foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.ComputerName): $w" } }
-            if ($r.Error) { $failed.Add($r.ComputerName); Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
-            Write-Verbose -Message "$($r.ComputerName): $($r.FilesSearched) files searched."
+            foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning "$($r.ComputerName): $w" } }
+            if ($r.Error) { $failed.Add($r.ComputerName); Write-Error "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
+            Write-Verbose "$($r.ComputerName): $($r.FilesSearched) files searched."
             foreach ($x in @($r.Findings | Sort-Object -Property @{ Expression = { if ($_.Severity -eq 'High') { 0 } else { 1 } } }, File, Where)) {
                 $found++
                 [pscustomobject]@{

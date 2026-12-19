@@ -800,22 +800,22 @@ function New-OutputRow {
 Update-TypeData -TypeName $OutputTypeName -DefaultDisplayPropertySet TemplateDisplayName, CertificationAuthority, Issued, ValidityPeriod -Force
 
 # Step 1: Load template lookup tables from AD
-Write-Verbose -Message 'Loading certificate templates from Active Directory...'
+Write-Verbose 'Loading certificate templates from Active Directory...'
 $configContext = Get-ConfigurationNamingContext
 $oidLookup, $cnLookup = Get-CertificateTemplatesFromAD -ConfigContext $configContext
 
 $enrollmentServices = @()
 if ($IncludeUnused) {
-    Write-Verbose -Message 'Loading published templates for each CA from Active Directory...'
+    Write-Verbose 'Loading published templates for each CA from Active Directory...'
     $enrollmentServices = @(Get-EnrollmentServicesFromAD -ConfigContext $configContext)
 }
 
 # Step 2: Resolve CA config strings
 if ($CAConfig -eq 'All') {
-    Write-Verbose -Message 'Enumerating all enterprise CAs...'
+    Write-Verbose 'Enumerating all enterprise CAs...'
     $caConfigStrings = Get-EnterpriseCAConfigStrings
     if ($caConfigStrings.Count -eq 0) {
-        Write-Warning -Message 'No CAs found in the enterprise. Falling back to the default CA.'
+        Write-Warning 'No CAs found in the enterprise. Falling back to the default CA.'
         $caConfigStrings = @(Get-SingleCAConfigString -Constant $CAConfigMap['Default'])
     }
 }
@@ -823,7 +823,7 @@ elseif ($CAConfig -eq 'Prompt') {
     if (-not (Get-Command -Name Out-GridView -ErrorAction SilentlyContinue)) {
         throw 'CAConfig Prompt needs Out-GridView, which is not available in this session (for example on Server Core). Use -CAConfig All or Default instead.'
     }
-    Write-Verbose -Message 'Enumerating enterprise CAs for selection...'
+    Write-Verbose 'Enumerating enterprise CAs for selection...'
     $allConfigs = Get-EnterpriseCAConfigStrings
     $caItems = $allConfigs | ForEach-Object {
         $parts = $_.Split('\')
@@ -863,7 +863,7 @@ foreach ($configString in $caConfigStrings) {
     try {
         do {
             Write-Progress -Id 1 -Activity $activity -Status "$totalRows certificates read"
-            Write-Verbose -Message ("{0}: reading page after RequestID {1}" -f $configString, $pageCursor)
+            Write-Verbose ("{0}: reading page after RequestID {1}" -f $configString, $pageCursor)
 
             $page = Invoke-CaViewPage -ConfigString $configString -CountTable $counts `
                 -RequestCursor $pageCursor -PageSize $PageSize `
@@ -875,7 +875,7 @@ foreach ($configString in $caConfigStrings) {
             $pageCursor = $page.LastRequestId
         } while ($page.RowsRead -eq $PageSize)
 
-        Write-Verbose -Message ("{0}: {1} valid certificates" -f $configString, $totalRows)
+        Write-Verbose ("{0}: {1} valid certificates" -f $configString, $totalRows)
         $caResults.Add([PSCustomObject]@{
             ConfigString = $configString
             CAName       = $caName
@@ -884,7 +884,7 @@ foreach ($configString in $caConfigStrings) {
         })
     }
     catch {
-        Write-Warning -Message ("Skipping CA {0}: {1}" -f $configString, $_.Exception.Message)
+        Write-Warning ("Skipping CA {0}: {1}" -f $configString, $_.Exception.Message)
         $failedCAs.Add($configString)
     }
 }
@@ -905,7 +905,7 @@ foreach ($ca in $caResults) {
     if ($IncludeUnused) {
         $service = Find-EnrollmentService -Services $enrollmentServices -ComputerName $ca.ComputerName -CAName $ca.CAName
         if ($null -eq $service) {
-            Write-Warning -Message ("Could not find {0} in AD Enrollment Services, so its unused templates are not listed." -f $ca.ConfigString)
+            Write-Warning ("Could not find {0} in AD Enrollment Services, so its unused templates are not listed." -f $ca.ConfigString)
             continue
         }
         foreach ($name in $service.Templates) {
@@ -920,17 +920,17 @@ foreach ($ca in $caResults) {
 $output = @($output | Sort-Object -Property CertificationAuthority, @{ Expression = 'Issued'; Descending = $true }, TemplateDisplayName)
 
 if ($failedCAs.Count -gt 0) {
-    Write-Warning -Message ("{0} of {1} CA(s) could not be queried: {2}" -f $failedCAs.Count, @($caConfigStrings).Count, ($failedCAs -join ', '))
+    Write-Warning ("{0} of {1} CA(s) could not be queried: {2}" -f $failedCAs.Count, @($caConfigStrings).Count, ($failedCAs -join ', '))
 }
 if ($output.Count -eq 0) {
-    Write-Warning -Message 'No matching certificates were found.'
+    Write-Warning 'No matching certificates were found.'
 }
 
 # Step 5: Export and/or emit to pipeline
 if ($ExportPath) {
     $ext      = [System.IO.Path]::GetExtension($ExportPath).ToLower()
     $fullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ExportPath)
-    Write-Verbose -Message "Exporting results to: $fullPath"
+    Write-Verbose "Exporting results to: $fullPath"
 
     # Write UTF-8 with a BOM in both PowerShell 5.1 and 7, so Excel reads it correctly
     $utf8Bom = New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $true
@@ -948,7 +948,7 @@ if ($ExportPath) {
         }
     }
 
-    Write-Host -Object ("Exported {0} row(s) to {1}" -f $output.Count, $fullPath)
+    Write-Host ("Exported {0} row(s) to {1}" -f $output.Count, $fullPath)
 }
 
 if (-not $ExportPath -or $PassThru) {

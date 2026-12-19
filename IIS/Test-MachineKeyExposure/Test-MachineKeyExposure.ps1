@@ -134,10 +134,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -227,7 +227,7 @@ function Invoke-RemoteWorker {
         foreach ($e in @($icmErrors)) {
             $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
             $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
-            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+            if (-not $ReturnErrors) { Write-Warning "Remoting error: $($e.Exception.Message)" }
         }
         foreach ($r in $answers) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
@@ -461,7 +461,7 @@ $Worker = {
         # .NET resolves a relative path from the process folder, not the PowerShell location, so resolve it here.
         if (-not [IO.Path]::IsPathRooted($Path)) { $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) }
         try { $entries = (New-Object -TypeName System.IO.DirectoryInfo -ArgumentList $Path).GetFileSystemInfos() }
-        catch { Write-Verbose -Message "Skipped $Path ($($_.Exception.Message))"; return $null }
+        catch { Write-Verbose "Skipped $Path ($($_.Exception.Message))"; return $null }
         $files = New-Object -TypeName 'System.Collections.Generic.List[System.IO.FileInfo]'
         $folders = New-Object -TypeName 'System.Collections.Generic.List[string]'
         foreach ($e in $entries) {
@@ -1029,10 +1029,10 @@ end {
     if ($elements.Count -eq 0 -and -not ($MyInvocation.ExpectingInput -and $computers.Count -eq 0)) {
         $options = @{ Mode = 'Discover'; KeyMap = @{}; SkipIds = @(); GenerateMissing = $false; Path = $Path; IncludeAutoGenerate = $true; Stamp = ''; RestartIIS = $false }
         $run = Invoke-RemoteWorker -ComputerName @($computers | Select-Object -Unique) -Worker $Worker -Options $options -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
-        foreach ($m in $run.Missing) { Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction; $failedServers.Add($m) }
+        foreach ($m in $run.Missing) { Write-Error "$m did not answer." -ErrorAction $callerErrorAction; $failedServers.Add($m) }
         foreach ($r in $run.Results) {
-            if ($r.Error) { Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; $failedServers.Add($r.ComputerName); continue }
-            foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.ComputerName): $w" } }
+            if ($r.Error) { Write-Error "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; $failedServers.Add($r.ComputerName); continue }
+            foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning "$($r.ComputerName): $w" } }
             foreach ($e in @($r.Elements | Sort-Object -Property File, Location)) {
                 $note = if ($e.Action -eq 'Will rotate') { '' } else { $e.Action -replace '^(Skipped|Not changed): ', '' }
                 $elements.Add([pscustomobject]@{
@@ -1052,7 +1052,7 @@ end {
         $csvText = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $HashListPath).ProviderPath)
     }
     else {
-        Write-Verbose -Message "Downloading the hash list from $HashListUri"
+        Write-Verbose "Downloading the hash list from $HashListUri"
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         try { $csvText = (Invoke-WebRequest -Uri $HashListUri -UseBasicParsing).Content }
         catch { throw "The hash list could not be downloaded ($($_.Exception.Message)). Download MachineKeys.csv yourself and use -HashListPath." }
@@ -1060,7 +1060,7 @@ end {
     }
     $hashes = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, [string[]]@([regex]::Matches($csvText, '\b[0-9A-Fa-f]{64}\b') | ForEach-Object { $_.Value.ToLowerInvariant() }))
     if ($hashes.Count -lt 100) { throw "The hash list has only $($hashes.Count) hashes. Check that it is Microsoft's MachineKeys.csv." }
-    Write-Verbose -Message "The hash list has $($hashes.Count) key hashes."
+    Write-Verbose "The hash list has $($hashes.Count) key hashes."
 
     $exposed = 0
     foreach ($e in $elements) {
@@ -1071,7 +1071,7 @@ end {
         $result = if ($which.Count -gt 0) { 'DISCLOSED' } elseif ($checked) { 'Not on the list' } elseif ($e.KeyType -eq 'AutoGenerate') { 'AutoGenerate (not on the list)' } else { "Not checked$(if ($e.Note) { ": $($e.Note)" })" }
         if ($which.Count -gt 0) {
             $exposed++
-            Write-Warning -Message "$($e.ComputerName): the $($which -join ' and ') in $($e.File) ($($e.Location)) is on Microsoft's list of public keys."
+            Write-Warning "$($e.ComputerName): the $($which -join ' and ') in $($e.File) ($($e.Location)) is on Microsoft's list of public keys."
         }
         $o = [pscustomobject]@{
             PSTypeName = 'ServerGuard.MachineKeyExposure'
@@ -1081,7 +1081,7 @@ end {
         }
         $o
     }
-    if ($exposed -gt 0) { Write-Warning -Message "$exposed elements use a disclosed key. Check those servers for signs of compromise, then replace the keys with Rotate-MachineKey." }
+    if ($exposed -gt 0) { Write-Warning "$exposed elements use a disclosed key. Check those servers for signs of compromise, then replace the keys with Rotate-MachineKey." }
     if ($failedServers.Count -gt 0) { throw "The check did not finish on: $(($failedServers | Select-Object -Unique) -join ', ')." }
     if ($FailOnExposure -and $exposed -gt 0) { throw "$exposed elements use a publicly disclosed machine key." }
 }

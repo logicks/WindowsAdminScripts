@@ -195,7 +195,7 @@ begin {
                     $admins[$name.ToLowerInvariant()] = $true
                 }
             }
-            catch { Write-Warning -Message "${computer}: could not read the Administrators group ($($_.Exception.GetBaseException().Message))." }
+            catch { Write-Warning "${computer}: could not read the Administrators group ($($_.Exception.GetBaseException().Message))." }
 
             foreach ($svc in @(Get-CimInstance -ClassName Win32_Service)) {
                 if (-not $svc.PathName) { continue }
@@ -250,7 +250,7 @@ begin {
 
         # ---- Linux and macOS: systemd units ----
         if (-not (Get-Command -Name systemctl -ErrorAction SilentlyContinue)) {
-            Write-Warning -Message "${computer}: systemctl was not found, so services can't be listed."
+            Write-Warning "${computer}: systemctl was not found, so services can't be listed."
             return
         }
         $state = @{}

@@ -24,7 +24,7 @@ Describe 'Invoke-Parallel' {
 
     It 'passes on warnings and verbose messages, and keeps verbose quiet without -Verbose' {
         InModuleScope ServerGuard {
-            $script = { param($Value) Write-Verbose -Message "verbose $Value"; Write-Warning -Message "warning $Value" }
+            $script = { param($Value) Write-Verbose "verbose $Value"; Write-Warning "warning $Value" }
             $sets = @(@{ Value = 1 }, @{ Value = 2 })
             $loud = @(Invoke-Parallel -ScriptBlock $script -Parameters $sets -Verbose 4>&1 3>&1 | ForEach-Object { "$_" })
             $loud | Should -Be @('verbose 1', 'warning 1', 'verbose 2', 'warning 2')

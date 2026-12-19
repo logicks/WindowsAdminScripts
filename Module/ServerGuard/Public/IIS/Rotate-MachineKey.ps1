@@ -282,7 +282,7 @@ function Import-KeyLinks {
     if (-not (Test-Path -LiteralPath $LogFolder -PathType Container)) { return }
     foreach ($f in @(Get-ChildItem -LiteralPath $LogFolder -Filter 'MachineKeyRotation-*.links.json' -File | Sort-Object -Property Name)) {
         try { $links = Get-Content -LiteralPath $f.FullName -Raw | ConvertFrom-Json }
-        catch { Write-Warning -Message "Could not read $($f.FullName): $($_.Exception.Message)"; continue }
+        catch { Write-Warning "Could not read $($f.FullName): $($_.Exception.Message)"; continue }
         foreach ($link in @($links)) {
             if (-not $link.OldId -or -not $link.NewId) { continue }
             $old = Get-KeyRoot -Id ([string]$link.OldId)
@@ -336,21 +336,21 @@ function Write-Report {
     if ($ChangesOnly) { $rows = @($rows | Where-Object { $_.Status.Text -in @('Rotated', 'Not saved', 'Not inventoried') }) }
     $rows = @($rows)
 
-    Write-Host -Object ''
-    Write-Host -Object $Title -ForegroundColor Cyan
+    Write-Host ''
+    Write-Host $Title -ForegroundColor Cyan
     if ($rows.Count -eq 0) {
-        Write-Host -Object '  Nothing to show.' -ForegroundColor DarkGray
-        Write-Host -Object ''
+        Write-Host '  Nothing to show.' -ForegroundColor DarkGray
+        Write-Host ''
         return
     }
     $width = ($rows | ForEach-Object { $_.Status.Text.Length } | Measure-Object -Maximum).Maximum
     $hints = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
     foreach ($serverGroup in ($rows | Group-Object -Property { $_.Element.Server } | Sort-Object -Property Name)) {
-        Write-Host -Object ''
-        Write-Host -Object "  $($serverGroup.Name)" -ForegroundColor White
+        Write-Host ''
+        Write-Host "  $($serverGroup.Name)" -ForegroundColor White
         foreach ($fileGroup in ($serverGroup.Group | Group-Object -Property { $_.Element.File } | Sort-Object -Property Name)) {
-            Write-Host -Object "    $($fileGroup.Name)" -ForegroundColor Gray
+            Write-Host "    $($fileGroup.Name)" -ForegroundColor Gray
             foreach ($row in $fileGroup.Group) {
                 $e = $row.Element
                 $st = $row.Status
@@ -359,29 +359,29 @@ function Write-Report {
                 if ($e.KeyType -eq 'Partly explicit') { $where = ($where + ' (only one key is explicit)').Trim() }
                 if ($e.PSObject.Properties['Encrypted'] -and $e.Encrypted) { $where = ($where + ' (encrypted)').Trim() }
                 $line = ('      {0}  {1,-16}  {2}' -f $st.Text.PadRight($width), $keyText, $where).TrimEnd()
-                Write-Host -Object $line -ForegroundColor $st.Color
-                if ($st.Detail) { Write-Host -Object "        $($st.Detail)" -ForegroundColor DarkGray }
+                Write-Host $line -ForegroundColor $st.Color
+                if ($st.Detail) { Write-Host "        $($st.Detail)" -ForegroundColor DarkGray }
                 if ($st.Hint -and -not $hints.Contains($st.Hint)) { $hints.Add($st.Hint) }
             }
         }
     }
 
     # One summary line per server, from all elements (not only the rows shown)
-    Write-Host -Object ''
+    Write-Host ''
     foreach ($serverGroup in ($Elements | Group-Object -Property Server | Sort-Object -Property Name)) {
         $parts = foreach ($g in ($serverGroup.Group | Group-Object -Property { (Get-ElementStatus -Element $_).Summary } | Sort-Object -Property Count -Descending)) {
             $encryptedCount = @($g.Group | Where-Object { $_.PSObject.Properties['Encrypted'] -and $_.Encrypted }).Count
             if ($encryptedCount -gt 0 -and $g.Name -ne 'could not be decrypted') { "$($g.Count) $($g.Name) ($encryptedCount encrypted)" }
             else { "$($g.Count) $($g.Name)" }
         }
-        Write-Host -Object ("  {0}: {1}" -f $serverGroup.Name, ($parts -join ', ')) -ForegroundColor Cyan
+        Write-Host ("  {0}: {1}" -f $serverGroup.Name, ($parts -join ', ')) -ForegroundColor Cyan
     }
 
     if ($hints.Count -gt 0) {
-        Write-Host -Object ''
-        foreach ($k in $hintText.Keys) { if ($hints.Contains($k)) { Write-Host -Object "  $($hintText[$k])" -ForegroundColor DarkGray } }
+        Write-Host ''
+        foreach ($k in $hintText.Keys) { if ($hints.Contains($k)) { Write-Host "  $($hintText[$k])" -ForegroundColor DarkGray } }
     }
-    Write-Host -Object ''
+    Write-Host ''
 }
 
 function Get-ResultObjects([object[]]$Elements) {
@@ -403,7 +403,7 @@ process {
     $p = $InputObject.PSObject.Properties
     if ($p['KeyId'] -and $p['File'] -and $p['Server']) {
         # An element from Get-MachineKey or Test-MachineKeyExposure.
-        if (-not $InputObject.KeyId) { Write-Warning -Message "$($InputObject.File) ($($InputObject.Location)) has no key of its own and was skipped."; return }
+        if (-not $InputObject.KeyId) { Write-Warning "$($InputObject.File) ($($InputObject.Location)) has no key of its own and was skipped."; return }
         $only.Add("$($InputObject.Server)|$($InputObject.File)|$($InputObject.KeyId)")
         $name = if ($p['ComputerName'] -and $InputObject.ComputerName) { $InputObject.ComputerName } else { $InputObject.Server }
         $computers.Add([string]$name)
@@ -415,7 +415,7 @@ process {
 
 end {
 if (-not $accepted) { return }
-if ($MyInvocation.ExpectingInput -and $only.Count -eq 0 -and $computers.Count -eq 0) { Write-Host -Object 'Nothing was piped in. Nothing was changed.'; return }
+if ($MyInvocation.ExpectingInput -and $only.Count -eq 0 -and $computers.Count -eq 0) { Write-Host 'Nothing was piped in. Nothing was changed.'; return }
 $ComputerName = @($computers | Select-Object -Unique)
 if ($useKeyFile -and $ComputerName.Count -gt 0) {
     if (@($ComputerName | Where-Object { -not (Test-LocalComputer -Name $_) }).Count -gt 0) { throw '-KeyFile runs on this server only. Pipe in only elements from this server.' }
@@ -455,15 +455,15 @@ if ($useKeyFile) {
             $d = $_.DecryptionKey.ToUpperInvariant()
             foreach ($pair in @("$v|$d", "$v|*", "*|$d")) { 'EXPLICIT|' + (Get-Sha256Hex -Text $pair) }
         })
-        Write-Host -Object "Loaded $(Get-Plural -Count $keyMap.Count -Singular 'key pair' -Plural 'key pairs') from $KeyFile (created on $($json.CreatedOn))." -ForegroundColor Cyan
+        Write-Host "Loaded $(Get-Plural -Count $keyMap.Count -Singular 'key pair' -Plural 'key pairs') from $KeyFile (created on $($json.CreatedOn))." -ForegroundColor Cyan
     }
     else {
-        Write-Host -Object "Key file $KeyFile does not exist; this server will create it." -ForegroundColor Cyan
+        Write-Host "Key file $KeyFile does not exist; this server will create it." -ForegroundColor Cyan
     }
 }
 
 # ---- Phase 1: read-only inventory and permission check on every server ----
-Write-Host -Object "Phase 1: checking permissions and inventorying <machineKey> elements on $targetsText ..." -ForegroundColor Cyan
+Write-Host "Phase 1: checking permissions and inventorying <machineKey> elements on $targetsText ..." -ForegroundColor Cyan
 
 $discoverRun = Invoke-OnTargets -Options @{
     Mode                = 'Discover'
@@ -492,22 +492,22 @@ if ($allElements.Count -gt 0) {
     Write-Report -Elements $allElements -Title 'Phase 1 inventory (nothing changed yet). Elements with the same key id share a key.'
 }
 else {
-    Write-Host -Object 'No <machineKey> elements found. Applications use automatically generated keys.' -ForegroundColor Green
+    Write-Host 'No <machineKey> elements found. Applications use automatically generated keys.' -ForegroundColor Green
 }
 
 $shownWarnings = New-Object -TypeName 'System.Collections.Generic.HashSet[string]'
 foreach ($r in $discover) {
-    foreach ($w in @($r.Warnings)) { if ($w -and $shownWarnings.Add("$($r.Server): $w")) { Write-Warning -Message "$($r.Server): $w" } }
+    foreach ($w in @($r.Warnings)) { if ($w -and $shownWarnings.Add("$($r.Server): $w")) { Write-Warning "$($r.Server): $w" } }
 }
 
 if ($problems.Count -gt 0) {
-    $problems | ForEach-Object { Write-Warning -Message $_ }
+    $problems | ForEach-Object { Write-Warning $_ }
     throw 'Phase 1 failed on one or more servers. Nothing was changed.'
 }
 
 $toRotate = @($allElements | Where-Object { $_.Action -eq 'Will rotate' })
 if ($toRotate.Count -eq 0) {
-    Write-Host -Object 'Nothing to rotate. Nothing was changed.' -ForegroundColor Green
+    Write-Host 'Nothing to rotate. Nothing was changed.' -ForegroundColor Green
     return
 }
 
@@ -519,7 +519,7 @@ if ($useKeyFile) {
         $keyMap[$g.Name] = @{ ValidationKey = (New-HexKey -ByteCount $first.ValBytes); DecryptionKey = (New-HexKey -ByteCount $first.DecBytes) }
         $keyFileChanged = $true
         if ($keyFileExisted) {
-            Write-Warning -Message ("Key $($first.KeyId) on this server is not in the key file. A new key will be generated and added. " +
+            Write-Warning ("Key $($first.KeyId) on this server is not in the key file. A new key will be generated and added. " +
                                     'Servers that were already processed did not have this key; review whether the farm members match.')
         }
     }
@@ -538,22 +538,22 @@ elseif ($WebFarm) {
         $keyIds = @($g.Group | Select-Object -ExpandProperty KeyId -Unique)
         $servers = @($g.Group | Select-Object -ExpandProperty Server -Unique)
         if ($ids.Count -gt 1) {
-            Write-Host -Object ("Resuming an earlier rotation that did not finish: keys $($keyIds -join ' and ') are the same farm key " +
+            Write-Host ("Resuming an earlier rotation that did not finish: keys $($keyIds -join ' and ') are the same farm key " +
                                 '(some members were rotated, some were not). All of them get the same new key now.') -ForegroundColor Yellow
         }
         if ($servers.Count -lt $serverCount) {
-            Write-Warning -Message ("Key $($keyIds -join ', ') exists only on $($servers -join ', '). Farm members do not have matching " +
+            Write-Warning ("Key $($keyIds -join ', ') exists only on $($servers -join ', '). Farm members do not have matching " +
                            'keys today; review this before continuing (the same new key will be applied wherever the old one exists).')
         }
     }
-    Write-Host -Object "Generated $(Get-Plural -Count $groups.Count -Singular 'new key pair' -Plural 'new key pairs') in memory for $(Get-Plural -Count $serverCount -Singular 'server' -Plural 'servers')." -ForegroundColor Cyan
+    Write-Host "Generated $(Get-Plural -Count $groups.Count -Singular 'new key pair' -Plural 'new key pairs') in memory for $(Get-Plural -Count $serverCount -Singular 'server' -Plural 'servers')." -ForegroundColor Cyan
 }
 # ---- Several servers without -WebFarm: warn when they share a key today ----
 elseif ($remote) {
     foreach ($g in ($toRotate | Where-Object { $_.Id -like 'EXPLICIT|*' } | Group-Object -Property Id)) {
         $servers = @($g.Group | Select-Object -ExpandProperty Server -Unique)
         if ($servers.Count -gt 1) {
-            Write-Warning -Message ("Key $($g.Group[0].KeyId) is used on $($servers -join ', '). Without -WebFarm each server gets a DIFFERENT new key. " +
+            Write-Warning ("Key $($g.Group[0].KeyId) is used on $($servers -join ', '). Without -WebFarm each server gets a DIFFERENT new key. " +
                            'If these servers are behind the same load balancer, answer No and run again with -WebFarm.')
         }
     }
@@ -564,7 +564,7 @@ $action = if ($useKeyFile) { "Apply the web farm keys from $KeyFile on this serv
           elseif ($WebFarm) { 'Apply the SAME new machine keys to all servers' }
           else { 'Generate and apply new machine keys on each server' }
 if (-not $PSCmdlet.ShouldProcess($targetsText, "$action ($(Get-Plural -Count $toRotate.Count -Singular 'element' -Plural 'elements'), users will be signed out)")) {
-    Write-Host -Object 'Preview only. Nothing was changed.' -ForegroundColor Yellow
+    Write-Host 'Preview only. Nothing was changed.' -ForegroundColor Yellow
     return
 }
 
@@ -590,22 +590,22 @@ if ($useKeyFile -and $keyFileChanged) {
     }
     [ordered]@{ Version = 1; CreatedOn = $created; Updated = (Get-Date).ToString('o'); Keys = $keyMap } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $KeyFile -Encoding ASCII -WhatIf:$false -Confirm:$false
-    Write-Host -Object "Key file saved: $KeyFile" -ForegroundColor Yellow
+    Write-Host "Key file saved: $KeyFile" -ForegroundColor Yellow
     if ($keyFileIsUnc) {
         # On a share the file keeps the permissions of its folder. Limiting it to the file server's own
         # Administrators group would lock out the administrators of the other farm members.
-        Write-Host -Object 'The key file is on a share and has the permissions of its folder. Make sure only the farm administrators can read that folder.' -ForegroundColor Yellow
+        Write-Host 'The key file is on a share and has the permissions of its folder. Make sure only the farm administrators can read that folder.' -ForegroundColor Yellow
     }
 }
 elseif ($useKeyFile -and $keyFileExisted -and -not $keyFileIsUnc) {
     # A key file that was copied to this server has the permissions of the folder it was copied into. Restrict it now.
     & icacls.exe $KeyFile '/inheritance:r' '/grant:r' '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        Write-Warning -Message "Could not restrict permissions on $KeyFile (icacls exit code $LASTEXITCODE). It contains the new keys, so make sure only administrators can read it."
+        Write-Warning "Could not restrict permissions on $KeyFile (icacls exit code $LASTEXITCODE). It contains the new keys, so make sure only administrators can read it."
     }
 }
 
-Write-Host -Object 'Phase 2: applying ...' -ForegroundColor Cyan
+Write-Host 'Phase 2: applying ...' -ForegroundColor Cyan
 $applyRun = Invoke-OnTargets -Options @{
     Mode                = 'Apply'
     KeyMap              = $keyMap
@@ -627,9 +627,9 @@ foreach ($e in $applied) { Add-Member -InputObject $e -NotePropertyName Run -Not
 
 foreach ($r in $apply) {
     $backupText = if ($r.BackupFolder) { ". Backups are in $($r.BackupFolder)" } else { '' }
-    Write-Host -Object ("{0}: {1} changed{2}" -f $r.Server, (Get-Plural -Count $r.FilesChanged -Singular 'file' -Plural 'files'), $backupText) -ForegroundColor Cyan
-    foreach ($w in @($r.Warnings)) { if ($w -and $shownWarnings.Add("$($r.Server): $w")) { Write-Warning -Message "$($r.Server): $w" } }
-    if ($r.Error) { Write-Warning -Message "$($r.Server): $($r.Error)" }
+    Write-Host ("{0}: {1} changed{2}" -f $r.Server, (Get-Plural -Count $r.FilesChanged -Singular 'file' -Plural 'files'), $backupText) -ForegroundColor Cyan
+    foreach ($w in @($r.Warnings)) { if ($w -and $shownWarnings.Add("$($r.Server): $w")) { Write-Warning "$($r.Server): $w" } }
+    if ($r.Error) { Write-Warning "$($r.Server): $($r.Error)" }
 }
 $failed = @($applyRun.Missing) +
           @($apply | Where-Object { $_.Error } | ForEach-Object { $_.Server }) +
@@ -641,13 +641,13 @@ if ($failed.Count -gt 0) {
                    $(if ($useKeyFile) { 'Fix the cause and re-run the same command on this server; it reuses the keys in the key file.' }
                      elseif ($WebFarm) { "Farm members may now have DIFFERENT keys. Fix the cause and run the same command again for ALL members, with the same -LogFolder ($LogFolder). The script recognises the members that were already rotated and gives every member the same new key." }
                      else { 'Fix the cause and re-run for those servers.' })
-    Write-Warning -Message $failureText
+    Write-Warning $failureText
     $failureText = "The rotation did not complete on: $($failed -join ', '). See the warnings above."
 }
 
 # Combined log on this machine (no key values)
 $logFile = Write-ResultLog -Path $LogFolder -BaseName 'MachineKeyRotation' -Stamp $stamp -Rows @($applied | Sort-Object -Property ComputerName, File) -Property $resultProperties
-Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
+Write-Host "Log: $logFile" -ForegroundColor Cyan
 if ($WebFarm -and -not $useKeyFile) {
     # Key links for a later run (see Import-KeyLinks). Hashes only, no key values.
     $pairs = @($applied | Where-Object { $_.Action -eq 'Rotated' -and $_.NewId -and $_.NewId -ne $_.Id } |
@@ -658,19 +658,19 @@ if ($WebFarm -and -not $useKeyFile) {
     }
 }
 if ($useKeyFile) {
-    Write-Host -Object ''
+    Write-Host ''
     if ($keyFileIsUnc) {
-        Write-Host -Object 'Next: run the same command on the next farm member. It will read the key file from the share.' -ForegroundColor Yellow
-        Write-Host -Object "When every member is done, delete $KeyFile from the share: it contains the new keys." -ForegroundColor Yellow
+        Write-Host 'Next: run the same command on the next farm member. It will read the key file from the share.' -ForegroundColor Yellow
+        Write-Host "When every member is done, delete $KeyFile from the share: it contains the new keys." -ForegroundColor Yellow
     }
     else {
-        Write-Host -Object "Next: copy $KeyFile securely to the same path on the next farm member and run the same command there." -ForegroundColor Yellow
-        Write-Host -Object 'When every member is done, delete the key file from all servers: it contains the new keys.' -ForegroundColor Yellow
+        Write-Host "Next: copy $KeyFile securely to the same path on the next farm member and run the same command there." -ForegroundColor Yellow
+        Write-Host 'When every member is done, delete the key file from all servers: it contains the new keys.' -ForegroundColor Yellow
     }
 }
 if (@($apply | Where-Object { $_.FilesChanged -gt 0 }).Count -gt 0) {
     $undo = if ($remote) { "-ComputerName $($ComputerName -join ', ') -Run $stamp" } else { "-Run $stamp" }
-    Write-Host -Object "To undo this run, put the backups back with: Restore-MachineKeyBackup $undo" -ForegroundColor DarkGray
+    Write-Host "To undo this run, put the backups back with: Restore-MachineKeyBackup $undo" -ForegroundColor DarkGray
 }
 Get-ResultObjects -Elements $applied
 if ($failureText) {

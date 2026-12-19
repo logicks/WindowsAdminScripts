@@ -130,7 +130,7 @@ begin {
         }
         foreach ($d in $domains) {
             try { foreach ($dc in @($d.DomainControllers)) { $dc.Name } }
-            catch { Write-Warning -Message "Could not list the domain controllers of $($d.Name): $($_.Exception.GetBaseException().Message)" }
+            catch { Write-Warning "Could not list the domain controllers of $($d.Name): $($_.Exception.GetBaseException().Message)" }
         }
     }
 
@@ -194,7 +194,7 @@ begin {
             # returns, so an alias such as ldap.contoso.com that points at a DC isn't flagged by mistake.
             $namesToMatch = New-Object -TypeName 'System.Collections.Generic.List[string]'
             if ($Server.Contains('.')) { $namesToMatch.Add($Server.TrimEnd('.')) }
-            try { $namesToMatch.Add([System.Net.Dns]::GetHostEntry($Server).HostName) } catch { Write-Verbose -Message "Could not resolve $Server ($($_.Exception.GetBaseException().Message))." }
+            try { $namesToMatch.Add([System.Net.Dns]::GetHostEntry($Server).HostName) } catch { Write-Verbose "Could not resolve $Server ($($_.Exception.GetBaseException().Message))." }
             if ($namesToMatch.Count -eq 0) { $namesToMatch.Add($Server) }
             $fqdn = $namesToMatch[0]
             $isAddress = $false
@@ -217,7 +217,7 @@ begin {
                 $f.Add(@('High', "No LDAPS on port $PortNumber. $why"))
             }
             else {
-                if ($tls.Error) { Write-Verbose -Message "$($Server):$PortNumber handshake ended with: $($tls.Error)" }
+                if ($tls.Error) { Write-Verbose "$($Server):$PortNumber handshake ended with: $($tls.Error)" }
                 $now = Get-Date
                 $row.Certificate = $cert
                 $row.Thumbprint = $cert.Thumbprint
@@ -270,7 +270,7 @@ begin {
             return $row
         }
 
-        Write-Verbose -Message "Checking $($Options['Server']):$($Options['Port'])"
+        Write-Verbose "Checking $($Options['Server']):$($Options['Port'])"
         Test-LdapsServer -Server $Options['Server'] -PortNumber ([int]$Options['Port'])
     }
     #endregion
@@ -310,8 +310,8 @@ end {
         catch {
             throw "Could not find the domain controllers ($($_.Exception.GetBaseException().Message)). Run the script on a domain-joined machine or use -ComputerName."
         }
-        if ($names.Count -eq 0) { Write-Warning -Message 'No domain controllers were found.'; return }
-        Write-Verbose -Message "Found $($names.Count) domain controllers."
+        if ($names.Count -eq 0) { Write-Warning 'No domain controllers were found.'; return }
+        Write-Verbose "Found $($names.Count) domain controllers."
         foreach ($name in $names) { Add-Check -Server $name }
     }
 

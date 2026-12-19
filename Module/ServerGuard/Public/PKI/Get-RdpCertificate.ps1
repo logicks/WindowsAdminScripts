@@ -488,18 +488,18 @@ end {
         $results = $run.Results
         foreach ($e in $run.Errors) {
             $target = if ($e.ComputerName) { $e.ComputerName } else { 'remoting' }
-            Write-Error -Message "${target}: $($e.Message)" -ErrorAction $serverErrorAction
+            Write-Error "${target}: $($e.Message)" -ErrorAction $serverErrorAction
         }
         $failed = @($run.Errors | ForEach-Object { $_.ComputerName })
-        foreach ($m in @($run.Missing | Where-Object { $failed -notcontains $_ })) { Write-Error -Message "${m}: the server did not answer." -ErrorAction $serverErrorAction }
+        foreach ($m in @($run.Missing | Where-Object { $failed -notcontains $_ })) { Write-Error "${m}: the server did not answer." -ErrorAction $serverErrorAction }
     }
 
     foreach ($r in $results) {
         $source = $r.ComputerName
-        foreach ($w in @($r.Warnings)) { Write-Warning -Message "${source}: $w" }
+        foreach ($w in @($r.Warnings)) { Write-Warning "${source}: $w" }
         foreach ($e in @($r.Errors)) {
             $text = if ($Network) { $e } else { "${source}: $e" }
-            Write-Error -Message $text -ErrorAction $serverErrorAction
+            Write-Error $text -ErrorAction $serverErrorAction
         }
         foreach ($l in @($r.Listeners)) {
             $o = $l | Select-Object -Property $columns | Add-OutputType -TypeName 'ServerGuard.RdpCertificate'

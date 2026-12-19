@@ -168,10 +168,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -265,7 +265,7 @@ function Get-InstalledDotNetRuntimes {
 
         # Use the 64-bit install when it exists. Fall back to the x86 one otherwise.
         if ($runtimes.Count -gt 0) {
-            Write-Verbose -Message "Using runtimes under $root"
+            Write-Verbose "Using runtimes under $root"
             break
         }
     }
@@ -321,7 +321,7 @@ function Resolve-FrameworkVersion {
             return $candidates | Sort-Object | Select-Object -Last 1
         }
         default {
-            Write-Warning -Message "Unknown rollForward value '$RollForward'. Treating it as Disable."
+            Write-Warning "Unknown rollForward value '$RollForward'. Treating it as Disable."
             return $candidates | Where-Object { $_ -eq $Requested } | Select-Object -First 1
         }
     }
@@ -351,7 +351,7 @@ function Export-Results {
             Export-Clixml -InputObject @($Data) -LiteralPath $OutputPath
         }
     }
-    Write-Host -Object "Report saved to: $OutputPath"
+    Write-Host "Report saved to: $OutputPath"
 }
 
 #endregion
@@ -368,10 +368,10 @@ function Get-DotNetProcesses {
     if ($RuntimeType -eq 'Framework') {
         $framework = Get-InstalledFrameworkVersion
         if ($framework) {
-            Write-Host -Object "Installed .NET Framework: $($framework.Display) (Release $($framework.Release))"
+            Write-Host "Installed .NET Framework: $($framework.Display) (Release $($framework.Release))"
         }
         else {
-            Write-Warning -Message "Could not read the .NET Framework 4.x Release value from the registry."
+            Write-Warning "Could not read the .NET Framework 4.x Release value from the registry."
         }
     }
 
@@ -388,7 +388,7 @@ function Get-DotNetProcesses {
         }
         catch {
             $skipped++
-            Write-Verbose -Message "Cannot read modules of $($process.ProcessName) ($($process.Id)): $($_.Exception.Message)"
+            Write-Verbose "Cannot read modules of $($process.ProcessName) ($($process.Id)): $($_.Exception.Message)"
             continue
         }
         if ($modules.Count -eq 0) { continue }
@@ -476,7 +476,7 @@ function Get-DotNetProcesses {
     if ($skipped -gt 0) {
         $hint = ''
         if (-not (Test-IsAdministrator)) { $hint = ' Run the script elevated to include service processes.' }
-        Write-Warning -Message "Skipped $skipped process(es) that could not be opened.$hint"
+        Write-Warning "Skipped $skipped process(es) that could not be opened.$hint"
     }
 
     return $results
@@ -617,11 +617,11 @@ function Get-DotNetDirectory {
 
     $installed = Get-InstalledDotNetRuntimes
     if ($installed.Count -eq 0) {
-        Write-Warning -Message "No shared .NET runtimes found on this machine. Framework-dependent apps will be reported as unable to start."
+        Write-Warning "No shared .NET runtimes found on this machine. Framework-dependent apps will be reported as unable to start."
     }
     else {
         foreach ($name in $installed.Keys | Sort-Object) {
-            Write-Verbose -Message "$name : $($installed[$name] -join ', ')"
+            Write-Verbose "$name : $($installed[$name] -join ', ')"
         }
     }
 
@@ -646,7 +646,7 @@ function Get-DotNetDirectory {
             }
         }
         if (-not $appPath) {
-            Write-Verbose -Message "No matching application for $configPath"
+            Write-Verbose "No matching application for $configPath"
             return
         }
 
@@ -654,9 +654,9 @@ function Get-DotNetDirectory {
     }
 
     if ($accessErrors) {
-        Write-Warning -Message "Could not read $(@($accessErrors).Count) folder(s) or file(s). Use -Verbose to list them, or run elevated."
+        Write-Warning "Could not read $(@($accessErrors).Count) folder(s) or file(s). Use -Verbose to list them, or run elevated."
         foreach ($accessError in $accessErrors) {
-            Write-Verbose -Message "Access error: $($accessError.TargetObject)"
+            Write-Verbose "Access error: $($accessError.TargetObject)"
         }
     }
 
@@ -679,7 +679,7 @@ $target = ConvertTo-DotNetVersion -Text $TargetVersion
 
 if ($PSCmdlet.ParameterSetName -eq 'ProcessScan') {
     if ($RuntimeType -eq 'Framework' -and $target.Major -ge 5) {
-        Write-Warning -Message ".NET Framework versions are 4.x or lower. A target of $TargetVersion flags every Framework process."
+        Write-Warning ".NET Framework versions are 4.x or lower. A target of $TargetVersion flags every Framework process."
     }
 
     $results = @(Get-DotNetProcesses -Target $target -RuntimeType $RuntimeType)
@@ -687,9 +687,9 @@ if ($PSCmdlet.ParameterSetName -eq 'ProcessScan') {
     $flagged = @($attention | Where-Object { $_.Status -eq 'RequiresUpdate' }).Count
     $unknown = $attention.Count - $flagged
 
-    Write-Host -Object ""
-    Write-Host -Object "$flagged of $($results.Count) .NET $RuntimeType processes need .NET $TargetVersion or later"
-    if ($unknown -gt 0) { Write-Host -Object "$unknown process(es) with an unknown version" }
+    Write-Host ""
+    Write-Host "$flagged of $($results.Count) .NET $RuntimeType processes need .NET $TargetVersion or later"
+    if ($unknown -gt 0) { Write-Host "$unknown process(es) with an unknown version" }
 
     if ($attention.Count -gt 0) {
         $attention |
@@ -704,9 +704,9 @@ else {
     $flagged = @($attention | Where-Object { $_.Status -eq 'RequiresUpdate' }).Count
     $unknown = $attention.Count - $flagged
 
-    Write-Host -Object ""
-    Write-Host -Object "$flagged of $($results.Count) applications need .NET $TargetVersion or later"
-    if ($unknown -gt 0) { Write-Host -Object "$unknown application(s) could not be checked" }
+    Write-Host ""
+    Write-Host "$flagged of $($results.Count) applications need .NET $TargetVersion or later"
+    if ($unknown -gt 0) { Write-Host "$unknown application(s) could not be checked" }
 
     if ($attention.Count -gt 0) {
         $attention |

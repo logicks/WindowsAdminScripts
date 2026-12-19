@@ -259,7 +259,7 @@ end {
             foreach ($c in @($index.'releases-index')) { $channels[[string]$c.'channel-version'] = $c }
             $indexOk = $true
         }
-        catch { Write-Warning -Message "The .NET release index could not be read from $ReleaseIndex ($($_.Exception.Message)). Support details are left empty." }
+        catch { Write-Warning "The .NET release index could not be read from $ReleaseIndex ($($_.Exception.Message)). Support details are left empty." }
     }
     $now = Get-Date
 

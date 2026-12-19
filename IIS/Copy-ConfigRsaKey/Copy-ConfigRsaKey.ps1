@@ -152,10 +152,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -245,7 +245,7 @@ function Invoke-RemoteWorker {
         foreach ($e in @($icmErrors)) {
             $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
             $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
-            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+            if (-not $ReturnErrors) { Write-Warning "Remoting error: $($e.Exception.Message)" }
         }
         foreach ($r in $answers) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
@@ -755,12 +755,12 @@ if ($KeyFile) {
 }
 else {
     $from = if ($SourceComputer) { $SourceComputer } else { $env:COMPUTERNAME }
-    Write-Host -Object "Reading the key from $from ..." -ForegroundColor Cyan
+    Write-Host "Reading the key from $from ..." -ForegroundColor Cyan
     $source = (Invoke-Worker -Targets @($from) -Options @{ Mode = 'Export'; ContainerName = $ContainerName; ProviderName = $ProviderName })[0]
     if ($source.Error) { throw "$($source.Server): $($source.Error)" }
     $ContainerName = $source.Container
 }
-Write-Host -Object "Key: $ContainerName, $($source.KeySize) bits, fingerprint $($source.KeyHash)"
+Write-Host "Key: $ContainerName, $($source.KeySize) bits, fingerprint $($source.KeyHash)"
 
 # ---- Check the targets ----
 $baseOptions = @{
@@ -770,7 +770,7 @@ $baseOptions = @{
 $options = $baseOptions.Clone(); $options.Mode = 'Discover'
 $discovered = Invoke-Worker -Targets $ComputerName -Options $options
 $discovered | Format-Table -AutoSize -Property ComputerName, Action, ProviderState, @{ Name = 'Read access'; Expression = { $_.Accounts -join ', ' } }, Error | Out-String -Width 220 | Write-Host
-foreach ($r in $discovered) { foreach ($w in $r.Warnings) { Write-Warning -Message "$($r.ComputerName): $w" } }
+foreach ($r in $discovered) { foreach ($w in $r.Warnings) { Write-Warning "$($r.ComputerName): $w" } }
 $errors = @($discovered | Where-Object { $_.Error })
 if ($errors.Count -gt 0) { throw "Nothing was changed. Fix the problems on: $(($errors | ForEach-Object { $_.ComputerName }) -join ', ')." }
 
@@ -783,10 +783,10 @@ $options = $baseOptions.Clone(); $options.Mode = 'Import'; $options.KeyBlob = $s
 try { $imported = Invoke-Worker -Targets $ComputerName -Options $options }
 finally { $options.KeyBlob = $null; $source.KeyBlob = $null }
 $imported | Format-Table -AutoSize -Property ComputerName, Action, ProviderState, @{ Name = 'Read access'; Expression = { $_.Accounts -join ', ' } }, Error | Out-String -Width 220 | Write-Host
-foreach ($r in $imported) { foreach ($w in $r.Warnings) { Write-Warning -Message "$($r.ComputerName): $w" } }
-if ($KeyFile) { Write-Host -Object "Delete $KeyFile once every server has the key. It holds the private key." -ForegroundColor Yellow }
+foreach ($r in $imported) { foreach ($w in $r.Warnings) { Write-Warning "$($r.ComputerName): $w" } }
+if ($KeyFile) { Write-Host "Delete $KeyFile once every server has the key. It holds the private key." -ForegroundColor Yellow }
 $logFile = Write-ResultLog -Path $LogFolder -BaseName 'CopyConfigRsaKey' -Stamp $stamp -Rows $imported -Property ComputerName, Server, Container, Action, ProviderState, Accounts, Error
-Write-Host -Object "Log: $logFile" -ForegroundColor Cyan
+Write-Host "Log: $logFile" -ForegroundColor Cyan
 Get-Output -Results $imported
 $failed = @($imported | Where-Object { $_.Error })
 if ($failed.Count -gt 0) { throw "The copy did not complete on: $(($failed | ForEach-Object { $_.ComputerName }) -join ', '). Fix the cause and run the same command again." }

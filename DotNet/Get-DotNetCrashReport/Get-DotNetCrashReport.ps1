@@ -118,10 +118,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -224,7 +224,7 @@ function Invoke-RemoteWorker {
         foreach ($e in @($icmErrors)) {
             $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
             $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
-            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+            if (-not $ReturnErrors) { Write-Warning "Remoting error: $($e.Exception.Message)" }
         }
         foreach ($r in $answers) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
@@ -348,7 +348,7 @@ $OutputFormats = @{
             try { return @(Get-WinEvent -FilterHashtable $Filter -ErrorAction Stop) }
             catch {
                 if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*' -or $_.Exception.Message -match 'No events were found|There is not an event provider') { return @() }
-                Write-Warning -Message "${computer}: could not read $($Filter.LogName) events from $($Filter.ProviderName) ($($_.Exception.Message))."
+                Write-Warning "${computer}: could not read $($Filter.LogName) events from $($Filter.ProviderName) ($($_.Exception.Message))."
                 return @()
             }
         }
@@ -395,7 +395,7 @@ $OutputFormats = @{
         }
 
         if (-not (Get-Command -Name journalctl -ErrorAction SilentlyContinue)) {
-            Write-Warning -Message "${computer}: journalctl was not found, so the journal can't be read."
+            Write-Warning "${computer}: journalctl was not found, so the journal can't be read."
             return
         }
         $sinceText = $since.ToString('yyyy-MM-dd HH:mm:ss')

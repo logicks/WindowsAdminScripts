@@ -131,7 +131,7 @@ begin {
             try { return @(Get-WinEvent -FilterHashtable $Filter -ErrorAction Stop) }
             catch {
                 if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*' -or $_.Exception.Message -match 'No events were found|There is not an event provider') { return @() }
-                Write-Warning -Message "${computer}: could not read $($Filter.LogName) events from $($Filter.ProviderName) ($($_.Exception.Message))."
+                Write-Warning "${computer}: could not read $($Filter.LogName) events from $($Filter.ProviderName) ($($_.Exception.Message))."
                 return @()
             }
         }
@@ -178,7 +178,7 @@ begin {
         }
 
         if (-not (Get-Command -Name journalctl -ErrorAction SilentlyContinue)) {
-            Write-Warning -Message "${computer}: journalctl was not found, so the journal can't be read."
+            Write-Warning "${computer}: journalctl was not found, so the journal can't be read."
             return
         }
         $sinceText = $since.ToString('yyyy-MM-dd HH:mm:ss')

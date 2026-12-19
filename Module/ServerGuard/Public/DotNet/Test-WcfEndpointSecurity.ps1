@@ -115,7 +115,7 @@ begin {
                 catch { throw "${computer}: could not read the IIS configuration ($($_.Exception.GetBaseException().Message)). Run the script elevated, or give -Path." }
                 $roots = @($x.SelectNodes('/configuration/system.applicationHost/sites/site/application/virtualDirectory') | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.GetAttribute('physicalPath')) } | Select-Object -Unique)
             }
-            else { Write-Warning -Message "${computer}: IIS is not installed. Give -Path to search other folders." }
+            else { Write-Warning "${computer}: IIS is not installed. Give -Path to search other folders." }
         }
         $roots = @($roots | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) })
 
@@ -177,7 +177,7 @@ begin {
             $x = New-Object -TypeName System.Xml.XmlDocument
             $x.XmlResolver = $null
             try { $x.Load($File.FullName) }
-            catch { Write-Warning -Message "${computer}: could not read $($File.FullName) ($($_.Exception.GetBaseException().Message))"; return }
+            catch { Write-Warning "${computer}: could not read $($File.FullName) ($($_.Exception.GetBaseException().Message))"; return }
             $sm = $x.SelectSingleNode('/configuration/system.serviceModel | /configuration/location/system.serviceModel')
 
             function Out-Finding([string]$Severity, [string]$Element, [string]$Address, [string]$Binding, [string]$Mode, [string]$Finding, [string]$Fix) {

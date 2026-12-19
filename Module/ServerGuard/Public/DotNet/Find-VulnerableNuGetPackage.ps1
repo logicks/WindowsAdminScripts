@@ -279,7 +279,7 @@ begin {
                         }
                     }
                 }
-                catch { Write-Warning -Message "${computer}: could not read $($f.FullName) ($($_.Exception.GetBaseException().Message))" }
+                catch { Write-Warning "${computer}: could not read $($f.FullName) ($($_.Exception.GetBaseException().Message))" }
             }
 
             # A bin folder of a .NET Framework app with no package list: use the DLL product version.

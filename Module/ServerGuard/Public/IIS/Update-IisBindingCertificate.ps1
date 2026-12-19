@@ -323,11 +323,11 @@ $Worker = {
 
 function Show-Results([object[]]$Results) {
     foreach ($r in $Results) {
-        Write-Host -Object ''
-        Write-Host -Object "=== $($r.ComputerName) certificate $($r.Old)$(if ($r.Certificate) { " to $($r.Certificate)" }) ===" -ForegroundColor Cyan
-        if ($r.Error) { Write-Host -Object "Error: $($r.Error)" -ForegroundColor Red }
+        Write-Host ''
+        Write-Host "=== $($r.ComputerName) certificate $($r.Old)$(if ($r.Certificate) { " to $($r.Certificate)" }) ===" -ForegroundColor Cyan
+        if ($r.Error) { Write-Host "Error: $($r.Error)" -ForegroundColor Red }
         if (@($r.Bindings).Count -gt 0) { $r.Bindings | Format-Table -AutoSize -Wrap -Property Site, Binding, Action, Before | Out-String -Width 220 | Write-Host }
-        foreach ($w in $r.Warnings) { Write-Host -Object "  $w" -ForegroundColor DarkYellow }
+        foreach ($w in $r.Warnings) { Write-Host "  $w" -ForegroundColor DarkYellow }
     }
 }
 
@@ -350,7 +350,7 @@ process {
     if (-not $accepted) { return }
     $old = ($OldThumbprint -replace '[\s:]', '').ToUpperInvariant()
     if ($old -eq $NewThumbprint) {
-        Write-Warning -Message "$(if ($Site) { "$($Site -join ', ') " })$($Binding -join ', ') already uses the new certificate $NewThumbprint."
+        Write-Warning "$(if ($Site) { "$($Site -join ', ') " })$($Binding -join ', ') already uses the new certificate $NewThumbprint."
         return
     }
     $names = if ($ComputerName) { @($ComputerName) } else { @('') }
@@ -381,15 +381,15 @@ end {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $servers = @($batches | ForEach-Object { $_.Computers } | Select-Object -Unique)
     $targetsText = if ($servers.Count -gt 0) { $servers -join ', ' } else { "$env:COMPUTERNAME (local)" }
-    Write-Host -Object "Checking $targetsText ..." -ForegroundColor Cyan
+    Write-Host "Checking $targetsText ..." -ForegroundColor Cyan
 
     $discovered = Invoke-Batches -Mode 'Discover'
     Show-Results -Results $discovered.Results
-    foreach ($m in $discovered.Missing) { Write-Warning -Message "$m did not answer." }
+    foreach ($m in $discovered.Missing) { Write-Warning "$m did not answer." }
     $failed = @($discovered.Missing) + @($discovered.Results | Where-Object { $_.Error } | ForEach-Object { $_.ComputerName })
     if ($failed.Count -gt 0) { throw "Nothing was changed. Fix the problems on: $(($failed | Select-Object -Unique) -join ', ')." }
     $count = @($discovered.Results | ForEach-Object { @($_.Bindings) } | Where-Object { $_.Action -eq 'Will update' }).Count
-    if ($count -eq 0) { Write-Host -Object 'Nothing to change.'; return }
+    if ($count -eq 0) { Write-Host 'Nothing to change.'; return }
 
     $olds = @($batches | ForEach-Object { $_.Old } | Select-Object -Unique)
     if (-not $PSCmdlet.ShouldProcess($targetsText, "Move $count HTTPS bindings from certificate $($olds -join ', ') to $NewThumbprint")) {
@@ -404,15 +404,15 @@ end {
     $applied = Invoke-Batches -Mode 'Apply'
     $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
     foreach ($r in $applied.Results) {
-        if ($r.Error) { Write-Host -Object "$($r.ComputerName): Error: $($r.Error)" -ForegroundColor Red }
-        if ($r.Imported) { Write-Host -Object "$($r.ComputerName): the new certificate was imported." }
-        if ($r.Backup) { Write-Host -Object "$($r.ComputerName): backup in $($r.Backup)" }
-        foreach ($w in $r.Warnings) { Write-Host -Object "$($r.ComputerName): $w" -ForegroundColor DarkYellow }
+        if ($r.Error) { Write-Host "$($r.ComputerName): Error: $($r.Error)" -ForegroundColor Red }
+        if ($r.Imported) { Write-Host "$($r.ComputerName): the new certificate was imported." }
+        if ($r.Backup) { Write-Host "$($r.ComputerName): backup in $($r.Backup)" }
+        foreach ($w in $r.Warnings) { Write-Host "$($r.ComputerName): $w" -ForegroundColor DarkYellow }
         foreach ($b in @($r.Bindings)) { $rows.Add([pscustomobject]@{ PSTypeName = 'ServerGuard.IisBindingUpdate'; ComputerName = $r.ComputerName; Site = $b.Site; Binding = $b.Binding; HostName = $b.HostName; Action = $b.Action; Before = $b.Before; Now = $b.Now }) }
     }
     if (-not $LogFolder) { $LogFolder = Join-Path -Path (Get-Location).Path -ChildPath 'IisCertificateUpdateLogs' }
     $logFile = Write-ResultLog -Path $LogFolder -BaseName 'IisCertificateUpdate' -Stamp $stamp -Rows $rows.ToArray() -Property ComputerName, Site, Binding, HostName, Action, Before, Now
-    Write-Host -Object "Log: $logFile. The old certificate is still in the store. Remove it when you no longer need it." -ForegroundColor Cyan
+    Write-Host "Log: $logFile. The old certificate is still in the store. Remove it when you no longer need it." -ForegroundColor Cyan
     $rows
 
     $failed = @($applied.Missing) + @($applied.Results | Where-Object { $_.Error -or @($_.Bindings | Where-Object { $_.Action -like 'Failed*' }).Count -gt 0 } | ForEach-Object { $_.ComputerName })

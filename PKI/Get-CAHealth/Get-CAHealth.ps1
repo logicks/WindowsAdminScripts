@@ -199,10 +199,10 @@ EXPRESSED OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
 MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 
 "@
-    Write-Host -Object $disclaimer -ForegroundColor Yellow
+    Write-Host $disclaimer -ForegroundColor Yellow
     $response = Read-Host -Prompt 'Do you accept the disclaimer and wish to continue? (Y/N)'
     if ($response -notin @('Y', 'Yes')) {
-        Write-Host -Object 'Script execution cancelled.' -ForegroundColor Red
+        Write-Host 'Script execution cancelled.' -ForegroundColor Red
         return $false
     }
     $script:DisclaimerAccepted = $true
@@ -312,7 +312,7 @@ function Invoke-RemoteWorker {
         foreach ($e in @($icmErrors)) {
             $target = if ($e.OriginInfo -and $e.OriginInfo.PSComputerName) { $e.OriginInfo.PSComputerName } elseif ($e.TargetObject -is [string]) { $e.TargetObject } else { '' }
             $errors.Add([pscustomobject]@{ ComputerName = $target; Message = $e.Exception.Message })
-            if (-not $ReturnErrors) { Write-Warning -Message "Remoting error: $($e.Exception.Message)" }
+            if (-not $ReturnErrors) { Write-Warning "Remoting error: $($e.Exception.Message)" }
         }
         foreach ($r in $answers) {
             $r | Add-Member -NotePropertyName ComputerName -NotePropertyValue $r.PSComputerName -Force
@@ -952,7 +952,7 @@ $OutputFormats = @{
             Server = $parts[0]
             Name   = if ($parts.Count -gt 1) { $parts[1] } else { $Config }
         }
-        Write-Verbose -Message "Checking $Config"
+        Write-Verbose "Checking $Config"
 
         if (-not $SkipServerCheck) { Test-CAServer -CA $CA }
 
@@ -975,7 +975,7 @@ $OutputFormats = @{
                 $bytes = Get-CAProperty -Request $request -Config $Config -PropId $CR_PROP_CASIGCERT -Index $i -Type $PROPTYPE_BINARY
                 $cert = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (, $bytes)
                 $state = 3
-                try { $state = [int](Get-CAProperty -Request $request -Config $Config -PropId $CR_PROP_CACERTSTATE -Index $i -Type $PROPTYPE_LONG) } catch { Write-Verbose -Message "Couldn't read the state of CA certificate $i." }
+                try { $state = [int](Get-CAProperty -Request $request -Config $Config -PropId $CR_PROP_CACERTSTATE -Index $i -Type $PROPTYPE_LONG) } catch { Write-Verbose "Couldn't read the state of CA certificate $i." }
                 $certs.Add([pscustomobject]@{ Index = $i; Certificate = $cert; State = $state; KeyId = (Get-SubjectKeyId -Certificate $cert) })
             }
             catch {
@@ -1181,7 +1181,7 @@ end {
         $list = switch ($item) {
             'All' {
                 $found = Get-EnterpriseCAConfigStrings
-                if ($found.Count -eq 0) { Write-Warning -Message 'No enterprise CAs were found in Active Directory.' }
+                if ($found.Count -eq 0) { Write-Warning 'No enterprise CAs were found in Active Directory.' }
                 $found
             }
             'Default' { Get-SingleCAConfigString -Constant $CAConfigMap.Default }
@@ -1190,7 +1190,7 @@ end {
         }
         foreach ($c in $list) {
             if (-not $c.Contains('\')) {
-                Write-Warning -Message "Skipping '$c'. A CA config string looks like Server\CA Name."
+                Write-Warning "Skipping '$c'. A CA config string looks like Server\CA Name."
                 continue
             }
             if (-not $resolved.Contains($c)) { $resolved.Add($c) }
@@ -1202,7 +1202,7 @@ end {
         $n++
         Write-Progress -Activity 'Checking CA health' -Status "$config ($n of $($resolved.Count))" -PercentComplete (($n - 1) * 100 / $resolved.Count)
         try { Test-CA -Config $config }
-        catch { Write-Warning -Message "Checking $config failed: $($_.Exception.Message)" }
+        catch { Write-Warning "Checking $config failed: $($_.Exception.Message)" }
     }
     Write-Progress -Activity 'Checking CA health' -Completed
 }

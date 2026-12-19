@@ -92,10 +92,10 @@ end {
     if (-not $accepted) { return }
     Assert-DesktopEdition -ComputerName $computers.ToArray() -Message 'Run this from Windows PowerShell 5.1 (powershell.exe) to read this server. The RSA protected configuration provider does not work in PowerShell 7.'
     $run = Invoke-RemoteWorker -ComputerName $computers.ToArray() -Worker $Worker -Options @{ Mode = 'Discover'; ProvidersOnly = $true } -Credential $Credential -UseSSL:$UseSSL -ConfigurationName $ConfigurationName
-    foreach ($m in $run.Missing) { Write-Error -Message "$m did not answer." -ErrorAction $callerErrorAction }
+    foreach ($m in $run.Missing) { Write-Error "$m did not answer." -ErrorAction $callerErrorAction }
     foreach ($r in $run.Results) {
-        if ($r.Error) { Write-Error -Message "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
-        foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning -Message "$($r.ComputerName): $w" } }
+        if ($r.Error) { Write-Error "$($r.ComputerName): $($r.Error)" -ErrorAction $callerErrorAction; continue }
+        foreach ($w in @($r.Warnings)) { if ($w) { Write-Warning "$($r.ComputerName): $w" } }
         $defaults = @($r.DefaultProvider -split ',\s*' | Where-Object { $_ })
         # A provider is usually defined in several machine.config files (32 and 64 bit, v2.0 and v4.0): one object for each.
         foreach ($g in @($r.Providers | Where-Object { $_.Type -eq 'RSA' } | Group-Object -Property Provider, Container | Sort-Object -Property Name)) {

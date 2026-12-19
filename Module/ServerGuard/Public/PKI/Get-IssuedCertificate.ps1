@@ -285,7 +285,7 @@ begin {
             return New-TemplateDirectory -Templates $list
         }
         catch {
-            Write-Warning -Message ("Could not read certificate templates from AD, so template display names are not shown and -Template must match the value the CA stores. {0}" -f $_.Exception.Message)
+            Write-Warning ("Could not read certificate templates from AD, so template display names are not shown and -Template must match the value the CA stores. {0}" -f $_.Exception.Message)
             return $null
         }
     }
@@ -565,7 +565,7 @@ begin {
                     }
                 }
                 catch {
-                    Write-Warning -Message ("Could not read the certificate for request {0} on {1}: {2}" -f $result.RequestID, $ConfigString, $_.Exception.Message)
+                    Write-Warning ("Could not read the certificate for request {0} on {1}: {2}" -f $result.RequestID, $ConfigString, $_.Exception.Message)
                 }
             }
             $result['DnsNames']           = $dnsNames
@@ -601,7 +601,7 @@ begin {
 
     # Template names are only needed from AD when there is something to resolve, but display names are always
     # shown, so the directory is read once up front.
-    Write-Verbose -Message 'Loading certificate template names from Active Directory...'
+    Write-Verbose 'Loading certificate template names from Active Directory...'
     $templateDirectory = Get-TemplateDirectory
 
     $failedCAs   = [System.Collections.Generic.List[string]]::new()
@@ -648,7 +648,7 @@ process {
             }
         }
         catch {
-            Write-Warning -Message ("Skipping CA {0}: {1}" -f $value, $_.Exception.Message)
+            Write-Warning ("Skipping CA {0}: {1}" -f $value, $_.Exception.Message)
             if (-not $failedCAs.Contains($value)) { $failedCAs.Add($value) }
         }
     }
@@ -666,7 +666,7 @@ process {
                 do {
                     $label = if ($key) { "template $key" } else { 'all templates' }
                     Write-Progress -Id 1 -Activity "Querying $configString ($label)" -Status "$read rows read"
-                    Write-Verbose -Message ("{0}: reading {1} after RequestID {2}" -f $configString, $label, $cursor)
+                    Write-Verbose ("{0}: reading {1} after RequestID {2}" -f $configString, $label, $cursor)
 
                     $page = Invoke-CertificatePage -ConfigString $configString -RequestCursor $cursor -TemplateKey $key -Filter $filter
                     $read += $page.Rows.Count
@@ -689,11 +689,11 @@ process {
                     if ($page.Rows.Count -gt 0 -and $page.LastRequestId -le $cursor) { break }
                     $cursor = $page.LastRequestId
                 } while ($page.Rows.Count -eq $PageSize)
-                Write-Verbose -Message ("{0}: {1} rows read for {2}" -f $configString, $read, $label)
+                Write-Verbose ("{0}: {1} rows read for {2}" -f $configString, $read, $label)
             }
         }
         catch {
-            Write-Warning -Message ("Skipping CA {0}: {1}" -f $configString, $_.Exception.Message)
+            Write-Warning ("Skipping CA {0}: {1}" -f $configString, $_.Exception.Message)
             if (-not $failedCAs.Contains($configString)) { $failedCAs.Add($configString) }
         }
     }
@@ -704,9 +704,9 @@ end {
     Write-Progress -Id 1 -Activity 'Querying CAs' -Completed
 
     if ($failedCAs.Count -gt 0) {
-        Write-Warning -Message ("{0} CA(s) could not be queried: {1}" -f $failedCAs.Count, ($failedCAs -join ', '))
+        Write-Warning ("{0} CA(s) could not be queried: {1}" -f $failedCAs.Count, ($failedCAs -join ', '))
     }
     if ($resultCount -eq 0) {
-        Write-Warning -Message 'No matching certificates were found.'
+        Write-Warning 'No matching certificates were found.'
     }
 }
