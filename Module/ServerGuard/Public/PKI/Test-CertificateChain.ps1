@@ -704,12 +704,21 @@ end {
         $computers = @($key -split ',' | Where-Object { $_ })
         $where = if ($computers.Count -gt 0) { $computers -join ', ' } else { [Environment]::MachineName }
         Write-Verbose -Message "Checking $($items.Count) item(s) on $where."
-        $run = Invoke-RemoteWorker -Worker $Worker -Options $options -ComputerName $computers -ReturnErrors @remoting
-        foreach ($err in $run.Errors) {
-            $who = if ($err.ComputerName) { " on $($err.ComputerName)" } else { '' }
-            Write-Error -Message "Could not run the check$($who): $($err.Message)" -ErrorAction Continue
+        if ($computers.Count -eq 0 -and $items.Count -gt 1) {
+            # On this computer each item is checked in its own runspace, so endpoints that answer slowly and CRL
+            # downloads are waited on at the same time.
+            $parameterSets = @($items | ForEach-Object { $one = $options.Clone(); $one['Items'] = @($_); @{ Options = $one } })
+            $results = @(Invoke-Parallel -ScriptBlock $Worker -Parameters $parameterSets)
         }
-        foreach ($r in $run.Results) {
+        else {
+            $run = Invoke-RemoteWorker -Worker $Worker -Options $options -ComputerName $computers -ReturnErrors @remoting
+            foreach ($err in $run.Errors) {
+                $who = if ($err.ComputerName) { " on $($err.ComputerName)" } else { '' }
+                Write-Error -Message "Could not run the check$($who): $($err.Message)" -ErrorAction Continue
+            }
+            $results = $run.Results
+        }
+        foreach ($r in $results) {
             $o = [ordered]@{ PSTypeName = $OutputTypeName }
             foreach ($p in $props) { $o[$p] = $r.$p }
             # Keep the arrays as arrays after remoting.

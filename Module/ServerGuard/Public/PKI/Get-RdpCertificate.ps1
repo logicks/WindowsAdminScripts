@@ -475,7 +475,9 @@ end {
 
     if ($Network) {
         if ($list.Count -eq 0) { $list = @('localhost') }
-        $results = @(& $Worker -Options @{ Mode = 'Network'; Targets = $list; Port = $Port; TimeoutSeconds = $TimeoutSeconds; WarningDays = $WarningDays })
+        # Each server is probed in its own runspace, so servers that answer slowly are waited on at the same time.
+        $parameterSets = @($list | ForEach-Object { @{ Options = @{ Mode = 'Network'; Targets = @($_); Port = $Port; TimeoutSeconds = $TimeoutSeconds; WarningDays = $WarningDays } } })
+        $results = @(Invoke-Parallel -ScriptBlock $Worker -Parameters $parameterSets)
     }
     elseif ($list.Count -eq 0) {
         $results = @(& $Worker -Options @{ Mode = 'Configuration'; WarningDays = $WarningDays })
