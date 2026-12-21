@@ -1,233 +1,294 @@
 <#
 .SYNOPSIS
-    Groups .NET app crashes and unhandled exceptions from the Windows event logs or the Linux journal, so you can see
-    which apps fail most and why.
+	Groups .NET app crashes and unhandled exceptions from the Windows event logs or the Linux journal, so you can see
+	which apps fail most and why.
 
 .DESCRIPTION
-    Reads the crash events of the last days on one or more machines and groups them by app and exception type.
-    Nothing is changed.
+	Reads the crash events of the last days on one or more machines and groups them by app and exception type.
+	Nothing is changed.
 
-    Windows events it reads:
-      Application log  .NET Runtime 1026 (unhandled exception) and 1023 (fatal runtime error).
-      Application log  Application Error 1000 when the faulting module is the .NET runtime, or the exception code
-                       is e0434352 (a .NET exception).
-      Application log  ASP.NET 4.0.30319.0 1309 (unhandled exception in an ASP.NET app).
-      Application log  Errors from the IIS ASP.NET Core Module (app failed to start or crashed).
-      System log       WAS 5011 (an IIS worker process stopped unexpectedly).
+	Windows events it reads:
+	  Application log  .NET Runtime 1026 (unhandled exception) and 1023 (fatal runtime error).
+	  Application log  Application Error 1000 when the faulting module is the .NET runtime, or the exception code
+					   is e0434352 (a .NET exception).
+	  Application log  ASP.NET 4.0.30319.0 1309 (unhandled exception in an ASP.NET app).
+	  Application log  Errors from the IIS ASP.NET Core Module (app failed to start or crashed).
+	  System log       WAS 5011 (an IIS worker process stopped unexpectedly).
 
-    Linux: it reads the systemd journal for "Unhandled exception." lines, which .NET writes to stderr when an app
-    crashes. Reading the whole journal needs root or the systemd-journal group.
+	Linux: it reads the systemd journal for "Unhandled exception." lines, which .NET writes to stderr when an app
+	crashes. Reading the whole journal needs root or the systemd-journal group.
 
-    Each group shows the app, the exception type, the first stack frame when the event has one, the runtime
-    version, how many times it happened and when it first and last happened. Use -Raw to get every event instead.
+	Each group shows the app, the exception type, the first stack frame when the event has one, the runtime
+	version, how many times it happened and when it first and last happened. Use -Raw to get every event instead.
 
 .PARAMETER Days
-    How many days back to read. Default: 7.
+	How many days back to read. Default: 7.
 
 .PARAMETER Raw
-    Return one object per event instead of groups.
+	Return one object per event instead of groups.
 
 .PARAMETER ComputerName
-    Windows machines to check through PowerShell remoting (WinRM). Accepts pipeline input.
+	Windows machines to check through PowerShell remoting (WinRM). Accepts pipeline input.
 
 .PARAMETER HostName
-    Linux, macOS or Windows machines to check through PowerShell remoting over SSH. Needs PowerShell 7.
+	Linux, macOS or Windows machines to check through PowerShell remoting over SSH. Needs PowerShell 7.
 
 .PARAMETER UserName
-    User name for -HostName connections.
+	User name for -HostName connections.
 
 .PARAMETER KeyFilePath
-    SSH private key for -HostName connections.
+	SSH private key for -HostName connections.
 
 .PARAMETER Credential
-    Account for -ComputerName connections.
+	Account for -ComputerName connections.
 
 .PARAMETER UseSSL
-    Connect to WinRM over HTTPS.
+	Connect to WinRM over HTTPS.
 
 .PARAMETER ConfigurationName
-    Optional WinRM endpoint (session configuration).
+	Optional WinRM endpoint (session configuration).
 
 .PARAMETER AcceptDisclaimer
-    Skips the disclaimer prompt so the script can run unattended.
+	Skips the disclaimer prompt so the script can run unattended.
 
 .EXAMPLE
-    .\Get-DotNetCrashReport.ps1
-    Groups the .NET crashes of the last 7 days on this machine.
+	.\Get-DotNetCrashReport.ps1
+	Groups the .NET crashes of the last 7 days on this machine.
 
 .EXAMPLE
-    .\Get-DotNetCrashReport.ps1 -ComputerName WEB01, WEB02 -Days 30 | Sort-Object -Property Count -Descending | Select-Object -First 10
-    Shows the ten most common crashes on two IIS servers in the last 30 days.
+	.\Get-DotNetCrashReport.ps1 -ComputerName WEB01, WEB02 -Days 30 | Sort-Object -Property Count -Descending | Select-Object -First 10
+	Shows the ten most common crashes on two IIS servers in the last 30 days.
 
 .EXAMPLE
-    .\Get-DotNetCrashReport.ps1 -HostName app01 -UserName admin -Raw | Export-Csv -Path crashes.csv -NoTypeInformation
-    Saves every unhandled exception from a Linux server.
+	.\Get-DotNetCrashReport.ps1 -HostName app01 -UserName admin -Raw | Export-Csv -Path crashes.csv -NoTypeInformation
+	Saves every unhandled exception from a Linux server.
 
 .NOTES
-    Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
-    and test it thoroughly in a non-production environment first.
+	Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
+	and test it thoroughly in a non-production environment first.
 #>
 [CmdletBinding()]
 param(
-    [ValidateRange(1, 3650)]
-    [int]$Days = 7,
+	[ValidateRange(1, 3650)]
+	[int]$Days = 7,
 
-    [switch]$Raw,
+	[switch]$Raw,
 
-    [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
-    [Alias('CN', 'Server')]
-    [string[]]$ComputerName,
+	[Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
+	[Alias('CN', 'Server')]
+	[string[]]$ComputerName,
 
-    [string[]]$HostName,
+	[string[]]$HostName,
 
-    [string]$UserName,
+	[string]$UserName,
 
-    [string]$KeyFilePath,
+	[string]$KeyFilePath,
 
-    [System.Management.Automation.PSCredential]$Credential,
+	[System.Management.Automation.PSCredential]$Credential,
 
-    [switch]$UseSSL,
+	[switch]$UseSSL,
 
-    [string]$ConfigurationName,
+	[string]$ConfigurationName,
 
-    [switch]$AcceptDisclaimer
+	[switch]$AcceptDisclaimer
 )
 
-begin {
-    Set-StrictMode -Version 2.0
-    $ErrorActionPreference = 'Stop'
+begin
+{
+	Set-StrictMode -Version 2.0
+	$ErrorActionPreference = 'Stop'
 
-    $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
-    Register-OutputFormat -TypeName 'ServerGuard.DotNetCrash'
-    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
+	$cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+	Register-OutputFormat -TypeName 'ServerGuard.DotNetCrash'
+	$remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
-    $targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
+	$targets = New-Object -TypeName 'System.Collections.Generic.List[string]'
 
-    #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
-    $Worker = {
-        param([hashtable]$Options)
-        Set-StrictMode -Version 2.0
-        $ErrorActionPreference = 'Stop'
+	#region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
+	$Worker = {
+		param([hashtable]$Options)
+		Set-StrictMode -Version 2.0
+		$ErrorActionPreference = 'Stop'
 
-        $computer = [Environment]::MachineName
-        $onWindows = [Environment]::OSVersion.Platform -eq 'Win32NT'
-        $since = (Get-Date).AddDays(-$Options.Days)
+		$computer = [Environment]::MachineName
+		$onWindows = [Environment]::OSVersion.Platform -eq 'Win32NT'
+		$since = (Get-Date).AddDays(-$Options.Days)
 
-        function Out-Event([datetime]$Time, [string]$Source, [string]$App, [string]$Exception, [string]$Frame, [string]$Runtime, [string]$Message) {
-            if ($Message.Length -gt 2000) { $Message = $Message.Substring(0, 2000) + '...' }
-            [pscustomobject]@{
-                ComputerName = $computer
-                Time = $Time
-                Source = $Source
-                Application = $App
-                Exception = $Exception
-                TopFrame = $Frame
-                RuntimeVersion = $Runtime
-                Message = $Message
-            }
-        }
+		function Out-Event([datetime]$Time, [string]$Source, [string]$App, [string]$Exception, [string]$Frame, [string]$Runtime, [string]$Message)
+		{
+			if ($Message.Length -gt 2000) { $Message = $Message.Substring(0, 2000) + '...' }
+			[pscustomobject]@{
+				ComputerName = $computer
+				Time = $Time
+				Source = $Source
+				Application = $App
+				Exception = $Exception
+				TopFrame = $Frame
+				RuntimeVersion = $Runtime
+				Message = $Message
+			}
+		}
 
-        function Read-Events([hashtable]$Filter) {
-            try { return @(Get-WinEvent -FilterHashtable $Filter -ErrorAction Stop) }
-            catch {
-                if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*' -or $_.Exception.Message -match 'No events were found|There is not an event provider') { return @() }
-                Write-Warning -Message "${computer}: could not read $($Filter.LogName) events from $($Filter.ProviderName) ($($_.Exception.Message))."
-                return @()
-            }
-        }
+		function Read-Events([hashtable]$Filter)
+		{
+			try { return @(Get-WinEvent -FilterHashtable $Filter -ErrorAction Stop) }
+			catch
+			{
+				if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*' -or $_.Exception.Message -match 'No events were found|There is not an event provider') { return @() }
+				Write-Warning "${computer}: could not read $($Filter.LogName) events from $($Filter.ProviderName) ($($_.Exception.Message))."
+				return @()
+			}
+		}
 
-        if ($onWindows) {
-            foreach ($e in (Read-Events -Filter @{ LogName = 'Application'; ProviderName = '.NET Runtime'; Id = 1026, 1023; StartTime = $since })) {
-                $m = [string]$e.Message
-                $app = if ($m -match 'Application:\s*(.+)') { $Matches[1].Trim() } else { '' }
-                $ex = if ($m -match 'Exception Info:\s*([\w\.`+<>]+)') { $Matches[1].TrimEnd(':') } elseif ($e.Id -eq 1023) { 'Fatal execution engine error' } else { '' }
-                $rt = if ($m -match '\.NET Version:\s*(\S+)') { $Matches[1] } elseif ($m -match 'Framework Version:\s*(\S+)') { $Matches[1] } elseif ($m -match 'CoreCLR Version:\s*(\S+)') { "CoreCLR $($Matches[1])" } else { '' }
-                $frame = if ($m -match '(?m)^\s+at\s+(.+?)\s*$') { $Matches[1] } else { '' }
-                Out-Event -Time $e.TimeCreated -Source '.NET Runtime' -App $app -Exception $ex -Frame $frame -Runtime $rt -Message $m
-            }
-            foreach ($e in (Read-Events -Filter @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $since })) {
-                $p = @($e.Properties | ForEach-Object { [string]$_.Value })
-                if ($p.Count -lt 7) { continue }
-                $module = $p[3]
-                $code = $p[6]
-                if ($module -notmatch '^(coreclr|clr|clrjit|mscorwks|mscorlib\.ni|System\.Private\.CoreLib)\.dll$' -and $code -notmatch 'e0434352') { continue }
-                Out-Event -Time $e.TimeCreated -Source 'Application Error' -App $p[0] -Exception "Crash in $module (code $code)" -Frame '' -Runtime '' -Message ([string]$e.Message)
-            }
-            foreach ($e in (Read-Events -Filter @{ LogName = 'Application'; ProviderName = 'ASP.NET 4.0.30319.0'; Id = 1309; StartTime = $since })) {
-                $m = [string]$e.Message
-                $vp = if ($m -match 'Application virtual path:\s*(\S+)') { $Matches[1] } else { '' }
-                $proc = if ($m -match 'Process name:\s*(\S+)') { $Matches[1] } else { '' }
-                $site = if ($m -match 'Application domain:\s*/LM/W3SVC/(\d+)/') { "site $($Matches[1]) " } else { '' }
-                $ex = if ($m -match 'Exception type:\s*(\S+)') { $Matches[1] } else { '' }
-                $frame = if ($m -match '(?m)^\s+at\s+(.+?)\s*$') { $Matches[1] } else { '' }
-                Out-Event -Time $e.TimeCreated -Source 'ASP.NET' -App ("$site$vp ($proc)".Trim()) -Exception $ex -Frame $frame -Runtime 'v4.0.30319' -Message $m
-            }
-            foreach ($e in (Read-Events -Filter @{ LogName = 'Application'; ProviderName = 'IIS AspNetCore Module V2', 'IIS AspNetCore Module'; Level = 1, 2; StartTime = $since })) {
-                $m = [string]$e.Message
-                $app = if ($m -match "Application '([^']+)'") { $Matches[1] } else { '' }
-                $first = ($m -split '(?<=\.)\s')[0]
-                $first = $first -replace "Application '[^']+' ", ''
-                Out-Event -Time $e.TimeCreated -Source 'ASP.NET Core Module' -App $app -Exception "Event $($e.Id): $first" -Frame '' -Runtime '' -Message $m
-            }
-            foreach ($e in (Read-Events -Filter @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WAS'; Id = 5011, 5009; StartTime = $since })) {
-                $m = [string]$e.Message
-                $pool = if ($m -match "application pool '([^']+)'") { $Matches[1] } else { '' }
-                Out-Event -Time $e.TimeCreated -Source 'WAS' -App "App pool $pool" -Exception 'Worker process stopped unexpectedly' -Frame '' -Runtime '' -Message $m
-            }
-            return
-        }
+		if ($onWindows)
+		{
+			foreach ($e in (Read-Events -Filter @{ LogName = 'Application'; ProviderName = '.NET Runtime'; Id = 1026, 1023; StartTime = $since }))
+			{
+				$m = [string]$e.Message
+				$app = if ($m -match 'Application:\s*(.+)') { $Matches[1].Trim() } else { '' }
+				$ex = if ($m -match 'Exception Info:\s*([\w\.`+<>]+)') { $Matches[1].TrimEnd(':') } elseif ($e.Id -eq 1023) { 'Fatal execution engine error' } else { '' }
+				$rt = if ($m -match '\.NET Version:\s*(\S+)') { $Matches[1] } elseif ($m -match 'Framework Version:\s*(\S+)') { $Matches[1] } elseif ($m -match 'CoreCLR Version:\s*(\S+)') { "CoreCLR $($Matches[1])" } else { '' }
+				$frame = if ($m -match '(?m)^\s+at\s+(.+?)\s*$') { $Matches[1] } else { '' }
+				$eventParams = @{
+					Time      = $e.TimeCreated
+					Source    = '.NET Runtime'
+					App       = $app
+					Exception = $ex
+					Frame     = $frame
+					Runtime   = $rt
+					Message   = $m
+				}
+				Out-Event @eventParams
+			}
+			foreach ($e in (Read-Events -Filter @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $since }))
+			{
+				$p = @($e.Properties | ForEach-Object { [string]$_.Value })
+				if ($p.Count -lt 7) { continue }
+				$module = $p[3]
+				$code = $p[6]
+				if ($module -notmatch '^(coreclr|clr|clrjit|mscorwks|mscorlib\.ni|System\.Private\.CoreLib)\.dll$' -and $code -notmatch 'e0434352') { continue }
+				$eventParams2 = @{
+					Time      = $e.TimeCreated
+					Source    = 'Application Error'
+					App       = $p[0]
+					Exception = "Crash in $module (code $code)"
+					Frame     = ''
+					Runtime   = ''
+					Message   = ([string]$e.Message)
+				}
+				Out-Event @eventParams2
+			}
+			foreach ($e in (Read-Events -Filter @{ LogName = 'Application'; ProviderName = 'ASP.NET 4.0.30319.0'; Id = 1309; StartTime = $since }))
+			{
+				$m = [string]$e.Message
+				$vp = if ($m -match 'Application virtual path:\s*(\S+)') { $Matches[1] } else { '' }
+				$proc = if ($m -match 'Process name:\s*(\S+)') { $Matches[1] } else { '' }
+				$site = if ($m -match 'Application domain:\s*/LM/W3SVC/(\d+)/') { "site $($Matches[1]) " } else { '' }
+				$ex = if ($m -match 'Exception type:\s*(\S+)') { $Matches[1] } else { '' }
+				$frame = if ($m -match '(?m)^\s+at\s+(.+?)\s*$') { $Matches[1] } else { '' }
+				$eventParams3 = @{
+					Time      = $e.TimeCreated
+					Source    = 'ASP.NET'
+					App       = ("$site$vp ($proc)".Trim())
+					Exception = $ex
+					Frame     = $frame
+					Runtime   = 'v4.0.30319'
+					Message   = $m
+				}
+				Out-Event @eventParams3
+			}
+			foreach ($e in (Read-Events -Filter @{ LogName = 'Application'; ProviderName = 'IIS AspNetCore Module V2', 'IIS AspNetCore Module'; Level = 1, 2; StartTime = $since }))
+			{
+				$m = [string]$e.Message
+				$app = if ($m -match "Application '([^']+)'") { $Matches[1] } else { '' }
+				$first = ($m -split '(?<=\.)\s')[0]
+				$first = $first -replace "Application '[^']+' ", ''
+				$eventParams4 = @{
+					Time      = $e.TimeCreated
+					Source    = 'ASP.NET Core Module'
+					App       = $app
+					Exception = "Event $($e.Id): $first"
+					Frame     = ''
+					Runtime   = ''
+					Message   = $m
+				}
+				Out-Event @eventParams4
+			}
+			foreach ($e in (Read-Events -Filter @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WAS'; Id = 5011, 5009; StartTime = $since }))
+			{
+				$m = [string]$e.Message
+				$pool = if ($m -match "application pool '([^']+)'") { $Matches[1] } else { '' }
+				$eventParams5 = @{
+					Time      = $e.TimeCreated
+					Source    = 'WAS'
+					App       = "App pool $pool"
+					Exception = 'Worker process stopped unexpectedly'
+					Frame     = ''
+					Runtime   = ''
+					Message   = $m
+				}
+				Out-Event @eventParams5
+			}
+			return
+		}
 
-        if (-not (Get-Command -Name journalctl -ErrorAction SilentlyContinue)) {
-            Write-Warning -Message "${computer}: journalctl was not found, so the journal can't be read."
-            return
-        }
-        $sinceText = $since.ToString('yyyy-MM-dd HH:mm:ss')
-        $lines = @(& journalctl --since $sinceText --no-pager -o json -g 'Unhandled exception' 2>$null)
-        if ($LASTEXITCODE -ne 0 -and $lines.Count -eq 0) {
-            # Older journalctl has no -g. Read everything and filter here instead.
-            $lines = @(& journalctl --since $sinceText --no-pager -o json 2>$null | Where-Object { $_ -like '*Unhandled exception*' })
-        }
-        foreach ($l in $lines) {
-            $j = $null
-            try { $j = $l | ConvertFrom-Json } catch { continue }
-            $msg = $j.MESSAGE
-            if ($msg -is [Array]) { $msg = [Text.Encoding]::UTF8.GetString([byte[]]@($msg | ForEach-Object { [byte]$_ })) }
-            $msg = [string]$msg
-            if ($msg -notmatch 'Unhandled exception\.\s*([\w\.`+<>]+)') { continue }
-            $ex = $Matches[1].TrimEnd(':')
-            $app = ''
-            foreach ($n in @('_SYSTEMD_UNIT', 'SYSLOG_IDENTIFIER', '_COMM')) { if (-not $app -and $j.PSObject.Properties.Name -contains $n) { $app = [string]$j.$n } }
-            $time = [DateTimeOffset]::FromUnixTimeMilliseconds([int64]([int64]$j.__REALTIME_TIMESTAMP / 1000)).LocalDateTime
-            Out-Event -Time $time -Source 'journal' -App $app -Exception $ex -Frame '' -Runtime '' -Message $msg
-        }
-    }
-    #endregion
+		if (-not (Get-Command -Name journalctl -ErrorAction SilentlyContinue))
+		{
+			Write-Warning "${computer}: journalctl was not found, so the journal can't be read."
+			return
+		}
+		$sinceText = $since.ToString('yyyy-MM-dd HH:mm:ss')
+		$lines = @(& journalctl --since $sinceText --no-pager -o json -g 'Unhandled exception' 2>$null)
+		if ($LASTEXITCODE -ne 0 -and $lines.Count -eq 0)
+		{
+			# Older journalctl has no -g. Read everything and filter here instead.
+			$lines = @(& journalctl --since $sinceText --no-pager -o json 2>$null | Where-Object { $_ -like '*Unhandled exception*' })
+		}
+		foreach ($l in $lines)
+		{
+			$j = $null
+			try { $j = $l | ConvertFrom-Json } catch { continue }
+			$msg = $j.MESSAGE
+			if ($msg -is [Array]) { $msg = [Text.Encoding]::UTF8.GetString([byte[]]@($msg | ForEach-Object { [byte]$_ })) }
+			$msg = [string]$msg
+			if ($msg -notmatch 'Unhandled exception\.\s*([\w\.`+<>]+)') { continue }
+			$ex = $Matches[1].TrimEnd(':')
+			$app = ''
+			foreach ($n in @('_SYSTEMD_UNIT', 'SYSLOG_IDENTIFIER', '_COMM')) { if (-not $app -and $j.PSObject.Properties.Name -contains $n) { $app = [string]$j.$n } }
+			$time = [DateTimeOffset]::FromUnixTimeMilliseconds([int64]([int64]$j.__REALTIME_TIMESTAMP / 1000)).LocalDateTime
+			Out-Event -Time $time -Source 'journal' -App $app -Exception $ex -Frame '' -Runtime '' -Message $msg
+		}
+	}
+	#endregion
 }
 
-process {
-    if ($cancelled) { return }
-    foreach ($c in @($ComputerName)) { if ($c) { $targets.Add($c) } }
+process
+{
+	if ($cancelled) { return }
+	foreach ($c in @($ComputerName)) { if ($c) { $targets.Add($c) } }
 }
 
-end {
-    if ($cancelled) { return }
-    $events = @(Invoke-RemoteWorker -Worker $Worker -ComputerName $targets -Stream @remoting -Options @{ Days = $Days })
-    if ($Raw) { return $events }
-    foreach ($g in @($events | Group-Object -Property ComputerName, Source, Application, Exception, TopFrame)) {
-        $sorted = @($g.Group | Sort-Object -Property Time)
-        $last = $sorted[-1]
-        [pscustomobject]@{
-            PSTypeName = 'ServerGuard.DotNetCrash'
-            ComputerName   = $last.ComputerName
-            Source         = $last.Source
-            Application    = $last.Application
-            Exception      = $last.Exception
-            TopFrame       = $last.TopFrame
-            RuntimeVersion = (@($sorted | ForEach-Object { $_.RuntimeVersion } | Where-Object { $_ } | Select-Object -Unique) -join ', ')
-            Count          = $g.Count
-            FirstSeen      = $sorted[0].Time
-            LastSeen       = $last.Time
-            Sample         = $last.Message
-        }
-    }
+end
+{
+	if ($cancelled) { return }
+	$events = @(Invoke-RemoteWorker -Worker $Worker -ComputerName $targets -Stream @remoting -Options @{ Days = $Days })
+	if ($Raw) { return $events }
+	foreach ($g in @($events | Group-Object -Property ComputerName, Source, Application, Exception, TopFrame))
+	{
+		$sorted = @($g.Group | Sort-Object -Property Time)
+		$last = $sorted[-1]
+		[pscustomobject]@{
+			PSTypeName = 'ServerGuard.DotNetCrash'
+			ComputerName   = $last.ComputerName
+			Source         = $last.Source
+			Application    = $last.Application
+			Exception      = $last.Exception
+			TopFrame       = $last.TopFrame
+			RuntimeVersion = (@($sorted | ForEach-Object { $_.RuntimeVersion } | Where-Object { $_ } | Select-Object -Unique) -join ', ')
+			Count          = $g.Count
+			FirstSeen      = $sorted[0].Time
+			LastSeen       = $last.Time
+			Sample         = $last.Message
+		}
+	}
 }

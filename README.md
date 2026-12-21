@@ -254,14 +254,24 @@ Module/
 The module is the source for every script. The .ps1 files in the category folders are generated from it, and each one starts with a note saying so. Don't edit them by hand.
 
 1. Change the script in `Module/ServerGuard/Public/<Category>/<Name>.ps1`. Code that more than one script uses goes in `Module/ServerGuard/Private` as a function. Code that runs inside a remoting script block can't call a module function, so it goes in `Private/Include/<name>.ps1` instead, and the script pulls it in with a `#@include <name>` line where the code belongs.
-2. Run `.\Module\build.ps1`. It writes each standalone script to `<Category>/<Name>/<Name>.ps1` with each `#@include` line replaced by its file and the private functions the script calls copied in. The module does the same includes when it loads.
-3. Commit both the module file and the generated script.
+2. Run `.\Module\Style\Format-Code.ps1` to lay out the code, and `.\Module\Style\Test-Style.ps1` to check it (see Code style below). Both need PSScriptAnalyzer: `Install-Module -Name PSScriptAnalyzer -Scope CurrentUser`.
+3. Run `.\Module\build.ps1`. It writes each standalone script to `<Category>/<Name>/<Name>.ps1` with each `#@include` line replaced by its file and the private functions the script calls copied in. The module does the same includes when it loads.
+4. Commit both the module file and the generated script.
 
 To add a script, put it in `Public/<Category>/` and add its name to `FunctionsToExport` in the manifest. If it returns objects with a `PSTypeName`, add a table view for that type in `Formats/` and list it in `FormatsToProcess`. Then run the build, and add a README in the new `<Category>/<Name>/` folder. Add a new category folder when a script doesn't fit an existing one.
 
 Each file in `Public` is written as a script, not a function: comment-based help, then the param block, then the body. The module turns it into a command, and the build turns it into a standalone script, so both have the same help and parameters.
 
-CI runs `.\Module\build.ps1 -Check` on every push and pull request. It fails if a generated script doesn't match the module or the manifest doesn't list every command. To publish a release, set `ModuleVersion` in the manifest and push a matching tag, such as `v0.1.0`.
+### Code style
+
+- Full command names, no aliases.
+- Named parameters: `Get-ChildItem -Path $folder`, not `Get-ChildItem $folder`. The exceptions are the script block of `Where-Object { ... }` and `ForEach-Object { ... }` (named only when `ForEach-Object` also has `-Begin` or `-End`), the text of `Write-Host`, `Write-Output`, `Write-Verbose`, `Write-Warning`, `Write-Debug`, `Write-Information` and `Write-Error` (`Write-Verbose "Reading $file"`), and the Pester blocks and `Should`.
+- Splatting for calls with many parameters, instead of long lines or backtick continuations.
+- Allman braces (an opening brace on its own line) and tab indentation. A script block passed to a command, such as `Where-Object { ... }`, keeps its brace on the same line, because PowerShell needs it there.
+
+The rules are in `Module/Style`: PSScriptAnalyzer settings, and custom rules for the named parameters and their exceptions.
+
+CI runs `.\Module\build.ps1 -Check` and `.\Module\Style\Test-Style.ps1` on every push and pull request. It fails if a generated script doesn't match the module, the manifest doesn't list every command, or the code doesn't follow the style. To publish a release, set `ModuleVersion` in the manifest and push a matching tag, such as `v0.1.0`.
 
 ## License
 

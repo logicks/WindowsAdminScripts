@@ -1,287 +1,396 @@
 <#
 .SYNOPSIS
-    Checks the WCF settings in web.config and app.config files for endpoints and behaviors that weaken security.
+	Checks the WCF settings in web.config and app.config files for endpoints and behaviors that weaken security.
 
 .DESCRIPTION
-    Reads the system.serviceModel section of every web.config and *.exe.config file under the folders you give, or
-    under the IIS sites when you give no folders. It works out the security mode of every service and client
-    endpoint, including the defaults that apply when a binding has no security element, and reports what it found.
-    Nothing is changed.
+	Reads the system.serviceModel section of every web.config and *.exe.config file under the folders you give, or
+	under the IIS sites when you give no folders. It works out the security mode of every service and client
+	endpoint, including the defaults that apply when a binding has no security element, and reports what it found.
+	Nothing is changed.
 
-    What it flags:
-      High    A service endpoint uses security mode None, so messages are neither signed nor encrypted. This
-              includes basicHttpBinding and webHttpBinding with no security settings, and custom bindings with
-              plain httpTransport and no security element.
-      High    TransportCredentialOnly with Basic authentication sends passwords over plain HTTP.
-      High    certificateValidationMode is None, so any certificate is trusted.
-      Medium  TransportCredentialOnly with another credential type. Clients are known but messages are not
-              encrypted.
-      Medium  includeExceptionDetailInFaults is true, so callers see exception details and stack traces.
-      Medium  A client endpoint calls a service over plain HTTP with no message security.
-      Medium  The app has .svc files but no services in config, so WCF adds default endpoints. Over HTTP they use
-              basicHttpBinding with no security.
-      Low     Metadata is published (httpGetEnabled, httpsGetEnabled or a mex endpoint).
-      Low     revocationMode is NoCheck, so revoked certificates are accepted.
-      Low     Message size or reader quotas are set to their maximum, which helps denial of service attacks.
+	What it flags:
+	  High    A service endpoint uses security mode None, so messages are neither signed nor encrypted. This
+			  includes basicHttpBinding and webHttpBinding with no security settings, and custom bindings with
+			  plain httpTransport and no security element.
+	  High    TransportCredentialOnly with Basic authentication sends passwords over plain HTTP.
+	  High    certificateValidationMode is None, so any certificate is trusted.
+	  Medium  TransportCredentialOnly with another credential type. Clients are known but messages are not
+			  encrypted.
+	  Medium  includeExceptionDetailInFaults is true, so callers see exception details and stack traces.
+	  Medium  A client endpoint calls a service over plain HTTP with no message security.
+	  Medium  The app has .svc files but no services in config, so WCF adds default endpoints. Over HTTP they use
+			  basicHttpBinding with no security.
+	  Low     Metadata is published (httpGetEnabled, httpsGetEnabled or a mex endpoint).
+	  Low     revocationMode is NoCheck, so revoked certificates are accepted.
+	  Low     Message size or reader quotas are set to their maximum, which helps denial of service attacks.
 
-    The script reads the files only. It can run on Linux against a copy of the files, but it finds the IIS sites
-    only on Windows.
+	The script reads the files only. It can run on Linux against a copy of the files, but it finds the IIS sites
+	only on Windows.
 
 .PARAMETER Path
-    Folders to search. Accepts pipeline input. Default: the physical folders of every IIS site and app.
+	Folders to search. Accepts pipeline input. Default: the physical folders of every IIS site and app.
 
 .PARAMETER Exclude
-    Folder names to skip anywhere in the tree. Default: .git, node_modules, obj.
+	Folder names to skip anywhere in the tree. Default: .git, node_modules, obj.
 
 .PARAMETER ComputerName
-    Windows machines to check through PowerShell remoting (WinRM). The paths are paths on those machines.
+	Windows machines to check through PowerShell remoting (WinRM). The paths are paths on those machines.
 
 .PARAMETER Credential
-    Account for -ComputerName connections.
+	Account for -ComputerName connections.
 
 .PARAMETER UseSSL
-    Connect to WinRM over HTTPS.
+	Connect to WinRM over HTTPS.
 
 .PARAMETER ConfigurationName
-    Optional WinRM endpoint (session configuration).
+	Optional WinRM endpoint (session configuration).
 
 .PARAMETER AcceptDisclaimer
-    Skips the disclaimer prompt so the script can run unattended.
+	Skips the disclaimer prompt so the script can run unattended.
 
 .EXAMPLE
-    .\Test-WcfEndpointSecurity.ps1
-    Checks the WCF settings of every IIS site on this server.
+	.\Test-WcfEndpointSecurity.ps1
+	Checks the WCF settings of every IIS site on this server.
 
 .EXAMPLE
-    .\Test-WcfEndpointSecurity.ps1 -ComputerName APP01, APP02 -Path 'D:\Services' | Where-Object { $_.Severity -in 'High', 'Medium' }
-    Checks the services under D:\Services on two servers and shows the more serious findings.
+	.\Test-WcfEndpointSecurity.ps1 -ComputerName APP01, APP02 -Path 'D:\Services' | Where-Object { $_.Severity -in 'High', 'Medium' }
+	Checks the services under D:\Services on two servers and shows the more serious findings.
 
 .EXAMPLE
-    .\Get-IisApplication.ps1 -ComputerName WEB01, WEB02 | .\Test-WcfEndpointSecurity.ps1
-    Checks the WCF settings of every IIS app on two servers.
+	.\Get-IisApplication.ps1 -ComputerName WEB01, WEB02 | .\Test-WcfEndpointSecurity.ps1
+	Checks the WCF settings of every IIS app on two servers.
 
 .NOTES
-    Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
-    and test it thoroughly in a non-production environment first.
+	Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
+	and test it thoroughly in a non-production environment first.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
-    [Alias('FullName', 'PhysicalPath', 'Folder')]
-    [string[]]$Path,
+	[Parameter(ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
+	[Alias('FullName', 'PhysicalPath', 'Folder')]
+	[string[]]$Path,
 
-    [string[]]$Exclude = @('.git', 'node_modules', 'obj'),
+	[string[]]$Exclude = @('.git', 'node_modules', 'obj'),
 
-    [Parameter(ValueFromPipelineByPropertyName = $true)]
-    [string[]]$ComputerName,
+	[Parameter(ValueFromPipelineByPropertyName = $true)]
+	[string[]]$ComputerName,
 
-    [System.Management.Automation.PSCredential]$Credential,
+	[System.Management.Automation.PSCredential]$Credential,
 
-    [switch]$UseSSL,
+	[switch]$UseSSL,
 
-    [string]$ConfigurationName,
+	[string]$ConfigurationName,
 
-    [switch]$AcceptDisclaimer
+	[switch]$AcceptDisclaimer
 )
 
-begin {
-    Set-StrictMode -Version 2.0
-    $ErrorActionPreference = 'Stop'
+begin
+{
+	Set-StrictMode -Version 2.0
+	$ErrorActionPreference = 'Stop'
 
-    $cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
-    Register-OutputFormat -TypeName 'ServerGuard.WcfEndpointFinding'
-    $remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
+	$cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+	Register-OutputFormat -TypeName 'ServerGuard.WcfEndpointFinding'
+	$remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
 
-    $groups = [ordered]@{}
+	$groups = [ordered]@{}
 
-    #region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
-    $Worker = {
-        param([hashtable]$Options)
-        Set-StrictMode -Version 2.0
-        $ErrorActionPreference = 'Stop'
+	#region Worker: runs on each target (locally or through Invoke-Command) ----------------------------------------
+	$Worker = {
+		param([hashtable]$Options)
+		Set-StrictMode -Version 2.0
+		$ErrorActionPreference = 'Stop'
 
-        $computer = [Environment]::MachineName
-        $onWindows = [Environment]::OSVersion.Platform -eq 'Win32NT'
-        $exclude = @($Options.Exclude)
-        $roots = @($Options.Path)
-        if ($roots.Count -eq 0 -and $onWindows) {
-            $ahc = Join-Path -Path $env:windir -ChildPath 'System32\inetsrv\config\applicationHost.config'
-            $hasIis = $false
-            try { $hasIis = Test-Path -LiteralPath $ahc -PathType Leaf }
-            catch { throw "${computer}: could not read the IIS configuration ($($_.Exception.GetBaseException().Message)). Run the script elevated, or give -Path." }
-            if ($hasIis) {
-                $x = New-Object -TypeName System.Xml.XmlDocument
-                try { $x.Load($ahc) }
-                catch { throw "${computer}: could not read the IIS configuration ($($_.Exception.GetBaseException().Message)). Run the script elevated, or give -Path." }
-                $roots = @($x.SelectNodes('/configuration/system.applicationHost/sites/site/application/virtualDirectory') | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.GetAttribute('physicalPath')) } | Select-Object -Unique)
-            }
-            else { Write-Warning -Message "${computer}: IIS is not installed. Give -Path to search other folders." }
-        }
-        $roots = @($roots | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) })
+		$computer = [Environment]::MachineName
+		$onWindows = [Environment]::OSVersion.Platform -eq 'Win32NT'
+		$exclude = @($Options.Exclude)
+		$roots = @($Options.Path)
+		if ($roots.Count -eq 0 -and $onWindows)
+		{
+			$ahc = Join-Path -Path $env:windir -ChildPath 'System32\inetsrv\config\applicationHost.config'
+			$hasIis = $false
+			try { $hasIis = Test-Path -LiteralPath $ahc -PathType Leaf }
+			catch { throw "${computer}: could not read the IIS configuration ($($_.Exception.GetBaseException().Message)). Run the script elevated, or give -Path." }
+			if ($hasIis)
+			{
+				$x = New-Object -TypeName System.Xml.XmlDocument
+				try { $x.Load($ahc) }
+				catch { throw "${computer}: could not read the IIS configuration ($($_.Exception.GetBaseException().Message)). Run the script elevated, or give -Path." }
+				$roots = @($x.SelectNodes('/configuration/system.applicationHost/sites/site/application/virtualDirectory') | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.GetAttribute('physicalPath')) } | Select-Object -Unique)
+			}
+			else { Write-Warning "${computer}: IIS is not installed. Give -Path to search other folders." }
+		}
+		$roots = @($roots | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) })
 
-        # Security mode a binding type uses when its config has no security element.
-        $defaultMode = @{
-            basicHttpBinding = 'None'
-            basicHttpsBinding = 'Transport'
-            wsHttpBinding = 'Message'
-            ws2007HttpBinding = 'Message'
-            wsDualHttpBinding = 'Message'
-            wsFederationHttpBinding = 'Message'
-            ws2007FederationHttpBinding = 'Message'
-            netTcpBinding = 'Transport'
-            netNamedPipeBinding = 'Transport'
-            netMsmqBinding = 'Transport'
-            webHttpBinding = 'None'
-            netHttpBinding = 'None'
-            netHttpsBinding = 'Transport'
-            mexHttpBinding = 'None'
-            mexHttpsBinding = 'Transport'
-            mexTcpBinding = 'None'
-            mexNamedPipeBinding = 'None'
-        }
+		# Security mode a binding type uses when its config has no security element.
+		$defaultMode = @{
+			basicHttpBinding = 'None'
+			basicHttpsBinding = 'Transport'
+			wsHttpBinding = 'Message'
+			ws2007HttpBinding = 'Message'
+			wsDualHttpBinding = 'Message'
+			wsFederationHttpBinding = 'Message'
+			ws2007FederationHttpBinding = 'Message'
+			netTcpBinding = 'Transport'
+			netNamedPipeBinding = 'Transport'
+			netMsmqBinding = 'Transport'
+			webHttpBinding = 'None'
+			netHttpBinding = 'None'
+			netHttpsBinding = 'Transport'
+			mexHttpBinding = 'None'
+			mexHttpsBinding = 'Transport'
+			mexTcpBinding = 'None'
+			mexNamedPipeBinding = 'None'
+		}
 
-        function Get-BindingInfo([System.Xml.XmlNode]$Sm, [string]$Type, [string]$Name) {
-            $info = [pscustomobject]@{ Mode = ''; Transport = ''; Message = ''; Node = $null }
-            if ($defaultMode.ContainsKey($Type)) { $info.Mode = $defaultMode[$Type] }
-            $node = $null
-            if ($Sm) {
-                $section = $Sm.SelectSingleNode("bindings/$Type")
-                if ($section) {
-                    foreach ($b in @($section.SelectNodes('binding'))) {
-                        if ($b.GetAttribute('name') -eq $Name) { $node = $b; break }
-                    }
-                }
-            }
-            $info.Node = $node
-            if ($Type -eq 'customBinding') {
-                $info.Mode = 'Custom'
-                if ($node) {
-                    $hasSecurity = [bool]$node.SelectSingleNode('security')
-                    if ($node.SelectSingleNode('httpTransport') -and -not $hasSecurity) { $info.Mode = 'None' }
-                    elseif ($node.SelectSingleNode('httpsTransport') -or $node.SelectSingleNode('sslStreamSecurity') -or $node.SelectSingleNode('windowsStreamSecurity') -or $hasSecurity) { $info.Mode = 'Secured' }
-                }
-                return $info
-            }
-            if ($node) {
-                $s = $node.SelectSingleNode('security')
-                if ($s) {
-                    if ($s.GetAttribute('mode')) { $info.Mode = $s.GetAttribute('mode') }
-                    $t = $s.SelectSingleNode('transport'); if ($t) { $info.Transport = $t.GetAttribute('clientCredentialType') }
-                    $m = $s.SelectSingleNode('message'); if ($m) { $info.Message = $m.GetAttribute('clientCredentialType') }
-                }
-            }
-            return $info
-        }
+		function Get-BindingInfo([System.Xml.XmlNode]$Sm, [string]$Type, [string]$Name)
+		{
+			$info = [pscustomobject]@{ Mode = ''; Transport = ''; Message = ''; Node = $null }
+			if ($defaultMode.ContainsKey($Type)) { $info.Mode = $defaultMode[$Type] }
+			$node = $null
+			if ($Sm)
+			{
+				$section = $Sm.SelectSingleNode("bindings/$Type")
+				if ($section)
+				{
+					foreach ($b in @($section.SelectNodes('binding')))
+					{
+						if ($b.GetAttribute('name') -eq $Name) { $node = $b; break }
+					}
+				}
+			}
+			$info.Node = $node
+			if ($Type -eq 'customBinding')
+			{
+				$info.Mode = 'Custom'
+				if ($node)
+				{
+					$hasSecurity = [bool]$node.SelectSingleNode('security')
+					if ($node.SelectSingleNode('httpTransport') -and -not $hasSecurity) { $info.Mode = 'None' }
+					elseif ($node.SelectSingleNode('httpsTransport') -or $node.SelectSingleNode('sslStreamSecurity') -or $node.SelectSingleNode('windowsStreamSecurity') -or $hasSecurity) { $info.Mode = 'Secured' }
+				}
+				return $info
+			}
+			if ($node)
+			{
+				$s = $node.SelectSingleNode('security')
+				if ($s)
+				{
+					if ($s.GetAttribute('mode')) { $info.Mode = $s.GetAttribute('mode') }
+					$t = $s.SelectSingleNode('transport'); if ($t) { $info.Transport = $t.GetAttribute('clientCredentialType') }
+					$m = $s.SelectSingleNode('message'); if ($m) { $info.Message = $m.GetAttribute('clientCredentialType') }
+				}
+			}
+			return $info
+		}
 
-        function Test-Config([IO.FileInfo]$File) {
-            $x = New-Object -TypeName System.Xml.XmlDocument
-            $x.XmlResolver = $null
-            try { $x.Load($File.FullName) }
-            catch { Write-Warning -Message "${computer}: could not read $($File.FullName) ($($_.Exception.GetBaseException().Message))"; return }
-            $sm = $x.SelectSingleNode('/configuration/system.serviceModel | /configuration/location/system.serviceModel')
+		function Test-Config([IO.FileInfo]$File)
+		{
+			$x = New-Object -TypeName System.Xml.XmlDocument
+			$x.XmlResolver = $null
+			try { $x.Load($File.FullName) }
+			catch { Write-Warning "${computer}: could not read $($File.FullName) ($($_.Exception.GetBaseException().Message))"; return }
+			$sm = $x.SelectSingleNode('/configuration/system.serviceModel | /configuration/location/system.serviceModel')
 
-            function Out-Finding([string]$Severity, [string]$Element, [string]$Address, [string]$Binding, [string]$Mode, [string]$Finding, [string]$Fix) {
-                [pscustomobject]@{
-                    ComputerName = $computer
-                    File = $File.FullName
-                    Element = $Element
-                    Address = $Address
-                    Binding = $Binding
-                    SecurityMode = $Mode
-                    Severity = $Severity
-                    Finding = $Finding
-                    Fix = $Fix
-                }
-            }
+			function Out-Finding([string]$Severity, [string]$Element, [string]$Address, [string]$Binding, [string]$Mode, [string]$Finding, [string]$Fix)
+			{
+				[pscustomobject]@{
+					ComputerName = $computer
+					File = $File.FullName
+					Element = $Element
+					Address = $Address
+					Binding = $Binding
+					SecurityMode = $Mode
+					Severity = $Severity
+					Finding = $Finding
+					Fix = $Fix
+				}
+			}
 
-            $svcFiles = @()
-            if ($File.Name -eq 'web.config') { $svcFiles = @(Get-ChildItem -LiteralPath $File.DirectoryName -Filter '*.svc' -File -ErrorAction SilentlyContinue) }
-            $services = @()
-            if ($sm) { $services = @($sm.SelectNodes('services/service')) }
-            if ($svcFiles.Count -gt 0 -and $services.Count -eq 0) {
-                Out-Finding -Severity 'Medium' -Element ($svcFiles[0].Name) -Address '' -Binding 'basicHttpBinding' -Mode 'None' -Finding 'The app has .svc files but no services in config. WCF adds default endpoints, which use basicHttpBinding with no security over HTTP.' -Fix 'Define the services and endpoints in config with transport security, or map http to a secure binding in protocolMapping.'
-            }
-            if (-not $sm) { return }
+			$svcFiles = @()
+			if ($File.Name -eq 'web.config') { $svcFiles = @(Get-ChildItem -LiteralPath $File.DirectoryName -Filter '*.svc' -File -ErrorAction SilentlyContinue) }
+			$services = @()
+			if ($sm) { $services = @($sm.SelectNodes('services/service')) }
+			if ($svcFiles.Count -gt 0 -and $services.Count -eq 0)
+			{
+				$findingParams = @{
+					Severity = 'Medium'
+					Element  = ($svcFiles[0].Name)
+					Address  = ''
+					Binding  = 'basicHttpBinding'
+					Mode     = 'None'
+					Finding  = 'The app has .svc files but no services in config. WCF adds default endpoints, which use basicHttpBinding with no security over HTTP.'
+					Fix      = 'Define the services and endpoints in config with transport security, or map http to a secure binding in protocolMapping.'
+				}
+				Out-Finding @findingParams
+			}
+			if (-not $sm) { return }
 
-            foreach ($svc in $services) {
-                $svcName = $svc.GetAttribute('name')
-                foreach ($ep in @($svc.SelectNodes('endpoint'))) {
-                    $type = $ep.GetAttribute('binding')
-                    $addr = $ep.GetAttribute('address')
-                    $contract = $ep.GetAttribute('contract')
-                    $b = Get-BindingInfo -Sm $sm -Type $type -Name $ep.GetAttribute('bindingConfiguration')
-                    $element = "$svcName ($contract)"
-                    if ($contract -eq 'IMetadataExchange' -or $type -like 'mex*') {
-                        Out-Finding -Severity 'Low' -Element $element -Address $addr -Binding $type -Mode $b.Mode -Finding 'A metadata (mex) endpoint publishes the service description.' -Fix 'Remove the mex endpoint in production unless clients need it.'
-                        continue
-                    }
-                    if ($b.Mode -eq 'None' -and $type -ne 'netNamedPipeBinding') {
-                        Out-Finding -Severity 'High' -Element $element -Address $addr -Binding $type -Mode $b.Mode -Finding 'Messages are neither signed nor encrypted, and callers are not authenticated by WCF.' -Fix 'Use security mode Transport (HTTPS) or Message, or a secure binding such as basicHttpsBinding.'
-                    }
-                    elseif ($b.Mode -eq 'TransportCredentialOnly') {
-                        if ($b.Transport -eq 'Basic') { Out-Finding -Severity 'High' -Element $element -Address $addr -Binding $type -Mode $b.Mode -Finding 'TransportCredentialOnly with Basic authentication sends user names and passwords over plain HTTP.' -Fix 'Use security mode Transport so the connection uses HTTPS.' }
-                        else { Out-Finding -Severity 'Medium' -Element $element -Address $addr -Binding $type -Mode $b.Mode -Finding 'TransportCredentialOnly authenticates callers but does not encrypt messages.' -Fix 'Use security mode Transport so the connection uses HTTPS.' }
-                    }
-                    if ($b.Node) {
-                        $max = $b.Node.GetAttribute('maxReceivedMessageSize')
-                        $rq = $b.Node.SelectSingleNode('readerQuotas')
-                        $big = ($max -and [double]$max -ge 2147483647)
-                        if ($rq) { foreach ($a in @('maxStringContentLength', 'maxArrayLength', 'maxBytesPerRead', 'maxDepth', 'maxNameTableCharCount')) { if ($rq.GetAttribute($a) -and [double]$rq.GetAttribute($a) -ge 2147483647) { $big = $true } } }
-                        if ($big) { Out-Finding -Severity 'Low' -Element $element -Address $addr -Binding $type -Mode $b.Mode -Finding 'Message size or reader quotas are set to the maximum. Large messages can use up memory.' -Fix 'Set the limits to what the service really needs.' }
-                    }
-                }
-            }
+			foreach ($svc in $services)
+			{
+				$svcName = $svc.GetAttribute('name')
+				foreach ($ep in @($svc.SelectNodes('endpoint')))
+				{
+					$type = $ep.GetAttribute('binding')
+					$addr = $ep.GetAttribute('address')
+					$contract = $ep.GetAttribute('contract')
+					$b = Get-BindingInfo -Sm $sm -Type $type -Name $ep.GetAttribute('bindingConfiguration')
+					$element = "$svcName ($contract)"
+					if ($contract -eq 'IMetadataExchange' -or $type -like 'mex*')
+					{
+						$findingParams2 = @{
+							Severity = 'Low'
+							Element  = $element
+							Address  = $addr
+							Binding  = $type
+							Mode     = $b.Mode
+							Finding  = 'A metadata (mex) endpoint publishes the service description.'
+							Fix      = 'Remove the mex endpoint in production unless clients need it.'
+						}
+						Out-Finding @findingParams2
+						continue
+					}
+					if ($b.Mode -eq 'None' -and $type -ne 'netNamedPipeBinding')
+					{
+						$findingParams3 = @{
+							Severity = 'High'
+							Element  = $element
+							Address  = $addr
+							Binding  = $type
+							Mode     = $b.Mode
+							Finding  = 'Messages are neither signed nor encrypted, and callers are not authenticated by WCF.'
+							Fix      = 'Use security mode Transport (HTTPS) or Message, or a secure binding such as basicHttpsBinding.'
+						}
+						Out-Finding @findingParams3
+					}
+					elseif ($b.Mode -eq 'TransportCredentialOnly')
+					{
+						if ($b.Transport -eq 'Basic') { Out-Finding -Severity 'High' -Element $element -Address $addr -Binding $type -Mode $b.Mode -Finding 'TransportCredentialOnly with Basic authentication sends user names and passwords over plain HTTP.' -Fix 'Use security mode Transport so the connection uses HTTPS.' }
+						else { Out-Finding -Severity 'Medium' -Element $element -Address $addr -Binding $type -Mode $b.Mode -Finding 'TransportCredentialOnly authenticates callers but does not encrypt messages.' -Fix 'Use security mode Transport so the connection uses HTTPS.' }
+					}
+					if ($b.Node)
+					{
+						$max = $b.Node.GetAttribute('maxReceivedMessageSize')
+						$rq = $b.Node.SelectSingleNode('readerQuotas')
+						$big = ($max -and [double]$max -ge 2147483647)
+						if ($rq) { foreach ($a in @('maxStringContentLength', 'maxArrayLength', 'maxBytesPerRead', 'maxDepth', 'maxNameTableCharCount')) { if ($rq.GetAttribute($a) -and [double]$rq.GetAttribute($a) -ge 2147483647) { $big = $true } } }
+						if ($big) { Out-Finding -Severity 'Low' -Element $element -Address $addr -Binding $type -Mode $b.Mode -Finding 'Message size or reader quotas are set to the maximum. Large messages can use up memory.' -Fix 'Set the limits to what the service really needs.' }
+					}
+				}
+			}
 
-            foreach ($beh in @($sm.SelectNodes('behaviors/serviceBehaviors/behavior'))) {
-                $name = "serviceBehavior '$($beh.GetAttribute('name'))'"
-                $dbg = $beh.SelectSingleNode('serviceDebug')
-                if ($dbg -and $dbg.GetAttribute('includeExceptionDetailInFaults') -eq 'true') {
-                    Out-Finding -Severity 'Medium' -Element $name -Address '' -Binding '' -Mode '' -Finding 'includeExceptionDetailInFaults is true. Callers see exception details and stack traces.' -Fix 'Set it to false in production.'
-                }
-                $meta = $beh.SelectSingleNode('serviceMetadata')
-                if ($meta -and ($meta.GetAttribute('httpGetEnabled') -eq 'true' -or $meta.GetAttribute('httpsGetEnabled') -eq 'true')) {
-                    $how = if ($meta.GetAttribute('httpGetEnabled') -eq 'true') { 'over HTTP' } else { 'over HTTPS' }
-                    Out-Finding -Severity 'Low' -Element $name -Address '' -Binding '' -Mode '' -Finding "The service description (WSDL) is published $how." -Fix 'Turn off httpGetEnabled and httpsGetEnabled in production unless clients need it.'
-                }
-            }
-            foreach ($auth in @($sm.SelectNodes('behaviors/*/behavior//authentication'))) {
-                $beh = $auth.ParentNode
-                while ($beh -and $beh.LocalName -ne 'behavior') { $beh = $beh.ParentNode }
-                $name = "behavior '$(if ($beh) { $beh.GetAttribute('name') })' $($auth.ParentNode.LocalName)"
-                if ($auth.GetAttribute('certificateValidationMode') -eq 'None') {
-                    Out-Finding -Severity 'High' -Element $name -Address '' -Binding '' -Mode '' -Finding 'certificateValidationMode is None, so any certificate is trusted.' -Fix 'Use ChainTrust or PeerOrChainTrust.'
-                }
-                if ($auth.GetAttribute('revocationMode') -eq 'NoCheck') {
-                    Out-Finding -Severity 'Low' -Element $name -Address '' -Binding '' -Mode '' -Finding 'revocationMode is NoCheck, so revoked certificates are accepted.' -Fix 'Use Online or Offline.'
-                }
-            }
+			foreach ($beh in @($sm.SelectNodes('behaviors/serviceBehaviors/behavior')))
+			{
+				$name = "serviceBehavior '$($beh.GetAttribute('name'))'"
+				$dbg = $beh.SelectSingleNode('serviceDebug')
+				if ($dbg -and $dbg.GetAttribute('includeExceptionDetailInFaults') -eq 'true')
+				{
+					$findingParams4 = @{
+						Severity = 'Medium'
+						Element  = $name
+						Address  = ''
+						Binding  = ''
+						Mode     = ''
+						Finding  = 'includeExceptionDetailInFaults is true. Callers see exception details and stack traces.'
+						Fix      = 'Set it to false in production.'
+					}
+					Out-Finding @findingParams4
+				}
+				$meta = $beh.SelectSingleNode('serviceMetadata')
+				if ($meta -and ($meta.GetAttribute('httpGetEnabled') -eq 'true' -or $meta.GetAttribute('httpsGetEnabled') -eq 'true'))
+				{
+					$how = if ($meta.GetAttribute('httpGetEnabled') -eq 'true') { 'over HTTP' } else { 'over HTTPS' }
+					$findingParams5 = @{
+						Severity = 'Low'
+						Element  = $name
+						Address  = ''
+						Binding  = ''
+						Mode     = ''
+						Finding  = "The service description (WSDL) is published $how."
+						Fix      = 'Turn off httpGetEnabled and httpsGetEnabled in production unless clients need it.'
+					}
+					Out-Finding @findingParams5
+				}
+			}
+			foreach ($auth in @($sm.SelectNodes('behaviors/*/behavior//authentication')))
+			{
+				$beh = $auth.ParentNode
+				while ($beh -and $beh.LocalName -ne 'behavior') { $beh = $beh.ParentNode }
+				$name = "behavior '$(if ($beh) { $beh.GetAttribute('name') })' $($auth.ParentNode.LocalName)"
+				if ($auth.GetAttribute('certificateValidationMode') -eq 'None')
+				{
+					$findingParams6 = @{
+						Severity = 'High'
+						Element  = $name
+						Address  = ''
+						Binding  = ''
+						Mode     = ''
+						Finding  = 'certificateValidationMode is None, so any certificate is trusted.'
+						Fix      = 'Use ChainTrust or PeerOrChainTrust.'
+					}
+					Out-Finding @findingParams6
+				}
+				if ($auth.GetAttribute('revocationMode') -eq 'NoCheck')
+				{
+					$findingParams7 = @{
+						Severity = 'Low'
+						Element  = $name
+						Address  = ''
+						Binding  = ''
+						Mode     = ''
+						Finding  = 'revocationMode is NoCheck, so revoked certificates are accepted.'
+						Fix      = 'Use Online or Offline.'
+					}
+					Out-Finding @findingParams7
+				}
+			}
 
-            foreach ($ep in @($sm.SelectNodes('client/endpoint'))) {
-                $type = $ep.GetAttribute('binding')
-                $addr = $ep.GetAttribute('address')
-                $b = Get-BindingInfo -Sm $sm -Type $type -Name $ep.GetAttribute('bindingConfiguration')
-                if ($addr -match '^http://' -and $b.Mode -in @('None', 'TransportCredentialOnly')) {
-                    Out-Finding -Severity 'Medium' -Element "client $($ep.GetAttribute('name')) ($($ep.GetAttribute('contract')))" -Address $addr -Binding $type -Mode $b.Mode -Finding 'The client calls a service over plain HTTP with no message security.' -Fix 'Call the service over HTTPS.'
-                }
-            }
-        }
+			foreach ($ep in @($sm.SelectNodes('client/endpoint')))
+			{
+				$type = $ep.GetAttribute('binding')
+				$addr = $ep.GetAttribute('address')
+				$b = Get-BindingInfo -Sm $sm -Type $type -Name $ep.GetAttribute('bindingConfiguration')
+				if ($addr -match '^http://' -and $b.Mode -in @('None', 'TransportCredentialOnly'))
+				{
+					$findingParams8 = @{
+						Severity = 'Medium'
+						Element  = "client $($ep.GetAttribute('name')) ($($ep.GetAttribute('contract')))"
+						Address  = $addr
+						Binding  = $type
+						Mode     = $b.Mode
+						Finding  = 'The client calls a service over plain HTTP with no message security.'
+						Fix      = 'Call the service over HTTPS.'
+					}
+					Out-Finding @findingParams8
+				}
+			}
+		}
 
-#@include folders
+		#@include folders
 
-        foreach ($file in @(Get-FolderFile -Root $roots -Exclude $exclude)) {
-            if ($file.Name -eq 'web.config' -or $file.Name -like '*.exe.config') { Test-Config -File $file }
-        }
-    }
-    #endregion
+		foreach ($file in @(Get-FolderFile -Root $roots -Exclude $exclude))
+		{
+			if ($file.Name -eq 'web.config' -or $file.Name -like '*.exe.config') { Test-Config -File $file }
+		}
+	}
+	#endregion
 }
 
-process {
-    if ($cancelled) { return }
-    # Paths are kept per server, so piped apps and services are scanned where they are.
-    Add-PathGroup -Groups $groups -ComputerName $ComputerName -Path $Path
+process
+{
+	if ($cancelled) { return }
+	# Paths are kept per server, so piped apps and services are scanned where they are.
+	Add-PathGroup -Groups $groups -ComputerName $ComputerName -Path $Path
 }
 
-end {
-    if ($cancelled) { return }
-    Invoke-PathGroup -Groups $groups -Worker $Worker -Remoting $remoting -Options @{ Exclude = $Exclude } | Add-OutputType -TypeName 'ServerGuard.WcfEndpointFinding'
+end
+{
+	if ($cancelled) { return }
+	$pathGroupParams = @{
+		Groups   = $groups
+		Worker   = $Worker
+		Remoting = $remoting
+		Options  = @{ Exclude = $Exclude }
+	}
+	Invoke-PathGroup @pathGroupParams | Add-OutputType -TypeName 'ServerGuard.WcfEndpointFinding'
 }

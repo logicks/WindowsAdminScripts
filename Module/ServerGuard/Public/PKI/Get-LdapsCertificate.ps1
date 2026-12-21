@@ -1,327 +1,354 @@
 <#
 .SYNOPSIS
-    Checks the certificate each domain controller presents for LDAPS, and flags certificates that are expired,
-    expiring, untrusted or wrong for the server.
+	Checks the certificate each domain controller presents for LDAPS, and flags certificates that are expired,
+	expiring, untrusted or wrong for the server.
 
 .DESCRIPTION
-    Connects to each domain controller on the LDAPS port (636 by default), completes a TLS handshake and checks
-    the certificate the server presents. This is the certificate LDAPS clients really get, so it also catches a
-    domain controller that still serves an old certificate after a new one was installed. Nothing is changed.
+	Connects to each domain controller on the LDAPS port (636 by default), completes a TLS handshake and checks
+	the certificate the server presents. This is the certificate LDAPS clients really get, so it also catches a
+	domain controller that still serves an old certificate after a new one was installed. Nothing is changed.
 
-    The script needs no agent, remoting or admin rights on the domain controllers. It only needs to reach the
-    LDAPS port. Chain trust is checked against the certificate stores of the machine that runs the script.
+	The script needs no agent, remoting or admin rights on the domain controllers. It only needs to reach the
+	LDAPS port. Chain trust is checked against the certificate stores of the machine that runs the script.
 
-    What it flags:
-      High    No TLS handshake on the port, so LDAPS doesn't work there.
-      High    The certificate has expired or is not valid yet.
-      High    The certificate has no Server Authentication EKU.
-      High    The server name is not in the certificate.
-      High    The certificate chain is not trusted on this machine.
-      High    The certificate is revoked (only with -CheckRevocation).
-      Medium  The certificate expires within -WarningDays days.
-      Medium  The certificate is signed with SHA-1 or MD5, or has an RSA key under 2048 bits.
-      Medium  The handshake used a TLS version older than 1.2.
-      Medium  Revocation could not be checked (only with -CheckRevocation).
-      Low     The certificate is self-signed.
+	What it flags:
+	  High    No TLS handshake on the port, so LDAPS doesn't work there.
+	  High    The certificate has expired or is not valid yet.
+	  High    The certificate has no Server Authentication EKU.
+	  High    The server name is not in the certificate.
+	  High    The certificate chain is not trusted on this machine.
+	  High    The certificate is revoked (only with -CheckRevocation).
+	  Medium  The certificate expires within -WarningDays days.
+	  Medium  The certificate is signed with SHA-1 or MD5, or has an RSA key under 2048 bits.
+	  Medium  The handshake used a TLS version older than 1.2.
+	  Medium  Revocation could not be checked (only with -CheckRevocation).
+	  Low     The certificate is self-signed.
 
-    Without -ComputerName or pipeline input, the script finds the domain controllers of the current domain.
-    Use -Domain for another domain, or -Forest for every domain in the forest.
+	Without -ComputerName or pipeline input, the script finds the domain controllers of the current domain.
+	Use -Domain for another domain, or -Forest for every domain in the forest.
 
-    It returns one object per domain controller and port. Export them with Export-Csv or ConvertTo-Json.
+	It returns one object per domain controller and port. Export them with Export-Csv or ConvertTo-Json.
 
 .PARAMETER ComputerName
-    Domain controllers to check. Accepts pipeline input, including objects from Get-ADDomainController
-    (HostName) and Get-ADComputer (DNSHostName).
+	Domain controllers to check. Accepts pipeline input, including objects from Get-ADDomainController
+	(HostName) and Get-ADComputer (DNSHostName).
 
 .PARAMETER Domain
-    Find and check every domain controller in this domain.
+	Find and check every domain controller in this domain.
 
 .PARAMETER Forest
-    Find and check every domain controller in every domain of the current forest.
+	Find and check every domain controller in every domain of the current forest.
 
 .PARAMETER Port
-    Ports to check. Default: 636. Add 3269 to check the global catalog port as well.
+	Ports to check. Default: 636. Add 3269 to check the global catalog port as well.
 
 .PARAMETER WarningDays
-    Flag certificates that expire within this many days. Default: 30.
+	Flag certificates that expire within this many days. Default: 30.
 
 .PARAMETER TimeoutSeconds
-    How long to wait for each connection and handshake. Default: 5.
+	How long to wait for each connection and handshake. Default: 5.
 
 .PARAMETER CheckRevocation
-    Also check whether the certificate or its issuers are revoked. This needs the machine that runs the script
-    to reach the CRL or OCSP addresses in the certificates.
+	Also check whether the certificate or its issuers are revoked. This needs the machine that runs the script
+	to reach the CRL or OCSP addresses in the certificates.
 
 .PARAMETER AcceptDisclaimer
-    Skips the disclaimer prompt so the script can run unattended.
+	Skips the disclaimer prompt so the script can run unattended.
 
 .EXAMPLE
-    .\Get-LdapsCertificate.ps1
-    Checks every domain controller in the current domain on port 636.
+	.\Get-LdapsCertificate.ps1
+	Checks every domain controller in the current domain on port 636.
 
 .EXAMPLE
-    .\Get-LdapsCertificate.ps1 -Forest -Port 636, 3269 | Where-Object { $_.Severity -in 'High', 'Medium' }
-    Checks LDAPS and the global catalog port on every domain controller in the forest and shows only problems.
+	.\Get-LdapsCertificate.ps1 -Forest -Port 636, 3269 | Where-Object { $_.Severity -in 'High', 'Medium' }
+	Checks LDAPS and the global catalog port on every domain controller in the forest and shows only problems.
 
 .EXAMPLE
-    Get-ADDomainController -Filter { Site -eq 'London' } | .\Get-LdapsCertificate.ps1 -WarningDays 60
-    Checks the domain controllers in one site, using the ActiveDirectory module to pick them.
+	Get-ADDomainController -Filter { Site -eq 'London' } | .\Get-LdapsCertificate.ps1 -WarningDays 60
+	Checks the domain controllers in one site, using the ActiveDirectory module to pick them.
 
 .EXAMPLE
-    .\Get-LdapsCertificate.ps1 -Forest | Sort-Object -Property DaysLeft | Export-Csv -Path .\ldaps.csv -NoTypeInformation
-    Exports the results for every domain controller, soonest expiry first.
+	.\Get-LdapsCertificate.ps1 -Forest | Sort-Object -Property DaysLeft | Export-Csv -Path .\ldaps.csv -NoTypeInformation
+	Exports the results for every domain controller, soonest expiry first.
 
 .NOTES
-    Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
-    and test it thoroughly in a non-production environment first.
+	Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it at your own risk
+	and test it thoroughly in a non-production environment first.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Computer')]
 param(
-    [Parameter(ParameterSetName = 'Computer', Position = 0, ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
-    [Alias('DNSHostName', 'HostName', 'CN')]
-    [string[]]$ComputerName,
+	[Parameter(ParameterSetName = 'Computer', Position = 0, ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
+	[Alias('DNSHostName', 'HostName', 'CN')]
+	[string[]]$ComputerName,
 
-    [Parameter(ParameterSetName = 'Domain', Mandatory = $true)]
-    [string]$Domain,
+	[Parameter(ParameterSetName = 'Domain', Mandatory = $true)]
+	[string]$Domain,
 
-    [Parameter(ParameterSetName = 'Forest', Mandatory = $true)]
-    [switch]$Forest,
+	[Parameter(ParameterSetName = 'Forest', Mandatory = $true)]
+	[switch]$Forest,
 
-    [ValidateRange(1, 65535)]
-    [int[]]$Port = @(636),
+	[ValidateRange(1, 65535)]
+	[int[]]$Port = @(636),
 
-    [ValidateRange(1, 3650)]
-    [int]$WarningDays = 30,
+	[ValidateRange(1, 3650)]
+	[int]$WarningDays = 30,
 
-    [ValidateRange(1, 300)]
-    [int]$TimeoutSeconds = 5,
+	[ValidateRange(1, 300)]
+	[int]$TimeoutSeconds = 5,
 
-    [switch]$CheckRevocation,
+	[switch]$CheckRevocation,
 
-    [switch]$AcceptDisclaimer
+	[switch]$AcceptDisclaimer
 )
 
-begin {
-    Set-StrictMode -Version 2.0
-    $ErrorActionPreference = 'Stop'
+begin
+{
+	Set-StrictMode -Version 2.0
+	$ErrorActionPreference = 'Stop'
 
-    $script:cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
-    Register-OutputFormat -TypeName 'ServerGuard.LdapsCertificate'
+	$script:cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
+	Register-OutputFormat -TypeName 'ServerGuard.LdapsCertificate'
 
-    $defaultDisplay = [string[]]@('ComputerName', 'Port', 'Severity', 'Subject', 'NotAfter', 'DaysLeft', 'Thumbprint')
-    $displaySet = New-Object -TypeName System.Management.Automation.PSPropertySet -ArgumentList @('DefaultDisplayPropertySet', $defaultDisplay)
-    $standardMembers = [System.Management.Automation.PSMemberInfo[]]@($displaySet)
-    $seen = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @([StringComparer]::OrdinalIgnoreCase)
-    $script:inputCount = 0
+	$defaultDisplay = [string[]]@('ComputerName', 'Port', 'Severity', 'Subject', 'NotAfter', 'DaysLeft', 'Thumbprint')
+	$displaySet = New-Object -TypeName System.Management.Automation.PSPropertySet -ArgumentList @('DefaultDisplayPropertySet', $defaultDisplay)
+	$standardMembers = [System.Management.Automation.PSMemberInfo[]]@($displaySet)
+	$seen = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @([StringComparer]::OrdinalIgnoreCase)
+	$script:inputCount = 0
 
-    function Get-DomainControllerName {
-        param([string]$DomainName, [switch]$WholeForest)
-        $ad = [System.DirectoryServices.ActiveDirectory.DirectoryContextType]
-        $domains = @()
-        if ($WholeForest) {
-            $domains = @([System.DirectoryServices.ActiveDirectory.Forest]::GetCurrentForest().Domains)
-        }
-        elseif ($DomainName) {
-            $context = New-Object -TypeName System.DirectoryServices.ActiveDirectory.DirectoryContext -ArgumentList @($ad::Domain, $DomainName)
-            $domains = @([System.DirectoryServices.ActiveDirectory.Domain]::GetDomain($context))
-        }
-        else {
-            $domains = @([System.DirectoryServices.ActiveDirectory.Domain]::GetCurrentDomain())
-        }
-        foreach ($d in $domains) {
-            try { foreach ($dc in @($d.DomainControllers)) { $dc.Name } }
-            catch { Write-Warning -Message "Could not list the domain controllers of $($d.Name): $($_.Exception.GetBaseException().Message)" }
-        }
-    }
+	function Get-DomainControllerName
+	{
+		param([string]$DomainName, [switch]$WholeForest)
+		$ad = [System.DirectoryServices.ActiveDirectory.DirectoryContextType]
+		$domains = @()
+		if ($WholeForest)
+		{
+			$domains = @([System.DirectoryServices.ActiveDirectory.Forest]::GetCurrentForest().Domains)
+		}
+		elseif ($DomainName)
+		{
+			$context = New-Object -TypeName System.DirectoryServices.ActiveDirectory.DirectoryContext -ArgumentList @($ad::Domain, $DomainName)
+			$domains = @([System.DirectoryServices.ActiveDirectory.Domain]::GetDomain($context))
+		}
+		else
+		{
+			$domains = @([System.DirectoryServices.ActiveDirectory.Domain]::GetCurrentDomain())
+		}
+		foreach ($d in $domains)
+		{
+			try { foreach ($dc in @($d.DomainControllers)) { $dc.Name } }
+			catch { Write-Warning "Could not list the domain controllers of $($d.Name): $($_.Exception.GetBaseException().Message)" }
+		}
+	}
 
-    #region Worker: checks one server and port. It runs in its own runspace, so it sees only $Options. ----------
-    $Worker = {
-        param([hashtable]$Options)
-        Set-StrictMode -Version 2.0
-        $ErrorActionPreference = 'Stop'
-        $TimeoutSeconds = [int]$Options['TimeoutSeconds']
-        $WarningDays = [int]$Options['WarningDays']
-        $CheckRevocation = [bool]$Options['CheckRevocation']
-        $severityRank = @{ Info = 1; Low = 2; Medium = 3; High = 4 }
+	#region Worker: checks one server and port. It runs in its own runspace, so it sees only $Options. ----------
+	$Worker = {
+		param([hashtable]$Options)
+		Set-StrictMode -Version 2.0
+		$ErrorActionPreference = 'Stop'
+		$TimeoutSeconds = [int]$Options['TimeoutSeconds']
+		$WarningDays = [int]$Options['WarningDays']
+		$CheckRevocation = [bool]$Options['CheckRevocation']
+		$severityRank = @{ Info = 1; Low = 2; Medium = 3; High = 4 }
 
-        #@include x509
+		#@include x509
 
-        function Get-PresentedCertificate {
-            # Opens a TLS session and returns the certificate the server presents, whether or not it is trusted.
-            param([string]$Server, [int]$PortNumber)
-            $result = [pscustomobject]@{ Certificate = $null; Protocol = ''; Error = '' }
-            $captured = @{ Cert = $null }
-            $callback = [System.Net.Security.RemoteCertificateValidationCallback] {
-                param($source, $certificate, $chain, $sslPolicyErrors)
-                if ($certificate) { $captured.Cert = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList @(, $certificate) }
-                return $true
-            }
-            $tcp = New-Object -TypeName System.Net.Sockets.TcpClient
-            $ssl = $null
-            try {
-                $connect = $tcp.BeginConnect($Server, $PortNumber, $null, $null)
-                if (-not $connect.AsyncWaitHandle.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))) {
-                    throw "No answer on port $PortNumber within $TimeoutSeconds seconds."
-                }
-                $tcp.EndConnect($connect)
-                $stream = $tcp.GetStream()
-                $stream.ReadTimeout = $TimeoutSeconds * 1000
-                $stream.WriteTimeout = $TimeoutSeconds * 1000
-                $ssl = New-Object -TypeName System.Net.Security.SslStream -ArgumentList @($stream, $false, $callback)
-                try {
-                    # SslProtocols.None lets the operating system pick the protocols (.NET Framework 4.7 and later).
-                    $ssl.AuthenticateAsClient($Server, $null, [System.Security.Authentication.SslProtocols]::None, $false)
-                }
-                catch [System.ArgumentException] {
-                    $ssl.AuthenticateAsClient($Server, $null, [System.Security.Authentication.SslProtocols]'Tls12, Tls11, Tls', $false)
-                }
-                $result.Protocol = $ssl.SslProtocol.ToString()
-            }
-            catch {
-                $result.Error = $_.Exception.GetBaseException().Message
-            }
-            finally {
-                if ($ssl) { $ssl.Dispose() }
-                $tcp.Close()
-            }
-            $result.Certificate = $captured.Cert
-            return $result
-        }
+		function Get-PresentedCertificate
+		{
+			# Opens a TLS session and returns the certificate the server presents, whether or not it is trusted.
+			param([string]$Server, [int]$PortNumber)
+			$result = [pscustomobject]@{ Certificate = $null; Protocol = ''; Error = '' }
+			$captured = @{ Cert = $null }
+			$callback = [System.Net.Security.RemoteCertificateValidationCallback] {
+				param($source, $certificate, $chain, $sslPolicyErrors)
+				if ($certificate) { $captured.Cert = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList @(, $certificate) }
+				return $true
+			}
+			$tcp = New-Object -TypeName System.Net.Sockets.TcpClient
+			$ssl = $null
+			try
+			{
+				$connect = $tcp.BeginConnect($Server, $PortNumber, $null, $null)
+				if (-not $connect.AsyncWaitHandle.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds)))
+				{
+					throw "No answer on port $PortNumber within $TimeoutSeconds seconds."
+				}
+				$tcp.EndConnect($connect)
+				$stream = $tcp.GetStream()
+				$stream.ReadTimeout = $TimeoutSeconds * 1000
+				$stream.WriteTimeout = $TimeoutSeconds * 1000
+				$ssl = New-Object -TypeName System.Net.Security.SslStream -ArgumentList @($stream, $false, $callback)
+				try
+				{
+					# SslProtocols.None lets the operating system pick the protocols (.NET Framework 4.7 and later).
+					$ssl.AuthenticateAsClient($Server, $null, [System.Security.Authentication.SslProtocols]::None, $false)
+				}
+				catch [System.ArgumentException]
+				{
+					$ssl.AuthenticateAsClient($Server, $null, [System.Security.Authentication.SslProtocols]'Tls12, Tls11, Tls', $false)
+				}
+				$result.Protocol = $ssl.SslProtocol.ToString()
+			}
+			catch
+			{
+				$result.Error = $_.Exception.GetBaseException().Message
+			}
+			finally
+			{
+				if ($ssl) { $ssl.Dispose() }
+				$tcp.Close()
+			}
+			$result.Certificate = $captured.Cert
+			return $result
+		}
 
-        function Test-LdapsServer {
-            param([string]$Server, [int]$PortNumber)
-            # A short name is checked as its full DNS name. A full name is checked as given, and also as the name DNS
-            # returns, so an alias such as ldap.contoso.com that points at a DC isn't flagged by mistake.
-            $namesToMatch = New-Object -TypeName 'System.Collections.Generic.List[string]'
-            if ($Server.Contains('.')) { $namesToMatch.Add($Server.TrimEnd('.')) }
-            try { $namesToMatch.Add([System.Net.Dns]::GetHostEntry($Server).HostName) } catch { Write-Verbose -Message "Could not resolve $Server ($($_.Exception.GetBaseException().Message))." }
-            if ($namesToMatch.Count -eq 0) { $namesToMatch.Add($Server) }
-            $fqdn = $namesToMatch[0]
-            $isAddress = $false
-            $parsed = $null
-            if ([System.Net.IPAddress]::TryParse($Server, [ref]$parsed)) { $isAddress = $true }
+		function Test-LdapsServer
+		{
+			param([string]$Server, [int]$PortNumber)
+			# A short name is checked as its full DNS name. A full name is checked as given, and also as the name DNS
+			# returns, so an alias such as ldap.contoso.com that points at a DC isn't flagged by mistake.
+			$namesToMatch = New-Object -TypeName 'System.Collections.Generic.List[string]'
+			if ($Server.Contains('.')) { $namesToMatch.Add($Server.TrimEnd('.')) }
+			try { $namesToMatch.Add([System.Net.Dns]::GetHostEntry($Server).HostName) } catch { Write-Verbose "Could not resolve $Server ($($_.Exception.GetBaseException().Message))." }
+			if ($namesToMatch.Count -eq 0) { $namesToMatch.Add($Server) }
+			$fqdn = $namesToMatch[0]
+			$isAddress = $false
+			$parsed = $null
+			if ([System.Net.IPAddress]::TryParse($Server, [ref]$parsed)) { $isAddress = $true }
 
-            $row = [pscustomobject]@{
-                ComputerName = $Server; Port = $PortNumber; Severity = ''; Protocol = ''
-                Subject = ''; Issuer = ''; DnsNames = @(); Template = ''; NotBefore = $null; NotAfter = $null; DaysLeft = $null
-                KeyAlgorithm = ''; KeySize = 0; SignatureAlgorithm = ''; ServerAuthentication = $null; ChainTrusted = $null
-                Thumbprint = ''; Findings = @(); Certificate = $null
-            }
-            $f = New-Object -TypeName 'System.Collections.Generic.List[object]'
+			$row = [pscustomobject]@{
+				ComputerName = $Server; Port = $PortNumber; Severity = ''; Protocol = ''
+				Subject = ''; Issuer = ''; DnsNames = @(); Template = ''; NotBefore = $null; NotAfter = $null; DaysLeft = $null
+				KeyAlgorithm = ''; KeySize = 0; SignatureAlgorithm = ''; ServerAuthentication = $null; ChainTrusted = $null
+				Thumbprint = ''; Findings = @(); Certificate = $null
+			}
+			$f = New-Object -TypeName 'System.Collections.Generic.List[object]'
 
-            $tls = Get-PresentedCertificate -Server $Server -PortNumber $PortNumber
-            $cert = $tls.Certificate
-            $row.Protocol = $tls.Protocol
-            if (-not $cert) {
-                $why = if ($tls.Error) { $tls.Error } else { 'The server sent no certificate.' }
-                $f.Add(@('High', "No LDAPS on port $PortNumber. $why"))
-            }
-            else {
-                if ($tls.Error) { Write-Verbose -Message "$($Server):$PortNumber handshake ended with: $($tls.Error)" }
-                $now = Get-Date
-                $row.Certificate = $cert
-                $row.Thumbprint = $cert.Thumbprint
-                $row.Subject = $cert.Subject
-                $row.Issuer = $cert.Issuer
-                $row.NotBefore = $cert.NotBefore
-                $row.NotAfter = $cert.NotAfter
-                $row.DaysLeft = [int][Math]::Floor(($cert.NotAfter - $now).TotalDays)
-                $row.SignatureAlgorithm = $cert.SignatureAlgorithm.FriendlyName
-                $row.DnsNames = [string[]](Get-DnsNames -Cert $cert)
-                $row.Template = Get-TemplateName -Cert $cert
-                $key = Get-PublicKeyInfo -Cert $cert
-                $row.KeyAlgorithm = $key.Algorithm
-                $row.KeySize = $key.Size
+			$tls = Get-PresentedCertificate -Server $Server -PortNumber $PortNumber
+			$cert = $tls.Certificate
+			$row.Protocol = $tls.Protocol
+			if (-not $cert)
+			{
+				$why = if ($tls.Error) { $tls.Error } else { 'The server sent no certificate.' }
+				$f.Add(@('High', "No LDAPS on port $PortNumber. $why"))
+			}
+			else
+			{
+				if ($tls.Error) { Write-Verbose "$($Server):$PortNumber handshake ended with: $($tls.Error)" }
+				$now = Get-Date
+				$row.Certificate = $cert
+				$row.Thumbprint = $cert.Thumbprint
+				$row.Subject = $cert.Subject
+				$row.Issuer = $cert.Issuer
+				$row.NotBefore = $cert.NotBefore
+				$row.NotAfter = $cert.NotAfter
+				$row.DaysLeft = [int][Math]::Floor(($cert.NotAfter - $now).TotalDays)
+				$row.SignatureAlgorithm = $cert.SignatureAlgorithm.FriendlyName
+				$row.DnsNames = [string[]](Get-DnsNames -Cert $cert)
+				$row.Template = Get-TemplateName -Cert $cert
+				$key = Get-PublicKeyInfo -Cert $cert
+				$row.KeyAlgorithm = $key.Algorithm
+				$row.KeySize = $key.Size
 
-                # No EKU extension means any purpose.
-                $eku = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
-                $row.ServerAuthentication = (-not $eku) -or (@($eku.EnhancedKeyUsages | Where-Object { $_.Value -in @('1.3.6.1.5.5.7.3.1', '2.5.29.37.0') }).Count -gt 0)
+				# No EKU extension means any purpose.
+				$eku = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' } | Select-Object -First 1
+				$row.ServerAuthentication = (-not $eku) -or (@($eku.EnhancedKeyUsages | Where-Object { $_.Value -in @('1.3.6.1.5.5.7.3.1', '2.5.29.37.0') }).Count -gt 0)
 
-                if ($cert.NotAfter -lt $now) { $f.Add(@('High', "The certificate expired on $($cert.NotAfter.ToString('yyyy-MM-dd')).")) }
-                elseif ($row.DaysLeft -le $WarningDays) { $f.Add(@('Medium', "The certificate expires in $($row.DaysLeft) days, on $($cert.NotAfter.ToString('yyyy-MM-dd')).")) }
-                if ($cert.NotBefore -gt $now) { $f.Add(@('High', "The certificate is not valid until $($cert.NotBefore.ToString('yyyy-MM-dd')).")) }
-                if (-not $row.ServerAuthentication) { $f.Add(@('High', 'The certificate has no Server Authentication EKU, so LDAPS clients reject it.')) }
-                if (-not $isAddress -and -not @($namesToMatch | Where-Object { Test-HostNameMatch -HostName $_ -Names $row.DnsNames })) {
-                    $f.Add(@('High', "The name $fqdn is not in the certificate ($($row.DnsNames -join ', ')). Clients that connect by that name reject it."))
-                }
-                if ($row.SignatureAlgorithm -match '(?i)sha1|md5') { $f.Add(@('Medium', "The certificate is signed with $($row.SignatureAlgorithm).")) }
-                if ($row.KeyAlgorithm -eq 'RSA' -and $row.KeySize -lt 2048) { $f.Add(@('Medium', "The RSA key is only $($row.KeySize) bits.")) }
-                if ($row.Protocol -match '^(Ssl\d|Tls|Tls11)$') { $f.Add(@('Medium', "The handshake used $($row.Protocol). The server or this machine does not offer TLS 1.2 or later.")) }
+				if ($cert.NotAfter -lt $now) { $f.Add(@('High', "The certificate expired on $($cert.NotAfter.ToString('yyyy-MM-dd')).")) }
+				elseif ($row.DaysLeft -le $WarningDays) { $f.Add(@('Medium', "The certificate expires in $($row.DaysLeft) days, on $($cert.NotAfter.ToString('yyyy-MM-dd')).")) }
+				if ($cert.NotBefore -gt $now) { $f.Add(@('High', "The certificate is not valid until $($cert.NotBefore.ToString('yyyy-MM-dd')).")) }
+				if (-not $row.ServerAuthentication) { $f.Add(@('High', 'The certificate has no Server Authentication EKU, so LDAPS clients reject it.')) }
+				if (-not $isAddress -and -not @($namesToMatch | Where-Object { Test-HostNameMatch -HostName $_ -Names $row.DnsNames }))
+				{
+					$f.Add(@('High', "The name $fqdn is not in the certificate ($($row.DnsNames -join ', ')). Clients that connect by that name reject it."))
+				}
+				if ($row.SignatureAlgorithm -match '(?i)sha1|md5') { $f.Add(@('Medium', "The certificate is signed with $($row.SignatureAlgorithm).")) }
+				if ($row.KeyAlgorithm -eq 'RSA' -and $row.KeySize -lt 2048) { $f.Add(@('Medium', "The RSA key is only $($row.KeySize) bits.")) }
+				if ($row.Protocol -match '^(Ssl\d|Tls|Tls11)$') { $f.Add(@('Medium', "The handshake used $($row.Protocol). The server or this machine does not offer TLS 1.2 or later.")) }
 
-                $chain = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Chain
-                try {
-                    $chain.ChainPolicy.RevocationMode = if ($CheckRevocation) { [System.Security.Cryptography.X509Certificates.X509RevocationMode]::Online } else { [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck }
-                    $chain.ChainPolicy.RevocationFlag = [System.Security.Cryptography.X509Certificates.X509RevocationFlag]::EntireChain
-                    [void]$chain.Build($cert)
-                    $status = @($chain.ChainStatus | ForEach-Object { $_.Status.ToString() } | Select-Object -Unique)
-                    $trustProblems = @($status | Where-Object { $_ -notin @('NoError', 'NotTimeValid', 'RevocationStatusUnknown', 'OfflineRevocation', 'Revoked') })
-                    $row.ChainTrusted = $trustProblems.Count -eq 0
-                    if ($cert.Subject -eq $cert.Issuer) { $f.Add(@('Low', 'The certificate is self-signed.')) }
-                    if (-not $row.ChainTrusted) { $f.Add(@('High', "The certificate chain is not trusted on this machine ($($trustProblems -join ', ')).")) }
-                    if ($status -contains 'Revoked') { $f.Add(@('High', 'The certificate or one of its issuers is revoked.')) }
-                    elseif ($status -contains 'RevocationStatusUnknown' -or $status -contains 'OfflineRevocation') { $f.Add(@('Medium', 'Revocation could not be checked. The CRL or OCSP address may be unreachable from this machine.')) }
-                }
-                finally { $chain.Reset() }
-            }
+				$chain = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Chain
+				try
+				{
+					$chain.ChainPolicy.RevocationMode = if ($CheckRevocation) { [System.Security.Cryptography.X509Certificates.X509RevocationMode]::Online } else { [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck }
+					$chain.ChainPolicy.RevocationFlag = [System.Security.Cryptography.X509Certificates.X509RevocationFlag]::EntireChain
+					[void]$chain.Build($cert)
+					$status = @($chain.ChainStatus | ForEach-Object { $_.Status.ToString() } | Select-Object -Unique)
+					$trustProblems = @($status | Where-Object { $_ -notin @('NoError', 'NotTimeValid', 'RevocationStatusUnknown', 'OfflineRevocation', 'Revoked') })
+					$row.ChainTrusted = $trustProblems.Count -eq 0
+					if ($cert.Subject -eq $cert.Issuer) { $f.Add(@('Low', 'The certificate is self-signed.')) }
+					if (-not $row.ChainTrusted) { $f.Add(@('High', "The certificate chain is not trusted on this machine ($($trustProblems -join ', ')).")) }
+					if ($status -contains 'Revoked') { $f.Add(@('High', 'The certificate or one of its issuers is revoked.')) }
+					elseif ($status -contains 'RevocationStatusUnknown' -or $status -contains 'OfflineRevocation') { $f.Add(@('Medium', 'Revocation could not be checked. The CRL or OCSP address may be unreachable from this machine.')) }
+				}
+				finally { $chain.Reset() }
+			}
 
-            $row.Findings = [string[]]@($f | ForEach-Object { "$($_[0]): $($_[1])" })
-            $top = @($f | ForEach-Object { $_[0] } | Sort-Object -Property @{ Expression = { $severityRank[$_] } } -Descending)
-            $row.Severity = if ($top.Count -gt 0) { $top[0] } else { 'OK' }
-            return $row
-        }
+			$row.Findings = [string[]]@($f | ForEach-Object { "$($_[0]): $($_[1])" })
+			$top = @($f | ForEach-Object { $_[0] } | Sort-Object -Property @{ Expression = { $severityRank[$_] } } -Descending)
+			$row.Severity = if ($top.Count -gt 0) { $top[0] } else { 'OK' }
+			return $row
+		}
 
-        Write-Verbose -Message "Checking $($Options['Server']):$($Options['Port'])"
-        Test-LdapsServer -Server $Options['Server'] -PortNumber ([int]$Options['Port'])
-    }
-    #endregion
+		Write-Verbose "Checking $($Options['Server']):$($Options['Port'])"
+		Test-LdapsServer -Server $Options['Server'] -PortNumber ([int]$Options['Port'])
+	}
+	#endregion
 
-    # The server and port pairs to check, once each.
-    $checks = New-Object -TypeName 'System.Collections.Generic.List[hashtable]'
-    function Add-Check {
-        param([string]$Server)
-        $Server = $Server.Trim()
-        if (-not $Server) { return }
-        foreach ($p in $Port) {
-            if ($seen.Add("$($Server):$p")) { $checks.Add(@{ Server = $Server; Port = $p }) }
-        }
-    }
+	# The server and port pairs to check, once each.
+	$checks = New-Object -TypeName 'System.Collections.Generic.List[hashtable]'
+	function Add-Check
+	{
+		param([string]$Server)
+		$Server = $Server.Trim()
+		if (-not $Server) { return }
+		foreach ($p in $Port)
+		{
+			if ($seen.Add("$($Server):$p")) { $checks.Add(@{ Server = $Server; Port = $p }) }
+		}
+	}
 }
 
-process {
-    if ($script:cancelled) { return }
-    if ($PSCmdlet.ParameterSetName -ne 'Computer') { return }
-    foreach ($name in @($ComputerName)) {
-        if ($null -eq $name) { continue }
-        $script:inputCount++
-        Add-Check -Server $name
-    }
+process
+{
+	if ($script:cancelled) { return }
+	if ($PSCmdlet.ParameterSetName -ne 'Computer') { return }
+	foreach ($name in @($ComputerName))
+	{
+		if ($null -eq $name) { continue }
+		$script:inputCount++
+		Add-Check -Server $name
+	}
 }
 
-end {
-    if ($script:cancelled) { return }
-    # Find the domain controllers only when no names were given. ExpectingInput is not used here, because it
-    # is also true when stdin is redirected, as with powershell.exe -File from a scheduled task.
-    if ($script:inputCount -eq 0 -and -not $PSBoundParameters.ContainsKey('ComputerName')) {
-        try {
-            $names = @(if ($PSCmdlet.ParameterSetName -eq 'Forest') { Get-DomainControllerName -WholeForest }
-                elseif ($PSCmdlet.ParameterSetName -eq 'Domain') { Get-DomainControllerName -DomainName $Domain }
-                else { Get-DomainControllerName })
-        }
-        catch {
-            throw "Could not find the domain controllers ($($_.Exception.GetBaseException().Message)). Run the script on a domain-joined machine or use -ComputerName."
-        }
-        if ($names.Count -eq 0) { Write-Warning -Message 'No domain controllers were found.'; return }
-        Write-Verbose -Message "Found $($names.Count) domain controllers."
-        foreach ($name in $names) { Add-Check -Server $name }
-    }
+end
+{
+	if ($script:cancelled) { return }
+	# Find the domain controllers only when no names were given. ExpectingInput is not used here, because it
+	# is also true when stdin is redirected, as with powershell.exe -File from a scheduled task.
+	if ($script:inputCount -eq 0 -and -not $PSBoundParameters.ContainsKey('ComputerName'))
+	{
+		try
+		{
+			$names = @(if ($PSCmdlet.ParameterSetName -eq 'Forest') { Get-DomainControllerName -WholeForest }
+				elseif ($PSCmdlet.ParameterSetName -eq 'Domain') { Get-DomainControllerName -DomainName $Domain }
+				else { Get-DomainControllerName })
+		}
+		catch
+		{
+			throw "Could not find the domain controllers ($($_.Exception.GetBaseException().Message)). Run the script on a domain-joined machine or use -ComputerName."
+		}
+		if ($names.Count -eq 0) { Write-Warning 'No domain controllers were found.'; return }
+		Write-Verbose "Found $($names.Count) domain controllers."
+		foreach ($name in $names) { Add-Check -Server $name }
+	}
 
-    # Each server is checked in its own runspace, so servers that answer slowly are waited on at the same time.
-    $parameterSets = @($checks | ForEach-Object {
-            @{ Options = @{ Server = $_.Server; Port = $_.Port; TimeoutSeconds = $TimeoutSeconds; WarningDays = $WarningDays; CheckRevocation = [bool]$CheckRevocation } }
-        })
-    foreach ($row in @(Invoke-Parallel -ScriptBlock $Worker -Parameters $parameterSets)) {
-        $row.PSObject.TypeNames.Insert(0, 'ServerGuard.LdapsCertificate')
-        $row | Add-Member -MemberType MemberSet -Name PSStandardMembers -Value $standardMembers -Force
-        $row
-    }
+	# Each server is checked in its own runspace, so servers that answer slowly are waited on at the same time.
+	$parameterSets = @($checks | ForEach-Object {
+			@{ Options = @{ Server = $_.Server; Port = $_.Port; TimeoutSeconds = $TimeoutSeconds; WarningDays = $WarningDays; CheckRevocation = [bool]$CheckRevocation } }
+		})
+	foreach ($row in @(Invoke-Parallel -ScriptBlock $Worker -Parameters $parameterSets))
+	{
+		$row.PSObject.TypeNames.Insert(0, 'ServerGuard.LdapsCertificate')
+		$row | Add-Member -MemberType MemberSet -Name PSStandardMembers -Value $standardMembers -Force
+		$row
+	}
 }
