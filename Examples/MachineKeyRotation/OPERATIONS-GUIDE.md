@@ -76,8 +76,6 @@ $scope = [ordered]@{
 	Name       = 'shop-farm'
 	ChangeId   = 'CHG0012345'
 	ApprovedBy = 'Change Advisory Board'
-	ValidFrom  = '2027-01-16T22:00:00-05:00'
-	ValidUntil = '2027-01-17T02:00:00-05:00'
 	Type       = 'Farm'
 	Servers    = @($farm)
 	Elements   = @($explicit | Select-Object -Property File, Location -Unique)
@@ -88,7 +86,9 @@ $scope | ConvertTo-Json -Depth 5 | Set-Content -Path D:\Rotation\shop-farm.json 
 
 Set `RestartIIS` to `true` when the scope includes machine.config or the root web.config. It restarts every site on the server.
 
-The approver should look at the servers, the files, the window and the list of affected apps. After the approval, take the hash and put it in the job:
+The scheduler decides when the job runs. If the approval itself should also have a start or an end, add `ValidFrom` or `ValidUntil`. The [README](README.md) explains both.
+
+The approver should look at the servers, the files, any time limits and the list of affected apps. After the approval, take the hash and put it in the job:
 
 ```powershell
 (Get-FileHash -Path D:\Rotation\shop-farm.json -Algorithm SHA256).Hash
@@ -105,11 +105,11 @@ powershell.exe -NoProfile -NonInteractive -File .\Invoke-ApprovedMachineKeyRotat
 $LASTEXITCODE
 ```
 
-It must return 0. Fix anything else before the window opens. Before the real run, also sign in to the app in a browser and leave that session open. Step 5 uses it.
+It must return 0. Fix anything else before the real run. Before the real run, also sign in to the app in a browser and leave that session open. Step 5 uses it.
 
 ## 4. Rotate
 
-Let the scheduler run the same command without `-WhatIf` in the window. Then look at the exit code:
+Let the scheduler run the same command without `-WhatIf` in the maintenance window. Then look at the exit code:
 
 - **0**: go to step 5.
 - **60**: the new keys are in the files. Read the warnings, deal with them and go to step 5.

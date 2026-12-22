@@ -6,7 +6,7 @@
 	Works with any scheduler that can start PowerShell and read an exit code. It uses Get-MachineKey and
 	Rotate-MachineKey from the ServerGuard module and does five things:
 
-	  1. Loads the approved scope file and checks its SHA-256 hash, contents and time window.
+	  1. Loads the approved scope file and checks its SHA-256 hash, contents and optional time limits.
 	  2. Validates the farm or server: every server answers, and the machine keys found in the approved files are
 		 exactly the approved ones. Farm members must share the same keys. Then it runs a preview.
 	  3. Rotates exactly those elements.
@@ -20,7 +20,7 @@
 	EXIT CODES
 	   0  Success. Rotated and verified, already completed for this approval, or a clean -WhatIf run.
 	   1  Unexpected error before any change. PowerShell also returns 1 when it can't start the script.
-	  10  Not approved. The scope file, its hash, its time window or a parameter is wrong. Nothing was changed.
+	  10  Not approved. The scope file, its hash, its time limits or a parameter is wrong. Nothing was changed.
 	  20  Validation failed. A server or its keys don't match the scope. Nothing was changed.
 	  30  Rotation failed, and a new read shows that nothing was changed.
 	  40  Incomplete. Some keys may have changed and others not. Farm members may have different keys. Act now.
@@ -128,6 +128,9 @@ function Stop-Run([string]$Status, [string[]]$Message)
 
 function ConvertTo-UtcDate($Value, [string]$Name)
 {
+	# ValidFrom and ValidUntil are optional. Empty means no limit.
+	if ([string]::IsNullOrWhiteSpace([string]$Value)) { return $null }
+
 	# PowerShell 7 turns ISO dates in JSON into DateTime objects, and 5.1 leaves them as text. A date without a UTC
 	# offset is refused, because it means a different moment on a server in another time zone.
 	if ($Value -is [DateTime])
@@ -155,12 +158,13 @@ function Read-ApprovedScope([string]$Path, [string]$ExpectedHash)
 	try { $scope = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF) | ConvertFrom-Json }
 	catch { Stop-Run -Status 'NotApproved' -Message "The scope file is not valid JSON: $($_.Exception.Message)" }
 
-	$required = 'Version', 'Name', 'ChangeId', 'ApprovedBy', 'ValidFrom', 'ValidUntil', 'Type', 'Servers', 'Elements', 'RestartIIS'
+	$required = 'Version', 'Name', 'ChangeId', 'ApprovedBy', 'Type', 'Servers', 'Elements', 'RestartIIS'
+	$optional = 'ValidFrom', 'ValidUntil', 'RepeatAfterDays'
 	$names = @($scope.PSObject.Properties | ForEach-Object { $_.Name })
 	$issues = @(
 		foreach ($n in $required) { if ($names -notcontains $n) { "$n is missing." } }
 		# A misspelled setting must not be ignored silently.
-		foreach ($n in $names) { if (($required + 'RepeatAfterDays') -notcontains $n) { "$n is not a known setting." } }
+		foreach ($n in $names) { if (($required + $optional) -notcontains $n) { "$n is not a known setting." } }
 	)
 	if ($issues.Count -gt 0) { Stop-Run -Status 'NotApproved' -Message $issues }
 
@@ -190,8 +194,8 @@ function Read-ApprovedScope([string]$Path, [string]$ExpectedHash)
 	return [pscustomobject]@{
 		Name        = [string]$scope.Name
 		ChangeId    = [string]$scope.ChangeId
-		ValidFrom   = ConvertTo-UtcDate -Value $scope.ValidFrom -Name 'ValidFrom'
-		ValidUntil  = ConvertTo-UtcDate -Value $scope.ValidUntil -Name 'ValidUntil'
+		ValidFrom   = if ($names -contains 'ValidFrom') { ConvertTo-UtcDate -Value $scope.ValidFrom -Name 'ValidFrom' } else { $null }
+		ValidUntil  = if ($names -contains 'ValidUntil') { ConvertTo-UtcDate -Value $scope.ValidUntil -Name 'ValidUntil' } else { $null }
 		IsFarm      = $scope.Type -eq 'Farm'
 		Servers     = $servers
 		Files       = @($scope.Elements | ForEach-Object { [string]$_.File } | Sort-Object -Unique)
@@ -292,10 +296,8 @@ try
 			Stop-Run -Status 'AlreadyComplete' -Message "This approval was completed on $($oldState.Updated) UTC. Nothing was changed."
 		}
 	}
-	if (-not $preview -and ($started -lt $scope.ValidFrom -or $started -ge $scope.ValidUntil))
-	{
-		Stop-Run -Status 'NotApproved' -Message "It is outside the approved window, $($scope.ValidFrom.ToString('u')) to $($scope.ValidUntil.ToString('u'))."
-	}
+	if (-not $preview -and $scope.ValidFrom -and $started -lt $scope.ValidFrom) { Stop-Run -Status 'NotApproved' -Message "The approval starts at $($scope.ValidFrom.ToString('u'))." }
+	if (-not $preview -and $scope.ValidUntil -and $started -ge $scope.ValidUntil) { Stop-Run -Status 'NotApproved' -Message "The approval ended at $($scope.ValidUntil.ToString('u'))." }
 
 	# ---- 2. Validation ----
 	try { Import-Module -Name $ModulePath -DisableNameChecking }
