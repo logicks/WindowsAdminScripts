@@ -27,7 +27,25 @@ Read the [operations guide](OPERATIONS-GUIDE.md) first. It covers how to find th
 
 The scheduler decides when the job starts. `ValidFrom` and `ValidUntil` only decide whether a start is still allowed. Use them to refuse a run at the wrong time, such as a missed task that catches up during the day, or to let an approval expire. If you move the job, remember to change them too.
 
-The approval is tied to the SHA-256 hash of the file. Take the hash when the scope is approved and keep it in the job definition or the change ticket. If someone edits the file later, the hash no longer matches and the run stops. This only helps if the people who can edit the scope file can't edit the job.
+### How ScopeHash works
+
+`-ScopeHash` is the SHA-256 hash of the approved scope file. It makes sure that the wrapper only runs with exactly the file that was approved.
+
+1. When the scope is approved, take the hash:
+
+   ```powershell
+   (Get-FileHash -Path D:\Rotation\shop-farm.json -Algorithm SHA256).Hash
+   ```
+
+2. Keep it in the job definition or the change ticket, and pass it to the wrapper as `-ScopeHash`.
+3. On every run the wrapper hashes the file again. If the two differ, it stops with exit code 10 and changes nothing. Any edit changes the hash, even an extra space.
+
+The hash also tells the wrapper which approval it is working with. The state file holds the hash of the last rotation:
+
+- The same hash is the same approval. It doesn't rotate again, unless `RepeatAfterDays` allows it.
+- A new hash is a new approval, and the next run rotates the keys. This is also true when only a typo in the scope file was fixed. Don't put a new hash in the job unless you want another rotation.
+
+The hash is not a secret and has nothing to do with the machine keys. It doesn't prove who approved the file, and it only helps if the people who can edit the scope file can't edit the job.
 
 ## What it checks
 
