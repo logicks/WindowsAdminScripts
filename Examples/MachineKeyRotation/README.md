@@ -83,6 +83,62 @@ powershell.exe -NoProfile -NonInteractive -File D:\Rotation\Invoke-ApprovedMachi
 
 Use Windows PowerShell 5.1 when a local key section is encrypted with the RSA provider. Otherwise PowerShell 7 works too.
 
+### Repeating a rotation
+
+`RepeatAfterDays` is not a timer, and nothing has to stay open between rotations. The scheduler starts the wrapper, and the wrapper reads the date of the last rotation from `<Name>.state.json` in the log folder:
+
+| When the job starts | Result |
+| --- | --- |
+| Fewer than `RepeatAfterDays` days since the last rotation | `AlreadyComplete`, exit code 0. Nothing is changed. |
+| The days have passed and the window is open | The keys are rotated again. |
+| The days have passed and the window is closed | `NotApproved`, exit code 10. A new scope has to be approved. |
+
+- Run the job more often than the keys should change. With a weekly job and `RepeatAfterDays` set to 90, the keys change on the first weekly run after 90 days.
+- `ValidFrom` and `ValidUntil` have to cover every rotation you want from that approval, for example a whole year. Inside that window the scheduler alone decides the day and time, so schedule the job in a maintenance window.
+- An unattended repeat still needs someone to confirm that the apps use the new keys (step 5 of the guide). Have the scheduler tell someone when the status is `Success`.
+
+### Example: Task Scheduler
+
+This registers a weekly task on the management server. Run it as administrator, and replace the hash, the account and the time.
+
+```powershell
+$arguments = @(
+	'-NoProfile -NonInteractive'
+	'-File "D:\Rotation\Invoke-ApprovedMachineKeyRotation.ps1"'
+	'-ScopePath "D:\Rotation\shop-farm.json"'
+	'-ScopeHash <approved hash>'
+	'-LogFolder "D:\Rotation\Logs"'
+	'-AcceptDisclaimer'
+) -join ' '
+
+$task = @{
+	TaskName  = 'Rotate machine keys - shop-farm'
+	Action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
+	Trigger   = New-ScheduledTaskTrigger -Weekly -DaysOfWeek 'Sunday' -At '02:00'
+	Principal = New-ScheduledTaskPrincipal -UserId 'CONTOSO\gmsa-rotation$' -LogonType 'Password' -RunLevel 'Highest'
+	Settings  = New-ScheduledTaskSettingsSet -MultipleInstances 'IgnoreNew' -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+}
+Register-ScheduledTask @task
+```
+
+`-LogonType 'Password'` is also right for a group managed service account. Windows gets the password itself, so none is stored in the task.
+
+The exit code is the task's last run result:
+
+```powershell
+(Get-ScheduledTaskInfo -TaskName 'Rotate machine keys - shop-farm').LastTaskResult
+```
+
+Task Scheduler doesn't alert anyone about an exit code, so have your monitoring read this value or the result files.
+
+### Central schedulers
+
+Deployment tools, job schedulers and automation platforms can run the same command line. Three things matter:
+
+- Always run it on the same management server, or put the log folder on a share that every worker can reach. If a worker starts with an empty log folder, it doesn't know about earlier rotations and rotates again.
+- Allow one run at a time for each farm.
+- Keep the approved hash in the job definition, not in a file that the job downloads together with the scope.
+
 ## Limits
 
 - It needs PowerShell remoting for a farm. The `-KeyFile` way of rotating is not covered, because one run can't check the whole farm that way.
