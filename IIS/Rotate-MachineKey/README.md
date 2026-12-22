@@ -87,6 +87,8 @@ Microsoft's documentation:
 
 ## Recommended steps for a web farm
 
+This is the short version. The [operations guide](../../Examples/MachineKeyRotation/OPERATIONS-GUIDE.md) covers the whole procedure, with a script that shows which key each app uses and a wrapper for unattended runs.
+
 1. **Discover first.** Run [Get-MachineKey.ps1](../Get-MachineKey) to list every `<machineKey>` element it can read on each server, with a key id for each. Discovery reports what is in each configuration file. It doesn't tell you which element each app inherits or uses. Read the warnings and any notes before you go on.
 
    ```powershell

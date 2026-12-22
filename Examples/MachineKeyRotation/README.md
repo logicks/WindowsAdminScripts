@@ -1,0 +1,90 @@
+# Unattended machine key rotation: example wrapper
+
+`Invoke-ApprovedMachineKeyRotation.ps1` runs one approved machine key rotation without anyone at the keyboard. It loads an approved scope, validates the farm or server, rotates the keys, checks the result and ends with an exit code. It works with any scheduler that can start PowerShell and read an exit code.
+
+Read the [operations guide](OPERATIONS-GUIDE.md) first. It covers how to find the right files, how to get a scope approved and how to confirm that the apps use the new keys.
+
+| File | What it is |
+| --- | --- |
+| `Invoke-ApprovedMachineKeyRotation.ps1` | The wrapper. It uses the ServerGuard module. |
+| `scope.example.json` | An example of an approved scope. |
+| `Get-EffectiveMachineKey.ps1` | Read-only. Shows which key each IIS application gets and the file that sets it, for 2.0 and 4.0 app pools. |
+| `OPERATIONS-GUIDE.md` | The full procedure, from path discovery to keys in use. |
+
+## The approved scope
+
+| Setting | Meaning |
+| --- | --- |
+| `Version` | Always 1. |
+| `Name` | Name of the farm or server. State and result files use it, so keep it the same for every rotation of that farm. |
+| `ChangeId`, `ApprovedBy` | For the record. The wrapper checks only that they are filled in. |
+| `ValidFrom`, `ValidUntil` | The approved window, with a UTC offset. A rotation can't start outside it. |
+| `Type` | `Farm` (two or more servers that share keys) or `Standalone` (exactly one server). |
+| `Servers` | Every server in the farm. The wrapper can't tell when a member is missing from this list. |
+| `Elements` | Each approved key, as the `File` and `Location` that Get-MachineKey shows. Every server must have all of them. |
+| `RestartIIS` | `true` restarts IIS on every server that was changed. |
+| `RepeatAfterDays` | Optional. Without it, one approval is good for one rotation. With it, the same approval can rotate again after that many days, for as long as the window is open. |
+
+The approval is tied to the SHA-256 hash of the file. Take the hash when the scope is approved and keep it in the job definition or the change ticket. If someone edits the file later, the hash no longer matches and the run stops. This only helps if the people who can edit the scope file can't edit the job.
+
+## What it checks
+
+Before it changes anything:
+
+- The hash, the settings and the window are right. A setting it doesn't know is an error, so a typo is not ignored.
+- Every server answers with administrator rights.
+- The explicit keys in the approved files are exactly the approved ones on every server, with none missing and none extra.
+- Farm members have the same key in the same place.
+- A `-WhatIf` run of Rotate-MachineKey gives no warnings.
+
+Afterwards it reads every server again and checks that every approved key changed, that farm members still match, and that elements that shared a key before still share one.
+
+These checks read configuration files. They don't show that a running app has loaded the new key. See step 5 of the operations guide.
+
+## Exit codes
+
+| Code | Status | Was anything changed? | What to do |
+| --- | --- | --- | --- |
+| 0 | `Success`, `AlreadyComplete` or `Validated` | Only with `Success` | Continue with step 5 of the guide after `Success`. |
+| 1 | `UnexpectedError` | No | Read the message. PowerShell also returns 1 when it can't start the script. |
+| 10 | `NotApproved` | No | Fix the scope, the hash, the window or the parameters. |
+| 20 | `ValidationFailed` | No | A server or its keys don't match the scope. Find out why before you change the scope. |
+| 30 | `FailedNoChange` | No | Fix the cause and run it again. |
+| 40 | `Incomplete` | Maybe, on some servers | Urgent. Farm members may have different keys. Fix the cause and run the same job again. |
+| 50 | `VerificationFailed` | Yes | Urgent. Check the servers by hand. |
+| 60 | `NeedsAttention` | Yes | The new keys are in the files, but read the warnings. An IIS restart may still be needed. |
+| 70 | `Busy` | No | Another run is using the log folder. Try again later. |
+
+If the process is killed, its exit code means nothing. Run the job again: it knows from the state file that a rotation was started.
+
+The wrapper also returns a summary object. It writes the summary to `<Name>-<time>.result.json` in the log folder once the scope is accepted. Results and logs hold key ids, never keys.
+
+## When a rotation is incomplete
+
+The wrapper never rolls back by itself. A rollback puts the old keys back, and they may be the reason for the rotation.
+
+Run the same job again with the same log folder. The files in that folder tell Rotate-MachineKey which members already have the new key, so it can finish the farm. Until that works, every run for that farm returns 40, even when the cause is something simple like a server that is still down.
+
+If the window has closed, get a new scope approved with the same `Name`. If the run stops because it can't match the old and new keys, restore the unfinished run on the members that changed (step 6 of the guide). Then delete `<Name>.state.json` and start again.
+
+## Running it from a scheduler
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File D:\Rotation\Invoke-ApprovedMachineKeyRotation.ps1 -ScopePath D:\Rotation\shop-farm.json -ScopeHash <approved hash> -LogFolder D:\Rotation\Logs -AcceptDisclaimer
+```
+
+- Use `-File`. With `-Command`, PowerShell turns every failure into exit code 1 unless you end the command with `; exit $LASTEXITCODE`.
+- Tools that run a script inside their own PowerShell session often don't pass on exit codes. Have them start `powershell.exe` as above.
+- Run it from one management server, not on every farm member.
+- For a farm, use a domain account with local administrator rights on every member, such as a group managed service account. For a standalone server, SYSTEM works when the job runs on that server.
+- Automatic retries are safe for 30 and 70, and useful for 40. Alert someone for 40 and 50 either way.
+- Only administrators should be able to change the script, the module, the scope file and the log folder.
+- Add `-WhatIf` for a test run. It checks everything, ignores the window and changes nothing.
+
+Use Windows PowerShell 5.1 when a local key section is encrypted with the RSA provider. Otherwise PowerShell 7 works too.
+
+## Limits
+
+- It needs PowerShell remoting for a farm. The `-KeyFile` way of rotating is not covered, because one run can't check the whole farm that way.
+- It rotates explicit keys only. AutoGenerate elements are left alone.
+- All servers in a scope must have the same files at the same paths.

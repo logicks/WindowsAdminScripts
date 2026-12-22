@@ -102,6 +102,12 @@ Many of them change server configuration, sometimes on several servers at once. 
 | PKI | [Test-CATemplateVulnerability.ps1](PKI/Test-CATemplateVulnerability) | Checks AD CS templates and CAs for known misconfigurations such as ESC1 to ESC8 that let a normal user get a certificate they can abuse. |
 | PKI | [Test-CertificateChain.ps1](PKI/Test-CertificateChain) | Checks that a certificate from a store, a file or a TLS endpoint chains to a trusted root and is not revoked. |
 
+## Examples
+
+The [Examples](Examples) folder has scripts that show how to put the commands together for a larger job. Unlike the scripts above they are written by hand, and you are expected to change them to fit your environment.
+
+- [MachineKeyRotation](Examples/MachineKeyRotation): an operations guide for rotating machine keys, from finding the key each app uses to confirming that the new keys are in use, with a wrapper that runs an approved rotation from any scheduler and returns a clear exit code.
+
 ## Layout
 
 ```
@@ -149,6 +155,13 @@ DotNet/
     Test-WcfEndpointSecurity/
         Test-WcfEndpointSecurity.ps1
         README.md
+Examples/
+    MachineKeyRotation/
+        Get-EffectiveMachineKey.ps1
+        Invoke-ApprovedMachineKeyRotation.ps1
+        OPERATIONS-GUIDE.md
+        README.md
+        scope.example.json
 IIS/
     Copy-ConfigRsaKey/
         Copy-ConfigRsaKey.ps1
