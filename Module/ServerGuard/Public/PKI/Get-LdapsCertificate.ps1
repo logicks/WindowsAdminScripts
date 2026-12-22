@@ -15,7 +15,7 @@
 	  High    No TLS handshake on the port, so LDAPS doesn't work there.
 	  High    The certificate has expired or is not valid yet.
 	  High    The certificate has no Server Authentication EKU.
-	  High    The server name is not in the certificate.
+	  High    The server name, exactly as given, is not in the certificate.
 	  High    The certificate chain is not trusted on this machine.
 	  High    The certificate is revoked (only with -CheckRevocation).
 	  Medium  The certificate expires within -WarningDays days.
@@ -204,13 +204,8 @@ begin
 		function Test-LdapsServer
 		{
 			param([string]$Server, [int]$PortNumber)
-			# A short name is checked as its full DNS name. A full name is checked as given, and also as the name DNS
-			# returns, so an alias such as ldap.contoso.com that points at a DC isn't flagged by mistake.
-			$namesToMatch = New-Object -TypeName 'System.Collections.Generic.List[string]'
-			if ($Server.Contains('.')) { $namesToMatch.Add($Server.TrimEnd('.')) }
-			try { $namesToMatch.Add([System.Net.Dns]::GetHostEntry($Server).HostName) } catch { Write-Verbose "Could not resolve $Server ($($_.Exception.GetBaseException().Message))." }
-			if ($namesToMatch.Count -eq 0) { $namesToMatch.Add($Server) }
-			$fqdn = $namesToMatch[0]
+			# Clients compare the certificate with the name they connect to, so only the name as given counts.
+			$nameToMatch = $Server.TrimEnd('.')
 			$isAddress = $false
 			$parsed = $null
 			if ([System.Net.IPAddress]::TryParse($Server, [ref]$parsed)) { $isAddress = $true }
@@ -257,9 +252,14 @@ begin
 				elseif ($row.DaysLeft -le $WarningDays) { $f.Add(@('Medium', "The certificate expires in $($row.DaysLeft) days, on $($cert.NotAfter.ToString('yyyy-MM-dd')).")) }
 				if ($cert.NotBefore -gt $now) { $f.Add(@('High', "The certificate is not valid until $($cert.NotBefore.ToString('yyyy-MM-dd')).")) }
 				if (-not $row.ServerAuthentication) { $f.Add(@('High', 'The certificate has no Server Authentication EKU, so LDAPS clients reject it.')) }
-				if (-not $isAddress -and -not @($namesToMatch | Where-Object { Test-HostNameMatch -HostName $_ -Names $row.DnsNames }))
+				if (-not $isAddress -and -not (Test-HostNameMatch -HostName $nameToMatch -Names $row.DnsNames))
 				{
-					$f.Add(@('High', "The name $fqdn is not in the certificate ($($row.DnsNames -join ', ')). Clients that connect by that name reject it."))
+					$text = "The name $nameToMatch is not in the certificate ($($row.DnsNames -join ', ')). Clients that connect by that name reject it."
+					# For a short name or an alias, say when the name DNS returns would have matched.
+					$dnsName = ''
+					try { $dnsName = [System.Net.Dns]::GetHostEntry($Server).HostName } catch { Write-Verbose "Could not resolve $Server ($($_.Exception.GetBaseException().Message))." }
+					if ($dnsName -and (Test-HostNameMatch -HostName $dnsName -Names $row.DnsNames)) { $text += " The certificate does match $dnsName, the name DNS returns for it." }
+					$f.Add(@('High', $text))
 				}
 				if ($row.SignatureAlgorithm -match '(?i)sha1|md5') { $f.Add(@('Medium', "The certificate is signed with $($row.SignatureAlgorithm).")) }
 				if ($row.KeyAlgorithm -eq 'RSA' -and $row.KeySize -lt 2048) { $f.Add(@('Medium', "The RSA key is only $($row.KeySize) bits.")) }

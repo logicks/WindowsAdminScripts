@@ -17,7 +17,7 @@ It returns one object per domain controller and port. The console shows the main
 | High | There is no TLS handshake on the port, so LDAPS doesn't work there. |
 | High | The certificate has expired or is not valid yet. |
 | High | The certificate has no Server Authentication EKU. |
-| High | The name of the domain controller is not in the certificate. |
+| High | The name you gave for the domain controller is not in the certificate. |
 | High | The certificate chain is not trusted on the machine that runs the script. |
 | High | The certificate is revoked. This is only checked with `-CheckRevocation`. |
 | Medium | The certificate expires within `-WarningDays` days (30 by default). |
@@ -28,7 +28,7 @@ It returns one object per domain controller and port. The console shows the main
 
 A domain controller with no problems gets a Severity of `OK`.
 
-The name check uses the full DNS name of the server, so a short name like `DC01` is looked up in DNS first. A full name passes when either the name you gave or the name DNS returns for it is in the certificate. So an alias that points at a domain controller is checked by the alias. When you pass an IP address, the name is not checked.
+The name check uses the name exactly as you gave it, because that is the name clients compare with the certificate. A short name like `DC01`, or an alias, is flagged when only the full name of the domain controller is in the certificate. The finding then says that the full name does match. Pass the full name if that is what your clients use. When you pass an IP address, the name is not checked.
 
 The TLS version is the one the domain controller and the machine running the script agree on. If the machine running the script has old TLS versions turned off, a domain controller that only offers them shows as having no LDAPS.
 

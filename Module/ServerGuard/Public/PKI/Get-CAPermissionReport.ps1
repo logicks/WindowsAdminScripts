@@ -586,8 +586,8 @@ begin
 				$extra = @{}
 				foreach ($name in $ExtraProperties)
 				{
-					$col = $p[$name]
-					$extra[$name] = if ($null -eq $col) { [string[]]@() } else { [string[]]@($col | ForEach-Object { [string]$_ }) }
+					# Get-AdValues keeps an empty or single value as an array, which callers count and index.
+					$extra[$name] = Get-AdValues -Properties $p -Name $name
 				}
 				$sdCol = $p['nTSecurityDescriptor']
 				[PSCustomObject]@{
