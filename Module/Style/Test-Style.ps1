@@ -4,7 +4,7 @@ Checks the module code against the ServerGuard code style.
 
 .DESCRIPTION
 Runs PSScriptAnalyzer with PSScriptAnalyzerSettings.psd1 and the custom rules in ServerGuardStyle.psm1 over the
-module, its tests and its tools. The standalone scripts are left out: Module\build.ps1 makes them from the module.
+module, its tests and its tools, and over the Examples folder. The standalone scripts are left out: Module\build.ps1 makes them from the module.
 Lists every finding, and fails when there is one.
 
 The style:
@@ -22,20 +22,21 @@ param()
 $ErrorActionPreference = 'Stop'
 Import-Module -Name PSScriptAnalyzer -MinimumVersion 1.21
 $moduleFolder = Split-Path -Path $PSScriptRoot -Parent
+$repoFolder = Split-Path -Path $moduleFolder -Parent
 $analyzerParams = @{
 	Settings       = Join-Path -Path $PSScriptRoot -ChildPath 'PSScriptAnalyzerSettings.psd1'
 	CustomRulePath = Join-Path -Path $PSScriptRoot -ChildPath 'ServerGuardStyle.psm1'
 	IncludeDefaultRules = $true
 	Recurse        = $true
 }
-$findings = foreach ($path in 'ServerGuard', 'Tests', 'Style', 'build.ps1')
+$findings = foreach ($path in 'ServerGuard', 'Tests', 'Style', 'build.ps1', '..\Examples')
 {
-	Invoke-ScriptAnalyzer -Path (Join-Path -Path $moduleFolder -ChildPath $path) @analyzerParams
+	Invoke-ScriptAnalyzer -Path (Convert-Path -Path (Join-Path -Path $moduleFolder -ChildPath $path)) @analyzerParams
 }
 $findings = @($findings)
 foreach ($f in $findings)
 {
-	$file = $f.ScriptPath.Substring($moduleFolder.Length + 1)
+	$file = $f.ScriptPath.Substring($repoFolder.Length + 1)
 	Write-Host "$file`:$($f.Line): $($f.RuleName): $($f.Message)"
 }
 if ($findings.Count -gt 0) { throw "$($findings.Count) code style findings. Module\Style\Format-Code.ps1 fixes the braces and the indentation." }

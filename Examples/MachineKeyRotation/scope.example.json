@@ -1,0 +1,15 @@
+{
+	"Version": 1,
+	"Name": "shop-farm",
+	"ChangeId": "CHG0012345",
+	"ApprovedBy": "Change Advisory Board",
+	"Type": "Farm",
+	"Servers": [
+		"WEB01.contoso.com",
+		"WEB02.contoso.com"
+	],
+	"Elements": [
+		{ "File": "C:\\inetpub\\Shop\\web.config", "Location": "(file root)" }
+	],
+	"RestartIIS": false
+}

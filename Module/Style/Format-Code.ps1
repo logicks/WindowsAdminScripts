@@ -4,12 +4,12 @@ Lays out the module code in the ServerGuard style: Allman braces and tab indenta
 
 .DESCRIPTION
 Runs the PSScriptAnalyzer formatter with the brace and indentation rules of PSScriptAnalyzerSettings.psd1 over the
-module, its tests and its tools, and indents the text of block comments with tabs too. Each file is checked before
+module, its tests, its tools and the examples, and indents the text of block comments with tabs too. Each file is checked before
 it is saved: apart from line breaks and indentation, its code must be the same as before, so the layout can't change
 what the code does. Run Module\build.ps1 afterwards to update the standalone scripts.
 
 .PARAMETER Path
-The files to format. By default every .ps1, .psm1 and .psd1 file of the module, its tests and its tools.
+The files to format. By default every .ps1, .psm1 and .psd1 file of the module, its tests, its tools and the examples.
 
 .EXAMPLE
 .\Module\Style\Format-Code.ps1
@@ -23,7 +23,7 @@ Import-Module -Name PSScriptAnalyzer -MinimumVersion 1.21
 $moduleFolder = Split-Path -Path $PSScriptRoot -Parent
 if (-not $Path)
 {
-	$folders = foreach ($name in 'ServerGuard', 'Tests', 'Style') { Join-Path -Path $moduleFolder -ChildPath $name }
+	$folders = foreach ($name in 'ServerGuard', 'Tests', 'Style', '..\Examples') { Join-Path -Path $moduleFolder -ChildPath $name }
 	$Path = @(Get-ChildItem -Path $folders -Recurse -File -Include '*.ps1', '*.psm1', '*.psd1' | ForEach-Object { $_.FullName }) + (Join-Path -Path $moduleFolder -ChildPath 'build.ps1')
 }
 
