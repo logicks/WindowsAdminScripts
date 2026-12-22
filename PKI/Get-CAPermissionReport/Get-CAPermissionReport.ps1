@@ -202,6 +202,17 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 	return $true
 }
 
+function Get-AdValues
+{
+	# Every value of a multi-valued attribute as a string array.
+	param($Properties, [string]$Name)
+	$col = $Properties[$Name]
+	if ($null -eq $col -or $col.Count -eq 0) { return , [string[]]@() }
+	$values = New-Object -TypeName 'string[]' -ArgumentList $col.Count
+	for ($i = 0; $i -lt $col.Count; $i++) { $values[$i] = [string]$col[$i] }
+	return , $values
+}
+
 function Get-EnterpriseCAConfigStrings
 {
 	# The config strings ("server\CA name") of every enterprise CA in Active Directory. Empty when there are none.
@@ -730,8 +741,8 @@ $OutputFormats = @{
 				$extra = @{}
 				foreach ($name in $ExtraProperties)
 				{
-					$col = $p[$name]
-					$extra[$name] = if ($null -eq $col) { [string[]]@() } else { [string[]]@($col | ForEach-Object { [string]$_ }) }
+					# Get-AdValues keeps an empty or single value as an array, which callers count and index.
+					$extra[$name] = Get-AdValues -Properties $p -Name $name
 				}
 				$sdCol = $p['nTSecurityDescriptor']
 				[PSCustomObject]@{

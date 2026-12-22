@@ -1178,7 +1178,7 @@ if ($ExportPath)
 			# PowerShell 7 leaves out type information by default and warns about -NoTypeInformation
 			$csvArgs = @{}
 			if ($PSVersionTable.PSVersion.Major -lt 6) { $csvArgs['NoTypeInformation'] = $true }
-			$lines = if ($output.Count -gt 0) { @($output | ConvertTo-Csv @csvArgs) } else { @() }
+			$lines = @($output | ConvertTo-Csv @csvArgs)
 			[System.IO.File]::WriteAllLines($fullPath, [string[]]$lines, $utf8Bom)
 		}
 		'.json'
