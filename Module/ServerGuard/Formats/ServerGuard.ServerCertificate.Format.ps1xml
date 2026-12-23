@@ -7,7 +7,8 @@
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
-                    <TableColumnHeader><Label>Subject</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Store</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>Name</Label></TableColumnHeader>
                     <TableColumnHeader><Label>DaysLeft</Label></TableColumnHeader>
                     <TableColumnHeader><Label>Severity</Label></TableColumnHeader>
                 </TableHeaders>
@@ -16,7 +17,8 @@
                         <Wrap/>
                         <TableColumnItems>
                             <TableColumnItem><PropertyName>ComputerName</PropertyName></TableColumnItem>
-                            <TableColumnItem><PropertyName>Subject</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Store</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>Name</PropertyName></TableColumnItem>
                             <TableColumnItem><PropertyName>DaysLeft</PropertyName></TableColumnItem>
                             <TableColumnItem><PropertyName>Severity</PropertyName></TableColumnItem>
                         </TableColumnItems>

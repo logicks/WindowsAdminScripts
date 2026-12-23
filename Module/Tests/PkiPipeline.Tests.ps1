@@ -1,5 +1,5 @@
-# Pester 5 tests for the PKI commands that read Active Directory, export CSV files and check LDAPS certificates.
-# No CA or domain is needed. The AD and export tests run the real statements from the source files.
+# Pester 5 tests for the PKI commands that read Active Directory, certificate stores and CA settings, export CSV files
+# and check LDAPS certificates. No CA or domain is needed. Most tests run the real functions from the source files.
 
 BeforeAll {
 	$moduleRoot = Join-Path -Path $PSScriptRoot -ChildPath '..\ServerGuard'
@@ -141,5 +141,231 @@ Describe 'Get-LdapsCertificate name check' {
 
 	It 'does not check the name for an IP address (<_>)' -ForEach @('module', 'standalone') {
 		@(Get-NameFinding -CertificateName 'dc01.contoso.com' -Server '127.0.0.1' -Source $_).Count | Should -Be 0
+	}
+}
+
+Describe 'Get-CATemplateDetails template list' {
+	BeforeAll {
+		$names = 'Resolve-TemplateIdentifier', 'New-OutputRow', 'Get-CATemplateRow', 'Format-TimeSpan'
+		$functions = foreach ($name in $names)
+		{
+			$getSourceStatementParams = @{
+				Command = 'Get-CATemplateDetails'
+				Filter  = [scriptblock]::Create("param(`$n) `$n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and `$n.Name -eq '$name'")
+			}
+			Get-SourceStatement @getSourceStatementParams
+		}
+		. ([scriptblock]::Create($functions -join "`n"))
+		$NoTemplateKey = '<NoTemplate>'
+		$DeletedLabel = '<DELETED>'
+		$OutputTypeName = 'ServerGuard.CATemplateDetail'
+
+		$byOid = @{}
+		$byName = @{}
+		foreach ($t in @(@('WebServer', '1.3.6.1.4.1.311.21.8.1'), @('CustomA', '1.3.6.1.4.1.311.21.8.2'), @('CustomB', '1.3.6.1.4.1.311.21.8.3'), @('Retired', '1.3.6.1.4.1.311.21.8.4')))
+		{
+			$template = Resolve-TemplateIdentifier -Identifier $t[0] -OidLookup @{} -CnLookup @{}
+			$template.IsDeleted = $false
+			$template.DisplayName = $t[0]
+			$template.OID = $t[1]
+			$byOid[$t[1]] = $template
+			$byName[$t[0]] = $template
+		}
+		$rowParams = @{
+			CA             = [PSCustomObject]@{ CAName = 'Lab CA'; ComputerName = 'CA01'; Counts = @{ 'WebServer' = 3; '1.3.6.1.4.1.311.21.8.4' = 2; '1.3.6.1.4.1.311.21.8.99' = 1 } }
+			PublishedNames = @('WebServer', 'CustomA')
+			OidLookup      = $byOid
+			CnLookup       = $byName
+		}
+	}
+
+	It 'lists every published template, also without certificates' {
+		$rows = @(Get-CATemplateRow @rowParams)
+		$rows.Count | Should -Be 4
+		@($rows | Where-Object { $_.Published } | Sort-Object -Property TemplateName | ForEach-Object { "$($_.TemplateName)=$($_.Issued)" }) | Should -Be @('CustomA=0', 'WebServer=3')
+		($rows | Where-Object { $_.TemplateName -eq 'Retired' }).Published | Should -BeFalse
+		($rows | Where-Object { $_.TemplateDisplayName -eq '<DELETED>' }).OID | Should -Be '1.3.6.1.4.1.311.21.8.99'
+	}
+
+	It 'leaves out templates without certificates with IssuedOnly' {
+		$rows = @(Get-CATemplateRow @rowParams -IssuedOnly)
+		$rows.Count | Should -Be 3
+		$rows.TemplateName | Should -Not -Contain 'CustomA'
+	}
+
+	It 'adds unpublished templates with IncludeUnpublished' {
+		$rows = @(Get-CATemplateRow @rowParams -IncludeUnpublished -ExcludeDeleted)
+		@($rows.TemplateName | Sort-Object) | Should -Be @('CustomA', 'CustomB', 'Retired', 'WebServer')
+		($rows | Where-Object { $_.TemplateName -eq 'CustomB' }).Published | Should -BeFalse
+	}
+
+	It 'leaves Published empty when the CA is not in AD' {
+		$unknown = $rowParams.Clone()
+		$unknown.PublishedNames = $null
+		$rows = @(Get-CATemplateRow @unknown)
+		$rows.Count | Should -Be 3
+		$rows | ForEach-Object { $_.Published | Should -BeNullOrEmpty }
+	}
+
+	It 'handles a CA that publishes nothing' {
+		$none = $rowParams.Clone()
+		$none.PublishedNames = @()
+		@(Get-CATemplateRow @none | Where-Object { $_.Published -eq $false }).Count | Should -Be 3
+	}
+}
+
+Describe 'Get-ServerCertificate location and name' {
+	BeforeAll {
+		$names = 'Get-CertificateSource', 'Get-CertificateName'
+		$functions = foreach ($name in $names)
+		{
+			$getSourceStatementParams = @{
+				Command = 'Get-ServerCertificate'
+				Filter  = [scriptblock]::Create("param(`$n) `$n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and `$n.Name -eq '$name'")
+			}
+			Get-SourceStatement @getSourceStatementParams
+		}
+		. ([scriptblock]::Create($functions -join "`n"))
+
+		function New-TestCertificate([string]$Subject)
+		{
+			$rsa = [System.Security.Cryptography.RSA]::Create(2048)
+			$requestParams = @{
+				TypeName     = 'System.Security.Cryptography.X509Certificates.CertificateRequest'
+				ArgumentList = @($Subject, $rsa, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+			}
+			$request = New-Object @requestParams
+			return $request.CreateSelfSigned([DateTimeOffset]::Now, [DateTimeOffset]::Now.AddDays(10))
+		}
+	}
+
+	It 'uses the common name, then the DNS name' {
+		Get-CertificateName -Cert (New-TestCertificate -Subject 'CN=web01, O=Contoso') -DnsNames @('other.contoso.com') | Should -Be 'web01'
+		Get-CertificateName -Cert (New-TestCertificate -Subject '') -DnsNames @('web01.contoso.com') | Should -Be 'web01.contoso.com'
+		Get-CertificateName -Cert (New-TestCertificate -Subject '') -DnsNames @() | Should -Be '(no name)'
+	}
+
+	It 'says where each root certificate on this computer comes from (<_>)' -ForEach @('module', 'standalone') {
+		$command = if ($_ -eq 'module') { 'Get-ServerCertificate' } else { (Resolve-Path -Path (Join-Path -Path $PSScriptRoot -ChildPath '..\..\PKI\Get-ServerCertificate\Get-ServerCertificate.ps1')).ProviderPath }
+		$rows = @(& $command -StoreName 'Root' -AcceptDisclaimer -WarningAction SilentlyContinue)
+		$rows.Count | Should -BeGreaterThan 0
+		foreach ($row in $rows)
+		{
+			$row.Location | Should -Be 'Certificates (Local Computer) > Trusted Root Certification Authorities'
+			$row.StorePath | Should -Be "Cert:\LocalMachine\Root\$($row.Thumbprint)"
+			$row.Name | Should -Not -BeNullOrEmpty
+			$row.Source | Should -Match 'Local|Group Policy|Active Directory|Windows root program'
+		}
+	}
+
+	It 'reports Unknown for a certificate that is in no store' {
+		Get-CertificateSource -Store 'My' -Thumbprint ('0' * 40) | Should -Be 'Unknown'
+	}
+}
+
+Describe 'Test-CAConfiguration auditing' {
+	BeforeAll {
+		$getSourceStatementParams = @{
+			Command = 'Test-CAConfiguration'
+			Filter  = { param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-CAFinding' }
+		}
+		. ([scriptblock]::Create((Get-SourceStatement @getSourceStatementParams)))
+		$data = [pscustomobject]@{
+			Name = 'Lab CA'; Active = $true; ServiceStatus = 'Running'; CNGHashAlgorithm = 'SHA256'; HashAlgorithm = $null; Provider = ''
+			PolicyModule = 'CertificateAuthority_MicrosoftDefault.Policy'; EditFlags = 0x11014E; DisableExtensionList = @(); InterfaceFlags = 0x641
+			AuditFilter = 127; RoleSeparation = 0; AuditPolicy = 3; Certificate = $null; WebApps = @()
+		}
+	}
+
+	It 'checks EDITF_AUDITCERTTEMPLATELOAD (<Flags> is <Setting>)' -ForEach @(
+		@{ Flags = 0x11014E; Setting = 'Off'; Severity = 'Low' }
+		@{ Flags = 0x31014E; Setting = 'On'; Severity = 'OK' }
+		@{ Flags = $null; Setting = 'EditFlags not set'; Severity = 'Info' }
+	) {
+		$data.EditFlags = $Flags
+		$rows = Get-CAFinding -Data $data
+		$finding = @($rows | Where-Object { $_.Check -eq 'EDITF_AUDITCERTTEMPLATELOAD' })
+		$finding.Count | Should -Be 1
+		$finding[0].Setting | Should -Be $Setting
+		$finding[0].Severity | Should -Be $Severity
+	}
+
+	It 'names the audit policy Object Access > Certificate Services' {
+		$rows = Get-CAFinding -Data $data
+		$finding = @($rows | Where-Object { $_.Check -eq 'Object Access > Certificate Services' })
+		$finding.Count | Should -Be 1
+		$finding[0].Severity | Should -Be 'OK'
+	}
+}
+
+Describe 'Find-OrphanedCertificate application checks' {
+	BeforeAll {
+		$includes = Join-Path -Path $moduleRoot -ChildPath 'Private\Include'
+		. (Join-Path -Path $includes -ChildPath 'folders.ps1')
+		. (Join-Path -Path $includes -ChildPath 'appcertificates.ps1')
+		$warnings = New-Object -TypeName 'System.Collections.Generic.List[string]'
+		$thumb = 'A1B2C3D4E5F60718293A4B5C6D7E8F9001122334'
+		$other = 'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF'
+		$pattern = Get-ThumbprintPattern -Thumbprints @{ $thumb = $thumb }
+	}
+
+	It 'finds a thumbprint written as <_>' -ForEach @(
+		'A1B2C3D4E5F60718293A4B5C6D7E8F9001122334'
+		'a1b2c3d4e5f60718293a4b5c6d7e8f9001122334'
+		'a1 b2 c3 d4 e5 f6 07 18 29 3a 4b 5c 6d 7e 8f 90 01 12 23 34'
+		'A1:B2:C3:D4:E5:F6:07:18:29:3A:4B:5C:6D:7E:8F:90:01:12:23:34'
+	) {
+		Find-Thumbprint -Text "<add thumbprint=""$_"" />" -Pattern $pattern | Should -Be $thumb
+	}
+
+	It 'does not match inside a longer hex string' {
+		@(Find-Thumbprint -Text "AB$thumb" -Pattern $pattern).Count | Should -Be 0
+		@(Find-Thumbprint -Text "$($thumb)AB" -Pattern $pattern).Count | Should -Be 0
+		@(Find-Thumbprint -Text $other -Pattern $pattern).Count | Should -Be 0
+	}
+
+	It 'finds configuration files in subfolders and skips logs' {
+		$folder = Join-Path -Path $TestDrive -ChildPath 'app'
+		$null = New-Item -ItemType Directory -Path (Join-Path -Path $folder -ChildPath 'conf') -Force
+		Set-Content -Path (Join-Path -Path $folder -ChildPath 'conf\server.json') -Value "{ ""thumbprint"": ""$($thumb.ToLowerInvariant())"" }" -Encoding Unicode
+		Set-Content -Path (Join-Path -Path $folder -ChildPath 'app.log') -Value $thumb
+		Set-Content -Path (Join-Path -Path $folder -ChildPath 'other.config') -Value $other
+		$uses = @(Get-FileCertificateUse -Folder $folder -Pattern $pattern)
+		$uses.Count | Should -Be 1
+		$uses[0].Hash | Should -Be $thumb
+		$uses[0].UsedBy | Should -Match 'conf\\server\.json$'
+	}
+
+	It 'reads the certificate from a TLS port' {
+		$rsa = [System.Security.Cryptography.RSA]::Create(2048)
+		$requestParams = @{
+			TypeName     = 'System.Security.Cryptography.X509Certificates.CertificateRequest'
+			ArgumentList = @('CN=app', $rsa, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+		}
+		$made = (New-Object @requestParams).CreateSelfSigned([DateTimeOffset]::Now.AddDays(-1), [DateTimeOffset]::Now.AddDays(10))
+		# Schannel can't use the in-memory key, so the certificate goes through a PFX.
+		$cert = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList @($made.Export('Pfx', 'x'), 'x')
+		$listener = New-Object -TypeName System.Net.Sockets.TcpListener -ArgumentList @([System.Net.IPAddress]::Loopback, 0)
+		$listener.Start()
+		$server = [powershell]::Create()
+		$null = $server.AddScript({
+				param($Listener, $Certificate)
+				$client = $Listener.AcceptTcpClient()
+				$ssl = New-Object -TypeName System.Net.Security.SslStream -ArgumentList $client.GetStream()
+				try { $ssl.AuthenticateAsServer($Certificate) } catch { $null = $_ } finally { $ssl.Dispose(); $client.Close() }
+			}).AddArgument($listener).AddArgument($cert)
+		$running = $server.BeginInvoke()
+		try
+		{
+			$shown = Get-PortCertificate -Address ([System.Net.IPAddress]::Loopback) -Port $listener.LocalEndpoint.Port -HostName 'app'
+			$shown.Thumbprint | Should -Be $cert.Thumbprint
+		}
+		finally
+		{
+			$listener.Stop()
+			$null = $server.EndInvoke($running)
+			$server.Dispose()
+			$cert.Dispose()
+		}
 	}
 }

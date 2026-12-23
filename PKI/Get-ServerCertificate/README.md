@@ -8,13 +8,27 @@ It's useful for finding certificates that are about to expire before they cause 
 
 By default the script reads the stores that hold server certificates with private keys. These are My (Personal), WebHosting and Remote Desktop. A store that doesn't exist on a server is skipped. Use `-StoreName` to read other stores, such as Root or CA, or `*` for every store.
 
+Because it reads three stores, the list can be longer than the Personal folder in the Certificates console. For example, Windows makes a self-signed certificate for Remote Desktop and keeps it in the Remote Desktop store only. Archived certificates are left out, like in the console. Add `-IncludeArchived` to list them.
+
 The local server is read directly. Other servers are read through PowerShell remoting, all at the same time. You can pipe server names in, or objects with a DNSHostName property, such as the output of `Get-ADComputer`.
 
-The script returns one object per certificate. The console shows a short table with the server, subject, days left and severity. Every other property is still on the objects. Use `Format-List *`, `Select-Object` or `Where-Object` to see and filter them. Use `Export-Csv` or `ConvertTo-Json` to save them.
+The script returns one object per certificate. The console shows a short table with the server, store, name, days left and severity. Every other property is still on the objects. Use `Format-List *`, `Select-Object` or `Where-Object` to see and filter them. Use `Export-Csv` or `ConvertTo-Json` to save them.
 
-Each object has these properties: ComputerName, Store, Subject, FriendlyName, Issuer, Thumbprint, SerialNumber, NotBefore, NotAfter, DaysLeft, Status, KeyAlgorithm, KeySize, SignatureAlgorithm, HasPrivateKey, Exportable, KeyProvider, SelfSigned, IsCA, DnsNames, EnhancedKeyUsage, Template, Severity and Findings.
+Each object has these properties: ComputerName, Store, Name, Location, StorePath, Source, Archived, Subject, FriendlyName, Issuer, Thumbprint, SerialNumber, NotBefore, NotAfter, DaysLeft, Status, KeyAlgorithm, KeySize, SignatureAlgorithm, HasPrivateKey, Exportable, KeyProvider, SelfSigned, IsCA, DnsNames, EnhancedKeyUsage, Template, Severity and Findings.
 
 Status is Valid, Expiring, Expired or NotYetValid. Template shows the certificate template name when Windows can resolve it, and the template OID when it can't.
+
+## Where each certificate was found
+
+| Property | What it holds |
+| --- | --- |
+| Store | The short store name, such as My or Remote Desktop. |
+| Location | Where to find it in the Certificates console (`certlm.msc`), such as `Certificates (Local Computer) > Personal`. |
+| StorePath | The path in PowerShell, such as `Cert:\LocalMachine\My\<thumbprint>`. |
+| Source | How it got into the store: Local, Group Policy, Active Directory or Windows root program. Local means it was installed or enrolled on this server. |
+| Archived | True for a certificate the console hides, such as an old one that autoenrollment renewed. |
+
+Many certificates from an enterprise CA have an empty subject and only carry DNS names. Name shows the common name, or the first DNS name when the subject is empty.
 
 ## What it flags
 
@@ -47,6 +61,9 @@ To see which IIS bindings use a certificate, see [Get-IisBindingCertificate.ps1]
 
 # Show every property of each certificate
 .\Get-ServerCertificate.ps1 | Format-List -Property *
+
+# Where each certificate was found, archived ones included
+.\Get-ServerCertificate.ps1 -IncludeArchived | Format-Table -Property Name, Location, Source, Archived, NotAfter
 
 # Certificates on two servers that expire within 60 days or have expired
 .\Get-ServerCertificate.ps1 -ComputerName WEB01, WEB02 | Where-Object { $_.DaysLeft -lt 60 }
