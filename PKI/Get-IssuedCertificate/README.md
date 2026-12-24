@@ -4,6 +4,18 @@ Lists certificates from the database of one or more Active Directory Certificate
 
 It returns one object per certificate, so you can sort, group or export the results with the usual PowerShell commands.
 
+## Filters
+
+| To list | Use |
+| --- | --- |
+| Certificates that expire within a number of days | `-ExpiresWithinDays 30` |
+| Certificates from a template | `-Template WebServer` (name, display name or OID) |
+| Certificates an account requested | `-Requester 'CONTOSO\svc-*'` |
+| Certificates for a name | `-CommonName '*.contoso.com'` |
+| Certificates issued since a date | `-IssuedAfter 2026-01-01` |
+
+You can combine them.
+
 ## How it works
 
 The script reads the CA database through the same interface that `certutil -view` uses. By default it only returns issued certificates that haven't expired yet. Add `-IncludeExpired` for expired certificates and `-IncludeRevoked` for revoked ones. Denied and pending requests are never returned.
@@ -22,7 +34,7 @@ A few things to know about the results:
 
 If a CA can't be reached, the script warns and carries on with the others. A summary at the end lists any CAs it skipped.
 
-The console shows a short table. Every other property is still on the objects. Use `Format-List *` or `Select-Object` to see them all.
+The console shows a short table with the common name, requester, template, expiry date, days left, status and CA. Every other property is still on the objects. Use `Format-List *` or `Select-Object` to see them all.
 
 ## Output properties
 
@@ -57,6 +69,9 @@ The rows from [Get-CATemplateDetails.ps1](../Get-CATemplateDetails) name the CA 
 ```powershell
 # Certificates on the default CA that expire in the next 30 days
 .\Get-IssuedCertificate.ps1 -ExpiresWithinDays 30
+
+# Certificates from one template that expire in the next 60 days
+.\Get-IssuedCertificate.ps1 -Template WebServer -ExpiresWithinDays 60
 
 # Web server certificates on every enterprise CA that expire in the next 60 days, exported to CSV
 .\Get-IssuedCertificate.ps1 -CAConfig All -Template WebServer -ExpiresWithinDays 60 |

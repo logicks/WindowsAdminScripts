@@ -28,6 +28,9 @@
 	name. The rows from Get-CATemplateDetails.ps1 carry the CA, its computer name and the template, so they can
 	be piped in to list the certificates behind each row.
 
+	The console shows a short table with the common name, requester, template, expiry date, days left, status and
+	CA. Every other property is still on the objects.
+
 	Output properties:
 		CertificationAuthority, ComputerName, ConfigString, RequestID, SerialNumber, Thumbprint, CommonName,
 		RequesterName, TemplateName, TemplateDisplayName, TemplateOID, NotBefore, NotAfter, DaysLeft, Status,
@@ -635,7 +638,7 @@ begin
 	# Short default table in the console. Every property is still there for Select-Object and Format-List *.
 	$typeDataParams = @{
 		TypeName                  = $OutputTypeName
-		DefaultDisplayPropertySet = @('CommonName', 'TemplateDisplayName', 'NotAfter', 'DaysLeft', 'Status', 'CertificationAuthority')
+		DefaultDisplayPropertySet = @('CommonName', 'RequesterName', 'TemplateDisplayName', 'NotAfter', 'DaysLeft', 'Status', 'CertificationAuthority')
 		Force                     = $true
 	}
 	Update-TypeData @typeDataParams

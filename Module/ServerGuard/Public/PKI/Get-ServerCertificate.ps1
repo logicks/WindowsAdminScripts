@@ -9,9 +9,22 @@
 	key usages, the certificate template, and whether the certificate has a private key that can be exported.
 	Nothing is changed.
 
+	Each object also says where the certificate was found. Store is the short store name, StorePath is the path
+	in the Cert: drive, and Location is the place to look in the Certificates console (certlm.msc). Source tells
+	how the certificate got into the store: Local, Group Policy, Active Directory, Windows root
+	program or Windows test root (test roots from Microsoft, which some computers trust).
+
 	By default it reads the stores that hold server certificates with private keys: My (Personal), WebHosting
 	and Remote Desktop. Stores that don't exist on a server are skipped. Use -StoreName to pick other stores, such
-	as Root or CA, or * for every store.
+	as Root or CA, or * for every store. Because more than one store is read, the list can be longer than the
+	Personal folder in the Certificates console. For example, Windows makes a self-signed certificate for Remote
+	Desktop that is only in the Remote Desktop store.
+
+	Many certificates from an enterprise CA have an empty subject and only carry DNS names. Name shows the common
+	name, or the first DNS name when the subject is empty, so these rows can be told apart.
+
+	Archived certificates, such as old ones that autoenrollment renewed, are hidden from the console and left out
+	here. Use -IncludeArchived to list them too.
 
 	Each certificate gets a Severity and a list of Findings:
 	  High    The certificate has expired.
@@ -26,8 +39,8 @@
 	Reading whether a private key can be exported needs local admin rights. Without them the Exportable column is
 	left empty for keys the account can't open.
 
-	The script only returns objects. The console shows a short table with the server, subject, days left and
-	severity. Every other property is still on the objects. Use Format-List *, Select-Object, Where-Object,
+	The script only returns objects. The console shows a short table with the server, store, name, days left
+	and severity. Every other property is still on the objects. Use Format-List *, Select-Object, Where-Object,
 	Export-Csv or ConvertTo-Json to see, filter or save them.
 
 .PARAMETER ComputerName
@@ -38,6 +51,9 @@
 .PARAMETER StoreName
 	LocalMachine stores to read, by their short name, for example My, WebHosting, 'Remote Desktop', Root, CA or
 	TrustedPeople. Use * for every store. Default: My, WebHosting and 'Remote Desktop'.
+
+.PARAMETER IncludeArchived
+	Also list archived certificates. Their Archived property is True.
 
 .PARAMETER WarningDays
 	Flag certificates that expire within this many days. Default: 30.
@@ -58,14 +74,18 @@
 	Skips the disclaimer prompt so the script can run unattended.
 
 .OUTPUTS
-	One object per certificate, with these properties: ComputerName, Store, Subject, FriendlyName, Issuer,
-	Thumbprint, SerialNumber, NotBefore, NotAfter, DaysLeft, Status, KeyAlgorithm, KeySize, SignatureAlgorithm,
-	HasPrivateKey, Exportable, KeyProvider, SelfSigned, IsCA, DnsNames, EnhancedKeyUsage, Template, Severity
-	and Findings.
+	One object per certificate, with these properties: ComputerName, Store, Name, Location, StorePath, Source,
+	Archived, Subject, FriendlyName, Issuer, Thumbprint, SerialNumber, NotBefore, NotAfter, DaysLeft, Status,
+	KeyAlgorithm, KeySize, SignatureAlgorithm, HasPrivateKey, Exportable, KeyProvider, SelfSigned, IsCA, DnsNames,
+	EnhancedKeyUsage, Template, Severity and Findings.
 
 .EXAMPLE
 	.\Get-ServerCertificate.ps1
 	Lists the certificates in the My, WebHosting and Remote Desktop stores on this server.
+
+.EXAMPLE
+	.\Get-ServerCertificate.ps1 -IncludeArchived | Format-Table -Property Name, Location, Source, Archived, NotAfter
+	Shows where each certificate on this server was found, archived ones included.
 
 .EXAMPLE
 	.\Get-ServerCertificate.ps1 -ComputerName WEB01, WEB02 -AcceptDisclaimer | Where-Object { $_.DaysLeft -lt 60 }
@@ -91,6 +111,8 @@ param(
 
 	[ValidateNotNullOrEmpty()]
 	[string[]]$StoreName = @('My', 'WebHosting', 'Remote Desktop'),
+
+	[switch]$IncludeArchived,
 
 	[ValidateRange(1, 3650)]
 	[int]$WarningDays = 30,
@@ -131,7 +153,50 @@ begin
 		$now = Get-Date
 		$serverStores = @('My', 'WebHosting', 'Remote Desktop')
 
+		# The folder names the Certificates console uses for the stores.
+		$storeLabels = @{
+			'My' = 'Personal'; 'WebHosting' = 'Web Hosting'; 'Root' = 'Trusted Root Certification Authorities'
+			'CA' = 'Intermediate Certification Authorities'; 'AuthRoot' = 'Third-Party Root Certification Authorities'
+			'TrustedPeople' = 'Trusted People'; 'TrustedPublisher' = 'Trusted Publishers'; 'Trust' = 'Enterprise Trust'
+			'Disallowed' = 'Untrusted Certificates'; 'AddressBook' = 'Other People'
+			'ClientAuthIssuer' = 'Client Authentication Issuers'; 'SmartCardRoot' = 'Smart Card Trusted Roots'
+		}
+
 		#@include x509
+
+		function Get-CertificateSource([string]$Store, [string]$Thumbprint)
+		{
+			# A LocalMachine store is a view over several places in the registry. Which one holds the certificate
+			# tells how it got there.
+			$software = 'HKLM:\SOFTWARE'
+			$places = @(
+				@{ Name = 'Group Policy'; Path = "$software\Policies\Microsoft\SystemCertificates\$Store" }
+				@{ Name = 'Active Directory'; Path = "$software\Microsoft\EnterpriseCertificates\$Store" }
+				@{ Name = 'Local'; Path = "$software\Microsoft\SystemCertificates\$Store" }
+			)
+			if ($Store -eq 'Root')
+			{
+				$places += @{ Name = 'Windows root program'; Path = "$software\Microsoft\SystemCertificates\AuthRoot" }
+				# Test roots from Microsoft. Some computers have them in Root as well.
+				$places += @{ Name = 'Windows test root'; Path = "$software\Microsoft\SystemCertificates\TestSignRoot" }
+				$places += @{ Name = 'Windows test root'; Path = "$software\Microsoft\SystemCertificates\FlightRoot" }
+			}
+			$found = @($places | Where-Object { Test-Path -LiteralPath "$($_.Path)\Certificates\$Thumbprint" } | ForEach-Object { $_.Name })
+			if ($found.Count -eq 0) { return 'Unknown' }
+			return ($found -join ', ')
+		}
+
+		function Get-CertificateName([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert, [string[]]$DnsNames)
+		{
+			# The common name, or the first DNS name when the subject is empty.
+			$name = ''
+			if ($Cert.Subject) { $name = $Cert.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) }
+			if ($name) { return $name }
+			if ($Cert.Subject) { return $Cert.Subject }
+			if ($DnsNames.Count -gt 0) { return $DnsNames[0] }
+			if ($Cert.FriendlyName) { return $Cert.FriendlyName }
+			return '(no name)'
+		}
 
 		function Get-PrivateKeyInfo([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert, [string]$KeyOid)
 		{
@@ -215,8 +280,16 @@ begin
 			$rank = @{ Info = 1; Low = 2; Medium = 3; High = 4 }
 			$top = @($f | ForEach-Object { $_[0] } | Sort-Object -Property @{ Expression = { $rank[$_] } } -Descending)
 
+			$dnsNames = [string[]](Get-SanName -Cert $Cert)
+			$label = if ($storeLabels.ContainsKey($Store)) { $storeLabels[$Store] } else { $Store }
+
 			[pscustomobject]@{
 				Store              = $Store
+				Name               = (Get-CertificateName -Cert $Cert -DnsNames $dnsNames)
+				Location           = "Certificates (Local Computer) > $label"
+				StorePath          = "Cert:\LocalMachine\$Store\$($Cert.Thumbprint)"
+				Source             = (Get-CertificateSource -Store $Store -Thumbprint $Cert.Thumbprint)
+				Archived           = $Cert.Archived
 				Subject            = $Cert.Subject
 				FriendlyName       = $Cert.FriendlyName
 				Issuer             = $Cert.Issuer
@@ -234,7 +307,7 @@ begin
 				KeyProvider        = $pk.Provider
 				SelfSigned         = $selfSigned
 				IsCA               = $isCA
-				DnsNames           = [string[]](Get-SanName -Cert $Cert)
+				DnsNames           = $dnsNames
 				EnhancedKeyUsage   = [string[]]$eku
 				Template           = (Get-TemplateName -Cert $Cert)
 				Severity           = $(if ($top.Count -gt 0) { $top[0] } else { '' })
@@ -253,13 +326,15 @@ begin
 			{
 				$stores = @(Get-ChildItem -Path Cert:\LocalMachine | ForEach-Object { $_.Name } | Sort-Object)
 			}
+			$openFlags = [System.Security.Cryptography.X509Certificates.OpenFlags]'ReadOnly, OpenExistingOnly'
+			if ($Options.IncludeArchived) { $openFlags = $openFlags -bor [System.Security.Cryptography.X509Certificates.OpenFlags]::IncludeArchived }
 			$rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
 			foreach ($name in $stores)
 			{
 				$store = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Store -ArgumentList $name, ([System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine)
 				try
 				{
-					try { $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]'ReadOnly, OpenExistingOnly') }
+					try { $store.Open($openFlags) }
 					catch
 					{
 						if ($Options.WarnMissingStore) { $warnings.Add("The LocalMachine\$name store does not exist or can't be opened ($($_.Exception.GetBaseException().Message.Trim())).") }
@@ -281,9 +356,9 @@ begin
 	}
 	#endregion
 
-	$defaultDisplay = New-Object -TypeName System.Management.Automation.PSPropertySet -ArgumentList 'DefaultDisplayPropertySet', ([string[]]@('ComputerName', 'Subject', 'DaysLeft', 'Severity'))
+	$defaultDisplay = New-Object -TypeName System.Management.Automation.PSPropertySet -ArgumentList 'DefaultDisplayPropertySet', ([string[]]@('ComputerName', 'Store', 'Name', 'DaysLeft', 'Severity'))
 	$standardMembers = [System.Management.Automation.PSMemberInfo[]]@($defaultDisplay)
-	$properties = @('ComputerName', 'Store', 'Subject', 'FriendlyName', 'Issuer', 'Thumbprint', 'SerialNumber', 'NotBefore', 'NotAfter', 'DaysLeft', 'Status',
+	$properties = @('ComputerName', 'Store', 'Name', 'Location', 'StorePath', 'Source', 'Archived', 'Subject', 'FriendlyName', 'Issuer', 'Thumbprint', 'SerialNumber', 'NotBefore', 'NotAfter', 'DaysLeft', 'Status',
 		'KeyAlgorithm', 'KeySize', 'SignatureAlgorithm', 'HasPrivateKey', 'Exportable', 'KeyProvider', 'SelfSigned', 'IsCA', 'DnsNames', 'EnhancedKeyUsage', 'Template', 'Severity', 'Findings')
 
 	function Write-Result([object]$Result, [string]$Target)
@@ -322,7 +397,7 @@ process
 end
 {
 	if ($cancelled) { return }
-	$options = @{ StoreName = $StoreName; WarningDays = $WarningDays; WarnMissingStore = $PSBoundParameters.ContainsKey('StoreName') }
+	$options = @{ StoreName = $StoreName; WarningDays = $WarningDays; IncludeArchived = [bool]$IncludeArchived; WarnMissingStore = $PSBoundParameters.ContainsKey('StoreName') }
 
 	$where = if ($targets.Count -gt 0) { $targets -join ', ' } else { $env:COMPUTERNAME }
 	Write-Verbose "Reading the certificate stores on $where."

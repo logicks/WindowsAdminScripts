@@ -19,8 +19,10 @@
 		NTLM authentication to it can be relayed (ESC11).
 	  * Security extension. When the CA leaves out the szOID_NTDS_CA_SECURITY_EXT extension (OID
 		1.3.6.1.4.1.311.25.2), domain controllers can't use strong certificate mapping (ESC16).
-	  * Auditing. The CA audit filter and the "Audit Certification Services" policy. Both are needed for the
-		CA to write events to the Security log.
+	  * Auditing. The CA audit filter and the Object Access > Certificate Services audit policy. Both are needed
+		for the CA to write events to the Security log.
+	  * EDITF_AUDITCERTTEMPLATELOAD. Without this policy flag the CA doesn't log changes to the templates it
+		publishes (events 4898, 4899 and 4900).
 	  * Web enrollment. Certificate Services Web Enrollment (CertSrv) and Certificate Enrollment Web Service
 		(CES) apps in IIS that accept HTTP or don't require Extended Protection for Authentication, so NTLM can
 		be relayed to them (ESC8).
@@ -75,6 +77,9 @@
 
 .LINK
 	https://learn.microsoft.com/windows-server/identity/ad-cs/
+
+.LINK
+	https://learn.microsoft.com/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/dn786432(v=ws.11)
 
 .LINK
 	https://support.microsoft.com/topic/kb5005413-mitigating-ntlm-relay-attacks-on-active-directory-certificate-services-ad-cs-3612b773-4043-4aa9-b23d-b87910cd3429
@@ -531,7 +536,7 @@ $OutputFormats = @{
 			return [pscustomobject]@{ Algorithm = $algorithm; Size = $size }
 		}
 
-		# Reads the effective "Audit Certification Services" setting: 0 none, 1 success, 2 failure, 3 both.
+		# Reads the effective Object Access > Certificate Services audit setting: 0 none, 1 success, 2 failure, 3 both.
 		# auditpol /backup writes a numeric value that doesn't depend on the Windows display language.
 		function Get-CertSvcAuditPolicy
 		{
@@ -820,13 +825,28 @@ $OutputFormats = @{
 				}
 				Add-Finding @findingParams8
 			}
-			if ($null -eq $Data.AuditPolicy) { Add-Finding -Area 'Auditing' -Check 'Audit Certification Services policy' -Setting 'Unknown' -Severity 'Info' -Recommendation 'The audit policy could not be read with auditpol.' }
+			if ($null -eq $Data.AuditPolicy) { Add-Finding -Area 'Auditing' -Check 'Object Access > Certificate Services' -Setting 'Unknown' -Severity 'Info' -Recommendation 'The audit policy could not be read with auditpol.' }
 			else
 			{
 				$policyText = switch ([int]$Data.AuditPolicy) { 0 { 'No auditing' } 1 { 'Success' } 2 { 'Failure' } 3 { 'Success and Failure' } default { "Value $($Data.AuditPolicy)" } }
-				if ([int]$Data.AuditPolicy -eq 3) { Add-Finding -Area 'Auditing' -Check 'Audit Certification Services policy' -Setting $policyText -Severity 'OK' -Recommendation '' }
-				else { Add-Finding -Area 'Auditing' -Check 'Audit Certification Services policy' -Setting $policyText -Severity 'Medium' -Recommendation 'The CA writes audit events only when this policy is on. Turn on success and failure for Audit Certification Services under Object Access in Advanced Audit Policy, through Group Policy.' }
+				if ([int]$Data.AuditPolicy -eq 3) { Add-Finding -Area 'Auditing' -Check 'Object Access > Certificate Services' -Setting $policyText -Severity 'OK' -Recommendation '' }
+				else { Add-Finding -Area 'Auditing' -Check 'Object Access > Certificate Services' -Setting $policyText -Severity 'Medium' -Recommendation 'The CA writes audit events only when this policy is on. In Group Policy, under Advanced Audit Policy Configuration > Object Access, turn on success and failure for Audit Certification Services.' }
 			}
+
+			# Template auditing is a policy module flag, and its events also need the filter and the policy above.
+			if ($null -eq $Data.EditFlags) { Add-Finding -Area 'Auditing' -Check 'EDITF_AUDITCERTTEMPLATELOAD' -Setting 'EditFlags not set' -Severity 'Info' -Recommendation 'EditFlags could not be read.' }
+			elseif (([int64]$Data.EditFlags -band 0x00200000) -eq 0)
+			{
+				$templateAuditParams = @{
+					Area           = 'Auditing'
+					Check          = 'EDITF_AUDITCERTTEMPLATELOAD'
+					Setting        = 'Off'
+					Severity       = 'Low'
+					Recommendation = 'The CA does not log when a certificate template is loaded or changed (events 4898, 4899 and 4900), so a risky template change can go unnoticed. Run certutil -setreg policy\EditFlags +EDITF_AUDITCERTTEMPLATELOAD and restart the CA.'
+				}
+				Add-Finding @templateAuditParams
+			}
+			else { Add-Finding -Area 'Auditing' -Check 'EDITF_AUDITCERTTEMPLATELOAD' -Setting 'On' -Severity 'OK' -Recommendation '' }
 
 			# ---- Web enrollment (ESC8) ----
 			foreach ($app in @($Data.WebApps))

@@ -9,7 +9,8 @@ Checks Active Directory Certificate Services (ADCS) CAs for weak or risky settin
 - **EDITF_ATTRIBUTESUBJECTALTNAME2.** With this flag on, anyone who can enroll can put any name in the subject alternative name, such as an admin's UPN. This is known as ESC6.
 - **Request encryption.** Without `IF_ENFORCEENCRYPTICERTREQUEST` the CA accepts unencrypted RPC requests, so NTLM can be relayed to it. This is known as ESC11.
 - **Security extension.** If the CA leaves the SID extension (`1.3.6.1.4.1.311.25.2`) out of certificates, domain controllers can't use strong certificate mapping. This is known as ESC16.
-- **Auditing.** The CA audit filter and the Audit Certification Services policy. The CA only writes events to the Security log when both are on.
+- **Auditing.** The CA audit filter and the Object Access > Certificate Services audit policy (Audit Certification Services in Group Policy). The CA only writes events to the Security log when both are on.
+- **EDITF_AUDITCERTTEMPLATELOAD.** Without this flag the CA doesn't log when a certificate template is loaded (event 4898), changed (4899) or gets new permissions (4900). It is off by default, so expect a Low finding until you turn it on. Microsoft describes it in [Monitoring changes to certificate templates](https://learn.microsoft.com/previous-versions/windows/it-pro/windows-server-2012-r2-and-2012/dn786432(v=ws.11)#monitoring-changes-to-certificate-templates).
 - **Web enrollment.** CertSrv and Certificate Enrollment Web Service apps in IIS that accept HTTP or don't require Extended Protection. NTLM can be relayed to them to get a certificate. This is known as ESC8.
 - **Key storage and role separation.** Shown as Info.
 

@@ -31,6 +31,9 @@
 	name. The rows from Get-CATemplateDetails.ps1 carry the CA, its computer name and the template, so they can
 	be piped in to list the certificates behind each row.
 
+	The console shows a short table with the common name, requester, template, expiry date, days left, status and
+	CA. Every other property is still on the objects.
+
 	Output properties:
 		CertificationAuthority, ComputerName, ConfigString, RequestID, SerialNumber, Thumbprint, CommonName,
 		RequesterName, TemplateName, TemplateDisplayName, TemplateOID, NotBefore, NotAfter, DaysLeft, Status,
@@ -243,6 +246,7 @@ $OutputFormats = @{
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>CommonName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>RequesterName</Label></TableColumnHeader>
                     <TableColumnHeader><Label>TemplateDisplayName</Label></TableColumnHeader>
                     <TableColumnHeader><Label>NotAfter</Label></TableColumnHeader>
                     <TableColumnHeader><Label>DaysLeft</Label></TableColumnHeader>
@@ -254,6 +258,7 @@ $OutputFormats = @{
                         <Wrap/>
                         <TableColumnItems>
                             <TableColumnItem><PropertyName>CommonName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>RequesterName</PropertyName></TableColumnItem>
                             <TableColumnItem><PropertyName>TemplateDisplayName</PropertyName></TableColumnItem>
                             <TableColumnItem><PropertyName>NotAfter</PropertyName></TableColumnItem>
                             <TableColumnItem><PropertyName>DaysLeft</PropertyName></TableColumnItem>
@@ -736,7 +741,7 @@ $OutputFormats = @{
 	# Short default table in the console. Every property is still there for Select-Object and Format-List *.
 	$typeDataParams = @{
 		TypeName                  = $OutputTypeName
-		DefaultDisplayPropertySet = @('CommonName', 'TemplateDisplayName', 'NotAfter', 'DaysLeft', 'Status', 'CertificationAuthority')
+		DefaultDisplayPropertySet = @('CommonName', 'RequesterName', 'TemplateDisplayName', 'NotAfter', 'DaysLeft', 'Status', 'CertificationAuthority')
 		Force                     = $true
 	}
 	Update-TypeData @typeDataParams
