@@ -3,11 +3,11 @@
 
 <#
 .SYNOPSIS
-	Reports who can manage an ADCS CA, approve certificate requests or edit certificate templates.
+	Reports who can manage an ADCS CA, approve certificate requests or change the PKI in Active Directory.
 
 .DESCRIPTION
 	Reads the permissions that control an Active Directory Certificate Services (ADCS) PKI and
-	returns one object per principal and right. It covers three kinds of object:
+	returns one object per principal and right. It covers two kinds of object:
 
 		CertificationAuthority
 			The CA's own security settings: Manage CA, Issue and Manage Certificates, and the
@@ -16,11 +16,6 @@
 			control of the CA. The note on Issue and Manage Certificates rows says when
 			certificate manager restrictions are turned on.
 
-		CertificateTemplate
-			Every certificate template in Active Directory. Lists the owner and anyone who can
-			take full control, change permissions, take ownership, write properties or delete
-			the template. PublishedOn lists the CAs that issue from the template.
-
 		PKIObject
 			The containers and objects under CN=Public Key Services that control the PKI as a
 			whole: Public Key Services itself, Certificate Templates, Enrollment Services and
@@ -28,8 +23,10 @@
 			NTAuthCertificates and the OID container. Someone who can write to these can, for
 			example, publish templates on a CA or add a CA to the NTAuth store.
 
-	Read rights are left out. Add -IncludeEnroll to also list Read and Enroll on the CA and
-	Enroll and AutoEnroll on templates.
+	For the permissions on certificate templates, use Get-CATemplatePermission.ps1.
+
+	Read rights are left out. Add -IncludeEnroll to also list Read and Enroll on the CA, and
+	Enroll, AutoEnroll and AllExtendedRights on AD objects.
 
 	Each row has a PrincipalCategory of Privileged, BroadGroup or Other. Privileged covers
 	SYSTEM, Administrators, Domain Admins, Enterprise Admins, Schema Admins, domain controllers
@@ -43,7 +40,7 @@
 	Output properties:
 		ObjectType, ObjectName, CertificationAuthority, ComputerName, DistinguishedName,
 		Principal, PrincipalSid, PrincipalCategory, AccessType, Right, AppliesTo, IsInherited,
-		Risky, PublishedOn, Note
+		Risky, Note
 
 	Right is one of:
 		CA:           ManageCA, ManageCertificates, Auditor, Operator, LocalAdministrator,
@@ -75,10 +72,7 @@
 	pipeline input.
 
 .PARAMETER Target
-	Which kinds of object to report on: CA, Template and PKIObject. All three by default.
-
-.PARAMETER TemplateName
-	Only report on templates whose name or display name matches one of these wildcard patterns.
+	Which kinds of object to report on: CA and PKIObject. Both by default.
 
 .PARAMETER IncludeEnroll
 	Also lists Read and Enroll on the CA, and Enroll, AutoEnroll and AllExtendedRights on AD
@@ -97,7 +91,7 @@
 
 .EXAMPLE
 	.\Get-CAPermissionReport.ps1
-	Reports on the default CA, every template and the PKI containers.
+	Reports on the default CA and the PKI containers.
 
 .EXAMPLE
 	.\Get-CAPermissionReport.ps1 -CAConfig All -ExcludePrivileged
@@ -114,10 +108,6 @@
 .EXAMPLE
 	.\Get-CATemplateDetails.ps1 -CAConfig All | .\Get-CAPermissionReport.ps1 -Target CA
 	Reports on every CA that Get-CATemplateDetails returned.
-
-.EXAMPLE
-	.\Get-CAPermissionReport.ps1 -Target Template -TemplateName WebServer*, *VPN* -IncludeEnroll
-	Shows who can edit or enroll in the matching templates.
 
 .EXAMPLE
 	.\Get-CAPermissionReport.ps1 -CAConfig All | Export-Csv -Path C:\Reports\ca-permissions.csv -NoTypeInformation
@@ -153,10 +143,8 @@ param(
 	[Alias('CertificationAuthority')]
 	[string]$CAName,
 
-	[ValidateSet('CA', 'Template', 'PKIObject')]
-	[string[]]$Target = @('CA', 'Template', 'PKIObject'),
-
-	[string[]]$TemplateName = '*',
+	[ValidateSet('CA', 'PKIObject')]
+	[string[]]$Target = @('CA', 'PKIObject'),
 
 	[switch]$IncludeEnroll,
 
@@ -347,6 +335,27 @@ $OutputFormats = @{
 		Enroll             = [uint32]0x200
 	}
 
+	# Containers under CN=Public Key Services that control the PKI as a whole
+	$script:PkiContainers = @(
+		''
+		'CN=Certificate Templates,'
+		'CN=Enrollment Services,'
+		'CN=Certification Authorities,'
+		'CN=AIA,'
+		'CN=CDP,'
+		'CN=KRA,'
+		'CN=NTAuthCertificates,'
+		'CN=OID,'
+	)
+
+	#endregion
+
+	#region --- Active Directory permissions ---
+
+	# ---- Permissions on PKI objects in Active Directory ----
+	# Used by the commands that report who can change certificate templates and the other PKI objects. The script that
+	# includes this has a -Server parameter for the domain controller to read from.
+
 	# Active Directory access mask bits
 	$script:AD_CREATE_CHILD   = [uint32]0x1
 	$script:AD_DELETE_CHILD   = [uint32]0x2
@@ -383,26 +392,8 @@ $OutputFormats = @{
 		'^S-1-5-21-\d+-\d+-\d+-(513|514|515)$'  # Domain Users, Domain Guests, Domain Computers
 	)
 
-
 	$script:SidNameCache  = @{}
 	$script:GuidNameCache = @{}
-
-	# Containers under CN=Public Key Services that control the PKI as a whole
-	$script:PkiContainers = @(
-		''
-		'CN=Certificate Templates,'
-		'CN=Enrollment Services,'
-		'CN=Certification Authorities,'
-		'CN=AIA,'
-		'CN=CDP,'
-		'CN=KRA,'
-		'CN=NTAuthCertificates,'
-		'CN=OID,'
-	)
-
-	#endregion
-
-	#region --- Security descriptor parsing ---
 
 	function ConvertFrom-SidBytes
 	{
@@ -506,17 +497,6 @@ $OutputFormats = @{
 		return 'Other'
 	}
 
-	function ConvertTo-CARightList
-	{
-		# Returns the CA role names an ACE grants.
-		param([uint32]$Mask, [switch]$IncludeEnroll)
-		foreach ($name in $script:CARights.Keys)
-		{
-			if ($name -in 'Read', 'Enroll' -and -not $IncludeEnroll) { continue }
-			if ($Mask -band $script:CARights[$name]) { $name }
-		}
-	}
-
 	function ConvertTo-AdRightList
 	{
 		# Returns one entry per management right an AD ACE grants, with what it applies to.
@@ -573,61 +553,19 @@ $OutputFormats = @{
 		return ($Category -eq 'BroadGroup' -and $Right -notin 'Read', 'Enroll', 'AutoEnroll')
 	}
 
-	function New-PermissionRow
+	function Get-AdPermission
 	{
-		param(
-			[string]$ObjectType, [string]$ObjectName, [string]$CertificationAuthority,
-			[string]$ComputerName, [string]$DistinguishedName, [string]$Sid, [string]$PrincipalName,
-			[string]$AccessType, [string]$Right, [string]$AppliesTo, [bool]$IsInherited,
-			[string]$PublishedOn, [string]$Note
-		)
-		$category = Get-PrincipalCategory -Sid $Sid
-		if (-not $PrincipalName) { $PrincipalName = Resolve-SidName -Sid $Sid }
-		[PSCustomObject]@{
-			PSTypeName             = $script:OutputTypeName
-			ObjectType             = $ObjectType
-			ObjectName             = $ObjectName
-			CertificationAuthority = $CertificationAuthority
-			ComputerName           = $ComputerName
-			DistinguishedName      = $DistinguishedName
-			Principal              = $PrincipalName
-			PrincipalSid           = $Sid
-			PrincipalCategory      = $category
-			AccessType             = $AccessType
-			Right                  = $Right
-			AppliesTo              = $AppliesTo
-			IsInherited            = $IsInherited
-			Risky                  = ($AccessType -eq 'Allow' -and (Test-RiskyRight -Category $category -Right $Right))
-			PublishedOn            = $PublishedOn
-			Note                   = $Note
-		}
-	}
-
-	function ConvertTo-AdPermissionRow
-	{
-		<#
-						.SYNOPSIS
-							Turns an AD object's security descriptor into output rows: the owner, then one row
-							per principal, access type and right. A right granted by several ACEs is reported
-							once, and counts as inherited only if every ACE that grants it is inherited.
-						#>
-		param(
-			[object]$AdObject, [string]$ObjectType, [string]$ObjectName,
-			[string]$CertificationAuthority, [string]$ComputerName, [string]$PublishedOn
-		)
+		# The owner of an AD object, then one entry per principal, access type and right. A right granted by several ACEs
+		# is listed once, and counts as inherited only if every ACE that grants it is inherited.
+		param([object]$AdObject, [switch]$IncludeEnroll)
 
 		$sd = ConvertFrom-SecurityDescriptorBytes -Bytes $AdObject.SecurityDescriptor
-		$common = @{
-			ObjectType = $ObjectType; ObjectName = $ObjectName; CertificationAuthority = $CertificationAuthority
-			ComputerName = $ComputerName; DistinguishedName = $AdObject.DistinguishedName; PublishedOn = $PublishedOn
-		}
-
 		if ($sd.Owner)
 		{
-			New-PermissionRow @common -Sid $sd.Owner -AccessType 'Allow' -Right 'Owner' -AppliesTo 'All' -IsInherited $false
+			[PSCustomObject]@{ Sid = $sd.Owner; AccessType = 'Allow'; Right = 'Owner'; AppliesTo = 'All'; IsInherited = $false; Note = $null }
 		}
 
-		$rows = [ordered]@{}
+		$entries = [ordered]@{}
 		foreach ($ace in $sd.Aces)
 		{
 			# Inherit-only entries apply to child objects, not this one
@@ -635,63 +573,24 @@ $OutputFormats = @{
 			foreach ($r in (ConvertTo-AdRightList -Ace $ace -IncludeEnroll:$IncludeEnroll))
 			{
 				$key = '{0}|{1}|{2}|{3}' -f $ace.Sid, $ace.AccessType, $r.Right, $r.AppliesTo
-				if ($rows.Contains($key))
+				if ($entries.Contains($key))
 				{
-					if (-not $ace.IsInherited) { $rows[$key].IsInherited = $false }
+					if (-not $ace.IsInherited) { $entries[$key].IsInherited = $false }
 					continue
 				}
 				$note = if ($ace.IsNullDacl) { 'The object has no DACL, so everyone has full access.' } else { $null }
-				$rows[$key] = @{ Sid = $ace.Sid; AccessType = $ace.AccessType; Right = $r.Right; AppliesTo = $r.AppliesTo; IsInherited = $ace.IsInherited; Note = $note }
+				$entries[$key] = [PSCustomObject]@{
+					Sid         = $ace.Sid
+					AccessType  = $ace.AccessType
+					Right       = $r.Right
+					AppliesTo   = $r.AppliesTo
+					IsInherited = $ace.IsInherited
+					Note        = $note
+				}
 			}
 		}
-		foreach ($r in $rows.Values)
-		{
-			New-PermissionRow @common -Sid $r.Sid -AccessType $r.AccessType -Right $r.Right -AppliesTo $r.AppliesTo -IsInherited $r.IsInherited -Note $r.Note
-		}
+		$entries.Values
 	}
-
-	function ConvertTo-CAPermissionRow
-	{
-		# Turns the CA's own security descriptor into one row per principal, access type and role.
-		param([byte[]]$SecurityDescriptor, [string]$CAName, [string]$ComputerName, [string]$Config, [bool]$OfficerRestricted)
-
-		$sd = ConvertFrom-SecurityDescriptorBytes -Bytes $SecurityDescriptor
-		$seen = @{}
-		foreach ($ace in $sd.Aces)
-		{
-			if ($ace.InheritOnly) { continue }
-			foreach ($right in (ConvertTo-CARightList -Mask $ace.Mask -IncludeEnroll:$IncludeEnroll))
-			{
-				$key = '{0}|{1}|{2}' -f $ace.Sid, $ace.AccessType, $right
-				if ($seen.ContainsKey($key)) { continue }
-				$seen[$key] = $true
-				$note = $null
-				if ($right -eq 'ManageCertificates' -and $ace.AccessType -eq 'Allow')
-				{
-					$note = if ($OfficerRestricted) { 'Certificate manager restrictions are on.' } else { 'Can approve, deny and revoke for every template.' }
-				}
-				if ($ace.IsNullDacl) { $note = 'The CA has no DACL, so everyone has full access.' }
-				$permissionRowParams = @{
-					ObjectType             = 'CertificationAuthority'
-					ObjectName             = $CAName
-					CertificationAuthority = $CAName
-					ComputerName           = $ComputerName
-					DistinguishedName      = $Config
-					Sid                    = $ace.Sid
-					AccessType             = $ace.AccessType
-					Right                  = $right
-					AppliesTo              = 'All'
-					IsInherited            = $ace.IsInherited
-					Note                   = $note
-				}
-				New-PermissionRow @permissionRowParams
-			}
-		}
-	}
-
-	#endregion
-
-	#region --- Lookups and data access ---
 
 	function Get-LdapPath
 	{
@@ -806,6 +705,140 @@ $OutputFormats = @{
 		$script:GuidNameCache[$key] = $name
 		return $name
 	}
+
+	function Get-EnrollmentService
+	{
+		# The enrollment service object of every enterprise CA, with the templates each one publishes.
+		param([string]$PkiBase)
+		$adObjectParams = @{
+			SearchBase      = "CN=Enrollment Services,$PkiBase"
+			Scope           = 'OneLevel'
+			Filter          = '(objectClass=pKIEnrollmentService)'
+			ExtraProperties = @('displayName', 'dNSHostName', 'certificateTemplates')
+		}
+		Find-AdObject @adObjectParams
+	}
+
+	function Get-AdDisplayName
+	{
+		param([object]$AdObject)
+		if ($AdObject.Properties['displayName'].Count -gt 0) { return $AdObject.Properties['displayName'][0] }
+		return $AdObject.Name
+	}
+
+	#endregion
+
+	#region --- Output rows ---
+
+	function ConvertTo-CARightList
+	{
+		# Returns the CA role names an ACE grants.
+		param([uint32]$Mask, [switch]$IncludeEnroll)
+		foreach ($name in $script:CARights.Keys)
+		{
+			if ($name -in 'Read', 'Enroll' -and -not $IncludeEnroll) { continue }
+			if ($Mask -band $script:CARights[$name]) { $name }
+		}
+	}
+
+	function New-PermissionRow
+	{
+		param(
+			[string]$ObjectType, [string]$ObjectName, [string]$CertificationAuthority,
+			[string]$ComputerName, [string]$DistinguishedName, [string]$Sid, [string]$PrincipalName,
+			[string]$AccessType, [string]$Right, [string]$AppliesTo, [bool]$IsInherited,
+			[string]$Note
+		)
+		$category = Get-PrincipalCategory -Sid $Sid
+		if (-not $PrincipalName) { $PrincipalName = Resolve-SidName -Sid $Sid }
+		[PSCustomObject]@{
+			PSTypeName             = $script:OutputTypeName
+			ObjectType             = $ObjectType
+			ObjectName             = $ObjectName
+			CertificationAuthority = $CertificationAuthority
+			ComputerName           = $ComputerName
+			DistinguishedName      = $DistinguishedName
+			Principal              = $PrincipalName
+			PrincipalSid           = $Sid
+			PrincipalCategory      = $category
+			AccessType             = $AccessType
+			Right                  = $Right
+			AppliesTo              = $AppliesTo
+			IsInherited            = $IsInherited
+			Risky                  = ($AccessType -eq 'Allow' -and (Test-RiskyRight -Category $category -Right $Right))
+			Note                   = $Note
+		}
+	}
+
+	function ConvertTo-AdPermissionRow
+	{
+		# Turns the permissions on an AD object into output rows.
+		param(
+			[object]$AdObject, [string]$ObjectType, [string]$ObjectName,
+			[string]$CertificationAuthority, [string]$ComputerName
+		)
+
+		foreach ($entry in (Get-AdPermission -AdObject $AdObject -IncludeEnroll:$IncludeEnroll))
+		{
+			$permissionRowParams = @{
+				ObjectType             = $ObjectType
+				ObjectName             = $ObjectName
+				CertificationAuthority = $CertificationAuthority
+				ComputerName           = $ComputerName
+				DistinguishedName      = $AdObject.DistinguishedName
+				Sid                    = $entry.Sid
+				AccessType             = $entry.AccessType
+				Right                  = $entry.Right
+				AppliesTo              = $entry.AppliesTo
+				IsInherited            = $entry.IsInherited
+				Note                   = $entry.Note
+			}
+			New-PermissionRow @permissionRowParams
+		}
+	}
+
+	function ConvertTo-CAPermissionRow
+	{
+		# Turns the CA's own security descriptor into one row per principal, access type and role.
+		param([byte[]]$SecurityDescriptor, [string]$CAName, [string]$ComputerName, [string]$Config, [bool]$OfficerRestricted)
+
+		$sd = ConvertFrom-SecurityDescriptorBytes -Bytes $SecurityDescriptor
+		$seen = @{}
+		foreach ($ace in $sd.Aces)
+		{
+			if ($ace.InheritOnly) { continue }
+			foreach ($right in (ConvertTo-CARightList -Mask $ace.Mask -IncludeEnroll:$IncludeEnroll))
+			{
+				$key = '{0}|{1}|{2}' -f $ace.Sid, $ace.AccessType, $right
+				if ($seen.ContainsKey($key)) { continue }
+				$seen[$key] = $true
+				$note = $null
+				if ($right -eq 'ManageCertificates' -and $ace.AccessType -eq 'Allow')
+				{
+					$note = if ($OfficerRestricted) { 'Certificate manager restrictions are on.' } else { 'Can approve, deny and revoke for every template.' }
+				}
+				if ($ace.IsNullDacl) { $note = 'The CA has no DACL, so everyone has full access.' }
+				$permissionRowParams = @{
+					ObjectType             = 'CertificationAuthority'
+					ObjectName             = $CAName
+					CertificationAuthority = $CAName
+					ComputerName           = $ComputerName
+					DistinguishedName      = $Config
+					Sid                    = $ace.Sid
+					AccessType             = $ace.AccessType
+					Right                  = $right
+					AppliesTo              = 'All'
+					IsInherited            = $ace.IsInherited
+					Note                   = $note
+				}
+				New-PermissionRow @permissionRowParams
+			}
+		}
+	}
+
+	#endregion
+
+	#region --- Lookups and data access ---
 
 	function Get-CAConfigString
 	{
@@ -1033,23 +1066,17 @@ end
 
 	$configContext = $null
 	$enrollmentServices = @()
-	if ($Target -contains 'Template' -or $Target -contains 'PKIObject')
+	if ($Target -contains 'PKIObject')
 	{
 		try
 		{
 			$configContext = Get-ConfigurationNamingContext
 			$pkiBase = "CN=Public Key Services,CN=Services,$configContext"
-			$adObjectParams3 = @{
-				SearchBase      = "CN=Enrollment Services,$pkiBase"
-				Scope           = 'OneLevel'
-				Filter          = '(objectClass=pKIEnrollmentService)'
-				ExtraProperties = @('displayName', 'dNSHostName', 'certificateTemplates')
-			}
-			$enrollmentServices = @(Find-AdObject @adObjectParams3)
+			$enrollmentServices = @(Get-EnrollmentService -PkiBase $pkiBase)
 		}
 		catch
 		{
-			Write-Warning "Could not read Active Directory, so templates and PKI objects are left out: $($_.Exception.Message)"
+			Write-Warning "Could not read Active Directory, so the PKI objects are left out: $($_.Exception.Message)"
 			$script:Skipped.Add('Active Directory')
 			$configContext = $null
 		}
@@ -1118,92 +1145,40 @@ end
 		$pkiBase = "CN=Public Key Services,CN=Services,$configContext"
 
 		# Step 2: containers and objects that control the PKI as a whole
-		if ($Target -contains 'PKIObject')
+		foreach ($prefix in $script:PkiContainers)
 		{
-			foreach ($prefix in $script:PkiContainers)
+			$dn = "$prefix$pkiBase"
+			try
 			{
-				$dn = "$prefix$pkiBase"
-				try
-				{
-					$obj = @(Find-AdObject -SearchBase $dn -Scope Base)
-				}
-				catch
-				{
-					Write-Verbose "Skipping ${dn}: $($_.Exception.Message)"
-					continue
-				}
-				foreach ($o in $obj)
-				{
-					$adPermissionRowParams = @{
-						AdObject   = $o
-						ObjectType = 'PKIObject'
-						ObjectName = $o.Name
-					}
-					foreach ($row in (ConvertTo-AdPermissionRow @adPermissionRowParams)) { & $emit $row }
-				}
+				$obj = @(Find-AdObject -SearchBase $dn -Scope Base)
 			}
-			foreach ($svc in $enrollmentServices)
+			catch
 			{
-				$caName = if ($svc.Properties['displayName'].Count -gt 0) { $svc.Properties['displayName'][0] } else { $svc.Name }
-				$host_ = if ($svc.Properties['dNSHostName'].Count -gt 0) { $svc.Properties['dNSHostName'][0] } else { $null }
-				$adPermissionRowParams2 = @{
-					AdObject               = $svc
-					ObjectType             = 'PKIObject'
-					ObjectName             = $svc.Name
-					CertificationAuthority = $caName
-					ComputerName           = $host_
+				Write-Verbose "Skipping ${dn}: $($_.Exception.Message)"
+				continue
+			}
+			foreach ($o in $obj)
+			{
+				$adPermissionRowParams = @{
+					AdObject   = $o
+					ObjectType = 'PKIObject'
+					ObjectName = $o.Name
 				}
-				foreach ($row in (ConvertTo-AdPermissionRow @adPermissionRowParams2)) { & $emit $row }
+				foreach ($row in (ConvertTo-AdPermissionRow @adPermissionRowParams)) { & $emit $row }
 			}
 		}
-
-		# Step 3: certificate templates
-		if ($Target -contains 'Template')
+		foreach ($svc in $enrollmentServices)
 		{
-			$publishedOn = @{}
-			foreach ($svc in $enrollmentServices)
-			{
-				$caName = if ($svc.Properties['displayName'].Count -gt 0) { $svc.Properties['displayName'][0] } else { $svc.Name }
-				foreach ($t in $svc.Properties['certificateTemplates'])
-				{
-					if (-not $publishedOn.ContainsKey($t)) { $publishedOn[$t] = [System.Collections.Generic.List[string]]::new() }
-					$publishedOn[$t].Add($caName)
-				}
+			$caName = Get-AdDisplayName -AdObject $svc
+			$host_ = if ($svc.Properties['dNSHostName'].Count -gt 0) { $svc.Properties['dNSHostName'][0] } else { $null }
+			$adPermissionRowParams2 = @{
+				AdObject               = $svc
+				ObjectType             = 'PKIObject'
+				ObjectName             = $svc.Name
+				CertificationAuthority = $caName
+				ComputerName           = $host_
 			}
-
-			$adObjectParams4 = @{
-				SearchBase      = "CN=Certificate Templates,$pkiBase"
-				Scope           = 'OneLevel'
-				Filter          = '(objectClass=pKICertificateTemplate)'
-				ExtraProperties = 'displayName'
-			}
-			$templates = @(Find-AdObject @adObjectParams4)
-			foreach ($t in ($templates | Sort-Object -Property Name))
-			{
-				$display = if ($t.Properties['displayName'].Count -gt 0) { $t.Properties['displayName'][0] } else { $t.Name }
-				$match = $false
-				foreach ($pattern in $TemplateName)
-				{
-					if ($t.Name -like $pattern -or $display -like $pattern) { $match = $true; break }
-				}
-				if (-not $match) { continue }
-				if ($null -eq $t.SecurityDescriptor)
-				{
-					Write-Warning "Could not read the permissions on template $($t.Name)."
-					continue
-				}
-				$pub = if ($publishedOn.ContainsKey($t.Name)) { $publishedOn[$t.Name] -join ', ' } else { '' }
-				$adPermissionRowParams3 = @{
-					AdObject    = $t
-					ObjectType  = 'CertificateTemplate'
-					ObjectName  = $display
-					PublishedOn = $pub
-				}
-				foreach ($row in (ConvertTo-AdPermissionRow @adPermissionRowParams3))
-				{
-					& $emit $row
-				}
-			}
+			foreach ($row in (ConvertTo-AdPermissionRow @adPermissionRowParams2)) { & $emit $row }
 		}
 	}
 

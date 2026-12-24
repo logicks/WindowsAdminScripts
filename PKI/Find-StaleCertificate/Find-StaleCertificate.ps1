@@ -1,4 +1,4 @@
-# This file is generated from Module/ServerGuard/Public/PKI/Find-OrphanedCertificate.ps1 by Module/build.ps1.
+# This file is generated from Module/ServerGuard/Public/PKI/Find-StaleCertificate.ps1 by Module/build.ps1.
 # Don't edit it here. Make the change in the module and run the build again.
 
 <#
@@ -98,23 +98,23 @@
 	Skips the disclaimer prompt so the script can run unattended.
 
 .EXAMPLE
-	.\Find-OrphanedCertificate.ps1
+	.\Find-StaleCertificate.ps1
 	Lists the certificates on this server that no known service uses.
 
 .EXAMPLE
-	.\Find-OrphanedCertificate.ps1 -CheckApplication
+	.\Find-StaleCertificate.ps1 -CheckApplication
 	Also looks for third-party applications that use a certificate.
 
 .EXAMPLE
-	.\Find-OrphanedCertificate.ps1 -ApplicationPath D:\Apps, E:\Tomcat | Format-List -Property Subject, Status, KeyReaders, Notes
+	.\Find-StaleCertificate.ps1 -ApplicationPath D:\Apps, E:\Tomcat | Format-List -Property Subject, Status, KeyReaders, Notes
 	Searches two more folders and shows the notes for each stale certificate.
 
 .EXAMPLE
-	.\Find-OrphanedCertificate.ps1 -ComputerName WEB01, WEB02 -IncludeInUse | Format-List
+	.\Find-StaleCertificate.ps1 -ComputerName WEB01, WEB02 -IncludeInUse | Format-List
 	Lists every certificate on both servers and what uses it.
 
 .EXAMPLE
-	Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Find-OrphanedCertificate.ps1 -AcceptDisclaimer | Where-Object { $_.Status -in 'Expired', 'Replaced' } | Export-Csv -Path .\stale-certificates.csv -NoTypeInformation
+	Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Find-StaleCertificate.ps1 -AcceptDisclaimer | Where-Object { $_.Status -in 'Expired', 'Replaced' } | Export-Csv -Path .\stale-certificates.csv -NoTypeInformation
 	Finds expired and replaced certificates on every server in the domain and saves them to a CSV file.
 
 .NOTES
@@ -359,13 +359,13 @@ function Test-LocalComputer
 }
 
 $OutputFormats = @{
-    'ServerGuard.OrphanedCertificate' = @'
+    'ServerGuard.StaleCertificate' = @'
 <?xml version="1.0" encoding="utf-8"?>
 <Configuration>
     <ViewDefinitions>
         <View>
-            <Name>ServerGuard.OrphanedCertificate</Name>
-            <ViewSelectedBy><TypeName>ServerGuard.OrphanedCertificate</TypeName></ViewSelectedBy>
+            <Name>ServerGuard.StaleCertificate</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.StaleCertificate</TypeName></ViewSelectedBy>
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
@@ -397,9 +397,9 @@ $OutputFormats = @{
 	$ErrorActionPreference = 'Stop'
 
 	$cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
-	Register-OutputFormat -TypeName 'ServerGuard.OrphanedCertificate'
+	Register-OutputFormat -TypeName 'ServerGuard.StaleCertificate'
 
-	$OutputTypeName = 'ServerGuard.OrphanedCertificate'
+	$OutputTypeName = 'ServerGuard.StaleCertificate'
 	$typeDataParams = @{
 		TypeName                  = $OutputTypeName
 		DefaultDisplayPropertySet = @('ComputerName', 'Status', 'Thumbprint', 'Subject')

@@ -90,12 +90,13 @@ Many of them change server configuration, sometimes on several servers at once. 
 | IIS | [Test-IisTlsConfig.ps1](IIS/Test-IisTlsConfig) | Checks the TLS protocols, cipher suites and .NET Framework TLS settings that IIS and ASP.NET apps use. |
 | IIS | [Test-MachineKeyExposure.ps1](IIS/Test-MachineKeyExposure) | Checks ASP.NET machine keys against the list of publicly disclosed keys that Microsoft published. |
 | IIS | [Update-IisBindingCertificate.ps1](IIS/Update-IisBindingCertificate) | Replaces a certificate on every IIS HTTPS binding that uses it, on one or more servers. |
-| PKI | [Find-OrphanedCertificate.ps1](PKI/Find-OrphanedCertificate) | Finds stale certificates in the machine certificate stores, such as old ones left behind after a renewal, by checking what on the server uses each one. |
+| PKI | [Find-StaleCertificate.ps1](PKI/Find-StaleCertificate) | Finds stale certificates in the machine certificate stores, such as old ones left behind after a renewal, by checking what on the server uses each one. |
 | PKI | [Get-CAHealth.ps1](PKI/Get-CAHealth) | Checks CA certificates, CRLs, CDP and AIA locations, the CA service and the CA database on your ADCS CAs. |
-| PKI | [Get-CAPermissionReport.ps1](PKI/Get-CAPermissionReport) | Reports who can manage your ADCS CAs, approve certificate requests or edit certificate templates. |
+| PKI | [Get-CAPermissionReport.ps1](PKI/Get-CAPermissionReport) | Reports who can manage your ADCS CAs, approve certificate requests or change the PKI objects in Active Directory. |
 | PKI | [Get-CATemplateDetails.ps1](PKI/Get-CATemplateDetails) | Lists the templates your ADCS CAs publish, with the number of valid certificates from each one and its settings and permissions. |
+| PKI | [Get-CATemplatePermission.ps1](PKI/Get-CATemplatePermission) | Reports who can change each certificate template and, if you ask, who can enroll. Covers all templates or only published ones. |
+| PKI | [Get-DomainControllerCertificate.ps1](PKI/Get-DomainControllerCertificate) | Checks the LDAPS certificate each domain controller presents and flags ones that are expired, expiring, untrusted or wrong for the server. |
 | PKI | [Get-IssuedCertificate.ps1](PKI/Get-IssuedCertificate) | Lists certificates from your ADCS CA databases by template, requester or expiry date, so you can find what is about to expire. |
-| PKI | [Get-LdapsCertificate.ps1](PKI/Get-LdapsCertificate) | Checks the LDAPS certificate each domain controller presents and flags ones that are expired, expiring, untrusted or wrong for the server. |
 | PKI | [Get-RdpCertificate.ps1](PKI/Get-RdpCertificate) | Checks the certificate behind each Remote Desktop listener on one or more servers and flags certificates that are self-signed, expiring or weak. |
 | PKI | [Get-ServerCertificate.ps1](PKI/Get-ServerCertificate) | Lists the certificates in the machine stores on one or more servers, with expiry, key size, signature algorithm and whether the private key can be exported. |
 | PKI | [Test-CAConfiguration.ps1](PKI/Test-CAConfiguration) | Checks ADCS CAs for weak settings such as SHA-1 signing, small CA keys, the EDITF_ATTRIBUTESUBJECTALTNAME2 flag and missing auditing, including changes to certificate templates. |
@@ -215,8 +216,8 @@ IIS/
         Update-IisBindingCertificate.ps1
         README.md
 PKI/
-    Find-OrphanedCertificate/
-        Find-OrphanedCertificate.ps1
+    Find-StaleCertificate/
+        Find-StaleCertificate.ps1
         README.md
     Get-CAHealth/
         Get-CAHealth.ps1
@@ -227,11 +228,14 @@ PKI/
     Get-CATemplateDetails/
         Get-CATemplateDetails.ps1
         README.md
+    Get-CATemplatePermission/
+        Get-CATemplatePermission.ps1
+        README.md
+    Get-DomainControllerCertificate/
+        Get-DomainControllerCertificate.ps1
+        README.md
     Get-IssuedCertificate/
         Get-IssuedCertificate.ps1
-        README.md
-    Get-LdapsCertificate/
-        Get-LdapsCertificate.ps1
         README.md
     Get-RdpCertificate/
         Get-RdpCertificate.ps1

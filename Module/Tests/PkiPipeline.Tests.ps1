@@ -5,12 +5,15 @@ BeforeAll {
 	$moduleRoot = Join-Path -Path $PSScriptRoot -ChildPath '..\ServerGuard'
 	Import-Module -Name (Join-Path -Path $moduleRoot -ChildPath 'ServerGuard.psd1') -Force -DisableNameChecking
 
+	. (Join-Path -Path $moduleRoot -ChildPath 'Private\Expand-Include.ps1')
+
 	function Get-SourceStatement
 	{
 		# The text of the one statement in a PKI command that the filter picks.
 		param([string]$Command, [scriptblock]$Filter)
 		$file = (Resolve-Path -Path (Join-Path -Path $moduleRoot -ChildPath "Public\PKI\$Command.ps1")).ProviderPath
-		$ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
+		$text = Expand-Include -Text ([IO.File]::ReadAllText($file)) -IncludeFolder (Join-Path -Path $moduleRoot -ChildPath 'Private\Include')
+		$ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null)
 		$found = @($ast.FindAll($Filter, $true))
 		if ($found.Count -ne 1) { throw "Expected one statement in $Command, found $($found.Count)." }
 		return $found[0].Extent.Text
@@ -69,10 +72,10 @@ Describe 'Get-CATemplateDetails CSV export' {
 	}
 }
 
-Describe 'Get-LdapsCertificate name check' {
+Describe 'Get-DomainControllerCertificate name check' {
 	BeforeAll {
 		$dnsName = [System.Net.Dns]::GetHostEntry('localhost').HostName
-		$standalone = (Resolve-Path -Path (Join-Path -Path $PSScriptRoot -ChildPath '..\..\PKI\Get-LdapsCertificate\Get-LdapsCertificate.ps1')).ProviderPath
+		$standalone = (Resolve-Path -Path (Join-Path -Path $PSScriptRoot -ChildPath '..\..\PKI\Get-DomainControllerCertificate\Get-DomainControllerCertificate.ps1')).ProviderPath
 
 		function Get-NameFinding
 		{
@@ -108,7 +111,7 @@ Describe 'Get-LdapsCertificate name check' {
 					TimeoutSeconds   = 20
 					AcceptDisclaimer = $true
 				}
-				$command = if ($Source -eq 'module') { 'Get-LdapsCertificate' } else { $standalone }
+				$command = if ($Source -eq 'module') { 'Get-DomainControllerCertificate' } else { $standalone }
 				$row = & $command @ldapsParams
 				[void]$handle.AsyncWaitHandle.WaitOne(5000)
 				$row.Thumbprint | Should -Not -BeNullOrEmpty
@@ -298,7 +301,7 @@ Describe 'Test-CAConfiguration auditing' {
 	}
 }
 
-Describe 'Find-OrphanedCertificate application checks' {
+Describe 'Find-StaleCertificate application checks' {
 	BeforeAll {
 		$includes = Join-Path -Path $moduleRoot -ChildPath 'Private\Include'
 		. (Join-Path -Path $includes -ChildPath 'folders.ps1')
@@ -367,5 +370,124 @@ Describe 'Find-OrphanedCertificate application checks' {
 			$server.Dispose()
 			$cert.Dispose()
 		}
+	}
+}
+
+Describe '<Command> on sample AD objects' -ForEach @(
+	@{ Command = 'Get-CATemplatePermission'; Source = 'module' }
+	@{ Command = 'Get-CATemplatePermission'; Source = 'standalone' }
+	@{ Command = 'Get-CAPermissionReport'; Source = 'module' }
+	@{ Command = 'Get-CAPermissionReport'; Source = 'standalone' }
+) {
+	BeforeAll {
+		# Runs the whole command with only the AD search replaced, so no domain is needed.
+		if ($Source -eq 'module') { $file = Join-Path -Path $moduleRoot -ChildPath "Public\PKI\$Command.ps1" }
+		else { $file = Join-Path -Path $PSScriptRoot -ChildPath "..\..\PKI\$Command\$Command.ps1" }
+		$text = Expand-Include -Text ([IO.File]::ReadAllText((Resolve-Path -Path $file).ProviderPath)) -IncludeFolder (Join-Path -Path $moduleRoot -ChildPath 'Private\Include')
+		$ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null)
+		$stubs = @{
+			'Get-ConfigurationNamingContext' = 'function Get-ConfigurationNamingContext { ''CN=Configuration,DC=lab'' }'
+			'Find-AdObject'                  = 'function Find-AdObject { param($SearchBase, $Scope, $Filter, $ExtraProperties) & $global:SampleSearch $SearchBase $Scope $Filter }'
+		}
+		$functions = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $stubs.ContainsKey($n.Name) }, $true))
+		$functions.Count | Should -Be 2
+		foreach ($function in @($functions | Sort-Object -Property { $_.Extent.StartOffset } -Descending))
+		{
+			$length = $function.Extent.EndOffset - $function.Extent.StartOffset
+			$text = $text.Remove($function.Extent.StartOffset, $length).Insert($function.Extent.StartOffset, $stubs[$function.Name])
+		}
+		if ($Source -eq 'module')
+		{
+			$run = (Get-Module -Name ServerGuard).NewBoundScriptBlock([scriptblock]::Create($text))
+		}
+		else
+		{
+			$run = Join-Path -Path $TestDrive -ChildPath "$Command.ps1"
+			Set-Content -LiteralPath $run -Value $text -Encoding UTF8
+		}
+
+		function ConvertTo-SampleDescriptor
+		{
+			param([string]$Sddl)
+			$descriptor = New-Object -TypeName System.Security.AccessControl.RawSecurityDescriptor -ArgumentList $Sddl
+			$bytes = New-Object -TypeName 'byte[]' -ArgumentList $descriptor.BinaryLength
+			$descriptor.GetBinaryForm($bytes, 0)
+			return , $bytes
+		}
+
+		function New-SampleObject
+		{
+			param([string]$Name, [string]$DisplayName, [string]$Sddl, [string[]]$Template = @())
+			[PSCustomObject]@{
+				DistinguishedName  = "CN=$Name,DC=lab"
+				Name               = $Name
+				SecurityDescriptor = ConvertTo-SampleDescriptor -Sddl $Sddl
+				Properties         = @{
+					displayName          = [string[]]@($DisplayName | Where-Object { $_ })
+					dNSHostName          = [string[]]@('ca01.lab')
+					certificateTemplates = $Template
+				}
+			}
+		}
+
+		# Local System owns each object. Authenticated Users can write to WebServer and enroll in it.
+		$enroll = '0e10c968-78fb-11d2-90d4-00c04f79dc55'
+		$service = New-SampleObject -Name 'LabCA' -DisplayName 'Lab CA' -Sddl 'O:SYD:(A;;WD;;;AU)' -Template 'WebServer', 'User'
+		$templates = @(
+			New-SampleObject -Name 'WebServer' -DisplayName 'Web Server' -Sddl "O:SYD:(A;;WP;;;AU)(OA;;CR;$enroll;;AU)"
+			New-SampleObject -Name 'User' -Sddl 'O:SYD:(A;;WD;;;S-1-5-21-1-2-3-1105)'
+			New-SampleObject -Name 'OldVpn' -DisplayName 'Old VPN' -Sddl 'O:SYD:(A;;WO;;;S-1-5-21-1-2-3-1105)'
+		)
+		$container = New-SampleObject -Name 'Container' -Sddl 'O:SYD:(A;;WO;;;AU)'
+		$global:SampleSearch = {
+			param($SearchBase, $Scope, $Filter)
+			if ($Filter -eq '(objectClass=pKIEnrollmentService)') { return $service }
+			if ($Filter -eq '(objectClass=pKICertificateTemplate)') { return $templates }
+			if ($Scope -eq 'Base') { return $container }
+		}.GetNewClosure()
+	}
+
+	AfterAll {
+		Remove-Variable -Name SampleSearch -Scope Global -ErrorAction SilentlyContinue
+	}
+
+	It 'lists every template with the CAs that publish it' -Skip:($Command -ne 'Get-CATemplatePermission') {
+		$rows = @(& $run -AcceptDisclaimer)
+		@($rows.TemplateName | Select-Object -Unique) | Should -Be @('OldVpn', 'User', 'WebServer')
+		@($rows | Where-Object { $_.TemplateName -eq 'WebServer' })[0].PublishedOn | Should -Be 'Lab CA'
+		@($rows | Where-Object { $_.TemplateName -eq 'OldVpn' })[0].Published | Should -BeFalse
+		@($rows | Where-Object { $_.TemplateName -eq 'User' })[0].TemplateDisplayName | Should -Be 'User'
+		@($rows | Where-Object { $_.Right -eq 'Owner' }).Count | Should -Be 3
+		@($rows | Where-Object { $_.Right -eq 'Enroll' }).Count | Should -Be 0
+	}
+
+	It 'marks a broad group that can change a template as risky, but not one that can enroll' -Skip:($Command -ne 'Get-CATemplatePermission') {
+		$rows = @(& $run -AcceptDisclaimer -IncludeEnroll -TemplateName 'Web Ser*')
+		@($rows | Where-Object { $_.Risky }).Right | Should -Be 'WriteProperty'
+		@($rows | Where-Object { $_.Right -eq 'Enroll' }).PrincipalCategory | Should -Be 'BroadGroup'
+	}
+
+	It 'leaves out unpublished templates and privileged principals when asked' -Skip:($Command -ne 'Get-CATemplatePermission') {
+		$rows = @(& $run -AcceptDisclaimer -PublishedOnly -ExcludePrivileged)
+		@($rows.TemplateName) | Should -Be @('User', 'WebServer')
+		@($rows.Right) | Should -Be @('WriteDacl', 'WriteProperty')
+	}
+
+	It 'takes template names from the pipeline and returns nothing for an empty pipeline' -Skip:($Command -ne 'Get-CATemplatePermission') {
+		$piped = @([PSCustomObject]@{ TemplateName = 'User' }, [PSCustomObject]@{ TemplateName = 'User' })
+		$rows = @($piped | & $run -AcceptDisclaimer)
+		$rows.Count | Should -Be 2
+		@($rows.TemplateName | Select-Object -Unique) | Should -Be 'User'
+		@(@() | & $run -AcceptDisclaimer).Count | Should -Be 0
+	}
+
+	It 'reports the PKI containers and enrollment services, and no templates' -Skip:($Command -ne 'Get-CAPermissionReport') {
+		$rows = @(& $run -AcceptDisclaimer -Target PKIObject)
+		@($rows.ObjectName | Select-Object -Unique) | Should -Be @('Container', 'LabCA')
+		$ca = @($rows | Where-Object { $_.ObjectName -eq 'LabCA' -and $_.Right -eq 'WriteDacl' })
+		$ca.Count | Should -Be 1
+		$ca[0].CertificationAuthority | Should -Be 'Lab CA'
+		$ca[0].ComputerName | Should -Be 'ca01.lab'
+		$ca[0].Risky | Should -BeTrue
 	}
 }

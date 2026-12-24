@@ -1,4 +1,4 @@
-# Find-OrphanedCertificate.ps1
+# Find-StaleCertificate.ps1
 
 Finds stale certificates: ones in the local machine certificate stores that no known service on the server uses. It changes nothing.
 
@@ -89,24 +89,24 @@ Treat Unused as "worth a look", not "safe to delete". Ask the owner of the serve
 
 ```powershell
 # List the certificates on this server that no known service uses
-.\Find-OrphanedCertificate.ps1
+.\Find-StaleCertificate.ps1
 
 # Also look for third-party applications that use a certificate
-.\Find-OrphanedCertificate.ps1 -CheckApplication
+.\Find-StaleCertificate.ps1 -CheckApplication
 
 # Search two more folders, and show why each certificate is listed
-.\Find-OrphanedCertificate.ps1 -ApplicationPath D:\Apps, E:\Tomcat |
+.\Find-StaleCertificate.ps1 -ApplicationPath D:\Apps, E:\Tomcat |
     Format-List -Property Subject, Status, KeyReaders, Notes
 
 # List every certificate on two servers and what uses it
-.\Find-OrphanedCertificate.ps1 -ComputerName WEB01, WEB02 -IncludeInUse | Format-List
+.\Find-StaleCertificate.ps1 -ComputerName WEB01, WEB02 -IncludeInUse | Format-List
 
 # Check the Remote Desktop store as well
-.\Find-OrphanedCertificate.ps1 -StoreName My, WebHosting, 'Remote Desktop'
+.\Find-StaleCertificate.ps1 -StoreName My, WebHosting, 'Remote Desktop'
 
 # Find expired and replaced certificates on every server in the domain and save them to a CSV file
 Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' |
-    .\Find-OrphanedCertificate.ps1 -AcceptDisclaimer |
+    .\Find-StaleCertificate.ps1 -AcceptDisclaimer |
     Where-Object { $_.Status -in 'Expired', 'Replaced' } |
     Select-Object -Property ComputerName, Store, Status, Thumbprint, Subject, NotAfter, @{ Name = 'Notes'; Expression = { $_.Notes -join ' ' } } |
     Export-Csv -Path .\stale-certificates.csv -NoTypeInformation
