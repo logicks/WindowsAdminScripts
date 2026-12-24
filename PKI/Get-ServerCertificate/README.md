@@ -25,7 +25,7 @@ Status is Valid, Expiring, Expired or NotYetValid. Template shows the certificat
 | Store | The short store name, such as My or Remote Desktop. |
 | Location | Where to find it in the Certificates console (`certlm.msc`), such as `Certificates (Local Computer) > Personal`. |
 | StorePath | The path in PowerShell, such as `Cert:\LocalMachine\My\<thumbprint>`. |
-| Source | How it got into the store: Local, Group Policy, Active Directory or Windows root program. Local means it was installed or enrolled on this server. |
+| Source | How it got into the store: Local, Group Policy, Active Directory, Windows root program or Windows test root. Local means it was installed or enrolled on this server. A Windows test root is a test certificate from Microsoft. Production servers normally have no reason to trust one. |
 | Archived | True for a certificate the console hides, such as an old one that autoenrollment renewed. |
 
 Many certificates from an enterprise CA have an empty subject and only carry DNS names. Name shows the common name, or the first DNS name when the subject is empty.

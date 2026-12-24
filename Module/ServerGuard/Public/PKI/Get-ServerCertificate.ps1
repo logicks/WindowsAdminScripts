@@ -11,7 +11,8 @@
 
 	Each object also says where the certificate was found. Store is the short store name, StorePath is the path
 	in the Cert: drive, and Location is the place to look in the Certificates console (certlm.msc). Source tells
-	how the certificate got into the store: Local, Group Policy, Active Directory or Windows root program.
+	how the certificate got into the store: Local, Group Policy, Active Directory, Windows root
+	program or Windows test root (test roots from Microsoft, which some computers trust).
 
 	By default it reads the stores that hold server certificates with private keys: My (Personal), WebHosting
 	and Remote Desktop. Stores that don't exist on a server are skipped. Use -StoreName to pick other stores, such
@@ -173,7 +174,13 @@ begin
 				@{ Name = 'Active Directory'; Path = "$software\Microsoft\EnterpriseCertificates\$Store" }
 				@{ Name = 'Local'; Path = "$software\Microsoft\SystemCertificates\$Store" }
 			)
-			if ($Store -eq 'Root') { $places += @{ Name = 'Windows root program'; Path = "$software\Microsoft\SystemCertificates\AuthRoot" } }
+			if ($Store -eq 'Root')
+			{
+				$places += @{ Name = 'Windows root program'; Path = "$software\Microsoft\SystemCertificates\AuthRoot" }
+				# Test roots from Microsoft. Some computers have them in Root as well.
+				$places += @{ Name = 'Windows test root'; Path = "$software\Microsoft\SystemCertificates\TestSignRoot" }
+				$places += @{ Name = 'Windows test root'; Path = "$software\Microsoft\SystemCertificates\FlightRoot" }
+			}
 			$found = @($places | Where-Object { Test-Path -LiteralPath "$($_.Path)\Certificates\$Thumbprint" } | ForEach-Object { $_.Name })
 			if ($found.Count -eq 0) { return 'Unknown' }
 			return ($found -join ', ')
