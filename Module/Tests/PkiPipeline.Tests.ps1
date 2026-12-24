@@ -252,6 +252,14 @@ Describe 'Get-ServerCertificate location and name' {
 		$command = if ($_ -eq 'module') { 'Get-ServerCertificate' } else { (Resolve-Path -Path (Join-Path -Path $PSScriptRoot -ChildPath '..\..\PKI\Get-ServerCertificate\Get-ServerCertificate.ps1')).ProviderPath }
 		$rows = @(& $command -StoreName 'Root' -AcceptDisclaimer -WarningAction SilentlyContinue)
 		$rows.Count | Should -BeGreaterThan 0
+		# Names the certificates it can't place, and where the registry has them.
+		$roots = @('HKLM:\SOFTWARE\Microsoft\SystemCertificates', 'HKLM:\SOFTWARE\Microsoft\EnterpriseCertificates', 'HKLM:\SOFTWARE\Policies\Microsoft\SystemCertificates')
+		$unknown = @($rows | Where-Object { $_.Source -eq 'Unknown' } | ForEach-Object {
+				$thumbprint = $_.Thumbprint
+				$keys = @(Get-ChildItem -Path $roots -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -eq $thumbprint } | ForEach-Object { $_.Name })
+				"$($_.Subject) [$thumbprint] in: $($keys -join '; ')"
+			})
+		$unknown | Should -BeNullOrEmpty
 		foreach ($row in $rows)
 		{
 			$row.Location | Should -Be 'Certificates (Local Computer) > Trusted Root Certification Authorities'
