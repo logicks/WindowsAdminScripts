@@ -225,6 +225,34 @@ function Get-EnterpriseCAConfigStrings
 	return , $configs.ToArray()
 }
 
+function Get-SingleCAConfigString
+{
+	# The config string of one CA, picked with a CertificateAuthority.Config constant (0 default, 1 prompt, 3 local,
+	# 4 local with its service running).
+	param([int]$Constant)
+	if ($Constant -eq 4)
+	{
+		# GetConfig only says "No more data is available" when the service is stopped, so check it here.
+		$service = $null
+		try { $service = Get-Service -Name CertSvc -ErrorAction Stop }
+		catch
+		{
+			if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*')
+			{
+				throw 'The CertSvc service is not installed on this computer, so it has no local CA'
+			}
+			Write-Verbose "Could not check the CertSvc service: $($_.Exception.Message)"
+		}
+		if ($null -ne $service -and [string]$service.Status -ne 'Running')
+		{
+			throw "The CertSvc service on this computer is not running. Its status is $($service.Status)"
+		}
+	}
+	$certConfig = New-Object -ComObject CertificateAuthority.Config
+	try { return [string]$certConfig.GetConfig($Constant) }
+	finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
+}
+
 function Register-OutputFormat
 {
 	# Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
@@ -850,14 +878,6 @@ $OutputFormats = @{
 
 	#region --- Lookups and data access ---
 
-	function Get-CAConfigString
-	{
-		param([int]$Constant)
-		$certConfig = New-Object -ComObject CertificateAuthority.Config
-		try { return [string]$certConfig.GetConfig($Constant) }
-		finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
-	}
-
 	function ConvertTo-ByteArray
 	{
 		param($Value)
@@ -983,7 +1003,7 @@ $OutputFormats = @{
 					}
 					elseif ($script:CAConfigMap.ContainsKey($value))
 					{
-						$configs = @(Get-CAConfigString -Constant $script:CAConfigMap[$value])
+						$configs = @(Get-SingleCAConfigString -Constant $script:CAConfigMap[$value])
 					}
 					elseif ($value.Contains('\'))
 					{
@@ -1020,7 +1040,9 @@ $OutputFormats = @{
 			catch
 			{
 				Write-Warning "Could not find the CA for '$($req.Value)$($req.ComputerName)': $($_.Exception.Message)"
-				$script:Skipped.Add("$($req.Value)$($req.ComputerName)")
+				# LocalActive on its own doesn't say what is wrong, so the reason goes with it
+				$reason = if ($req.Value -eq 'LocalActive') { " ($($_.Exception.Message))" } else { '' }
+				$script:Skipped.Add("$($req.Value)$($req.ComputerName)$reason")
 				continue
 			}
 

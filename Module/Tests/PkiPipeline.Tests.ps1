@@ -839,11 +839,12 @@ Describe 'Incomplete CA database reports (<Source>)' -ForEach @(
 		$stubs = @{
 			'Get-ConfigurationNamingContext' = 'function Get-ConfigurationNamingContext { ''CN=Configuration,DC=lab'' }'
 			'Get-CertificateTemplatesFromAD' = 'function Get-CertificateTemplatesFromAD { param($ConfigContext) return @{}, @{} }'
-			'Get-EnrollmentServicesFromAD'   = 'function Get-EnrollmentServicesFromAD { param($ConfigContext) [PSCustomObject]@{ Cn = ''Good CA''; DisplayName = ''Good CA''; DnsHostName = ''ca01.lab''; Templates = [string[]]@(''WebServer'') } }'
+			'Get-EnrollmentServicesFromAD'   = 'function Get-EnrollmentServicesFromAD { param($ConfigContext) [PSCustomObject]@{ Cn = ''Good CA''; DisplayName = ''Good CA''; DnsHostName = $global:SampleHost; Templates = [string[]]@(''WebServer'') } }'
 			'Get-EnterpriseCAConfigStrings'  = 'function Get-EnterpriseCAConfigStrings { return , $global:SampleConfigs }'
 			'Invoke-CaViewPage'              = 'function Invoke-CaViewPage { param($ConfigString, $CountTable, $RequestCursor, $PageSize, $NotAfterMax) if ($ConfigString -like ''ca02*'') { throw ''The RPC server is unavailable.'' } [PSCustomObject]@{ RowsRead = 0; LastRequestId = 0 } }'
 		}
 		$text = Set-FunctionStub -Text (Get-CommandText -Command 'Get-CATemplateDetails' -Source $Source) -Stubs $stubs
+		$detailsText = $text
 		$details = New-TestCommand -Text $text -Source $Source -Name 'details'
 
 		# The same, but with the real template reading on top of a sample search.
@@ -882,22 +883,86 @@ Describe 'Incomplete CA database reports (<Source>)' -ForEach @(
 		# The rows here have only the columns that matter.
 		$text = $text.Replace('Set-StrictMode -Version Latest', 'Set-StrictMode -Version 1.0')
 		$issued = New-TestCommand -Text $text -Source $Source -Name 'issued'
+
+		# The real CA lookup, on top of a sample CertSvc service. The helper is put in the command, so it finds the sample.
+		$serviceStubs = @{ 'Get-Service' = 'function Get-Service { [CmdletBinding()] param($Name) if ($global:SampleService -eq ''Missing'') { Write-Error -Message ''Not found.'' -ErrorId ''NoServiceFoundForGivenName'' } else { [PSCustomObject]@{ Status = $global:SampleService } } }' }
+		if ($Source -eq 'module')
+		{
+			$serviceStubs['Get-SingleCAConfigString'] = [IO.File]::ReadAllText((Join-Path -Path $moduleRoot -ChildPath 'Private\Get-SingleCAConfigString.ps1'))
+		}
+		$localActive = @{}
+		$texts = @{
+			'Get-CATemplateDetails'  = $detailsText
+			'Get-IssuedCertificate'  = $text
+			'Get-CAPermissionReport' = Get-CommandText -Command 'Get-CAPermissionReport' -Source $Source
+		}
+		foreach ($name in $texts.Keys)
+		{
+			# The version that Get-IssuedCertificate runs with above is lower, and the stubs go after the line that sets it.
+			$withService = $texts[$name].Replace('Set-StrictMode -Version 1.0', 'Set-StrictMode -Version Latest')
+			$withService = Set-FunctionStub -Text $withService -Stubs $serviceStubs
+			$localActive[$name] = New-TestCommand -Text $withService -Source $Source -Name "localactive-$name"
+		}
 	}
 
 	BeforeEach {
 		$global:SampleConfigs = @('ca01.lab\Good CA', 'ca02.lab\Bad CA')
 		$global:SampleDirectory = $true
+		$global:SampleHost = 'ca01.lab'
 		$global:SampleRaw = $null
 	}
 
 	AfterAll {
-		Remove-Variable -Name SampleConfigs, SampleDirectory, SampleRaw, SampleSearcher -Scope Global -ErrorAction SilentlyContinue
+		Remove-Variable -Name SampleConfigs, SampleDirectory, SampleHost, SampleRaw, SampleSearcher, SampleService -Scope Global -ErrorAction SilentlyContinue
 	}
 
 	It 'Get-CATemplateDetails warns about a CA it can''t reach' {
 		$rows = @(& $details -CAConfig All -AcceptDisclaimer -WarningVariable warned -WarningAction SilentlyContinue)
 		$rows.CertificationAuthority | Should -Be 'Good CA'
-		"$($warned[0])" | Should -Be 'Skipping CA ca02.lab\Bad CA: The RPC server is unavailable.'
+		"$($warned[0])" | Should -Be 'Could not count the certificates on CA ca02.lab\Bad CA, so Issued is empty for it: The RPC server is unavailable.'
+		"$($warned[1])" | Should -Be 'Could not find ca02.lab\Bad CA in AD Enrollment Services, so the templates it publishes are not known.'
+	}
+
+	It 'Get-CATemplateDetails lists the templates of a CA that is down, with an empty count' {
+		$global:SampleHost = 'ca02.lab'
+		$file = Join-Path -Path $TestDrive -ChildPath 'down.csv'
+		$rows = @(& $details -CAConfig 'ca02.lab\Good CA' -AcceptDisclaimer -ExportPath $file -PassThru -WarningAction SilentlyContinue 6> $null)
+		$rows.TemplateName | Should -Be 'WebServer'
+		$rows[0].Published | Should -BeTrue
+		$null -eq $rows[0].Issued | Should -BeTrue
+		@(Import-Csv -Path $file)[0].Issued | Should -Be ''
+		@(& $details -CAConfig 'ca02.lab\Good CA' -IssuedOnly -AcceptDisclaimer -WarningAction SilentlyContinue).Count | Should -Be 0
+		{ & $details -CAConfig 'ca02.lab\Good CA' -FailOnIncomplete -AcceptDisclaimer -WarningAction SilentlyContinue } | Should -Throw 'The report is incomplete. Skipped: ca02.lab\Good CA'
+		# A mistyped CA name on the right server is not taken for the CA there.
+		@(& $details -CAConfig 'ca02.lab\Goood CA' -AcceptDisclaimer -WarningAction SilentlyContinue).Count | Should -Be 0
+	}
+
+	It 'Get-CATemplateDetails takes a CA by name' {
+		$rows = @(& $details -CAConfig 'ca01.lab\Good CA' -FailOnIncomplete -AcceptDisclaimer)
+		$rows.CertificationAuthority | Should -Be 'Good CA'
+		$rows[0].Issued | Should -Be 0
+		{ & $details -CAConfig 'Good CA' -AcceptDisclaimer } | Should -Throw '*is not a CA config string*'
+	}
+
+	It '<Command> says when the local CA service is <Status>' -ForEach @(
+		foreach ($status in 'Stopped', 'Missing')
+		{
+			foreach ($command in 'Get-CATemplateDetails', 'Get-IssuedCertificate', 'Get-CAPermissionReport') { @{ Command = $command; Status = $status } }
+		}
+	) {
+		$global:SampleService = $Status
+		$reason = if ($Status -eq 'Stopped') { 'The CertSvc service on this computer is not running. Its status is Stopped' } else { 'The CertSvc service is not installed on this computer, so it has no local CA' }
+		$report = $localActive[$Command]
+		$reportParams = @{ CAConfig = 'LocalActive'; AcceptDisclaimer = $true; WarningAction = 'SilentlyContinue' }
+		if ($Command -eq 'Get-CAPermissionReport') { $reportParams['Target'] = 'CA' }
+		if ($Command -eq 'Get-CATemplateDetails')
+		{
+			{ & $report @reportParams } | Should -Throw $reason
+			return
+		}
+		@(& $report @reportParams -WarningVariable warned).Count | Should -Be 0
+		"$($warned[0])" | Should -BeLike "*LocalActive*: $reason"
+		{ & $report @reportParams -FailOnIncomplete } | Should -Throw "The report is incomplete. Skipped: LocalActive ($reason)"
 	}
 
 	It 'Get-CATemplateDetails still writes the export before it fails' {

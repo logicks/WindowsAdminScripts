@@ -27,7 +27,7 @@ Members of the local Administrators group are listed as they appear in the group
 
 ## Incomplete reports
 
-If a CA, its local Administrators group or a PKI object can't be read, the script warns and carries on. A summary at the end lists what it skipped. Add `-FailOnIncomplete` to end with an error instead, for example in a scheduled task. The rows that could be read still come out first, and the error names what was skipped.
+If a CA, its local Administrators group or a PKI object can't be read, the script warns and carries on. A summary at the end lists what it skipped. Add `-FailOnIncomplete` to end with an error instead, for example in a scheduled task. The rows that could be read still come out first, and the error names what was skipped. With `-CAConfig LocalActive` it also says when the CertSvc service on this computer is stopped.
 
 An object that your account isn't allowed to see at all looks the same as one that doesn't exist, so the script can't report it.
 

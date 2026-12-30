@@ -323,14 +323,6 @@ begin
 
 	#region --- Lookups and data access ---
 
-	function Get-CAConfigString
-	{
-		param([int]$Constant)
-		$certConfig = New-Object -ComObject CertificateAuthority.Config
-		try { return [string]$certConfig.GetConfig($Constant) }
-		finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
-	}
-
 	function ConvertTo-ByteArray
 	{
 		param($Value)
@@ -456,7 +448,7 @@ begin
 					}
 					elseif ($script:CAConfigMap.ContainsKey($value))
 					{
-						$configs = @(Get-CAConfigString -Constant $script:CAConfigMap[$value])
+						$configs = @(Get-SingleCAConfigString -Constant $script:CAConfigMap[$value])
 					}
 					elseif ($value.Contains('\'))
 					{
@@ -493,7 +485,9 @@ begin
 			catch
 			{
 				Write-Warning "Could not find the CA for '$($req.Value)$($req.ComputerName)': $($_.Exception.Message)"
-				$script:Skipped.Add("$($req.Value)$($req.ComputerName)")
+				# LocalActive on its own doesn't say what is wrong, so the reason goes with it
+				$reason = if ($req.Value -eq 'LocalActive') { " ($($_.Exception.Message))" } else { '' }
+				$script:Skipped.Add("$($req.Value)$($req.ComputerName)$reason")
 				continue
 			}
 

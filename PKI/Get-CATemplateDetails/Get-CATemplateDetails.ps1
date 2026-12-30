@@ -26,7 +26,10 @@
 	Format-List * or Select-Object * to see every property. Results can also be exported to
 	CSV or JSON.
 
-	If a CA can't be reached, the script warns, skips that CA and carries on with the rest.
+	If a CA can't be queried, for example because its service is stopped, the script warns and carries on with
+	the rest. The templates that CA publishes are still listed, because they come from Active Directory, but
+	Issued is empty for them. Templates it no longer publishes can't be listed, and -IssuedOnly lists nothing
+	for it.
 
 	The CA database is read in pages of 50,000 rows, and each page opens a new view. This keeps
 	every view short, so large databases don't run into the CA's view timeout.
@@ -50,7 +53,8 @@
 	FullControl, Enroll, AutoEnroll). Deny entries are listed separately and start with "Deny".
 
 .PARAMETER CAConfig
-	Specifies which CA(s) to query. Accepts one of the following named values:
+	Specifies which CA(s) to query. Give a config string such as "CA01.contoso.com\Contoso Issuing CA", or one of
+	these values:
 
 		Default     - Default CA configured for the environment (CC_DEFAULTCONFIG = 0; default)
 		Local       - Local CA, succeeds even if the CA service is stopped (CC_LOCALCONFIG = 3)
@@ -106,6 +110,10 @@
 .EXAMPLE
 	.\Get-CATemplateDetails.ps1 -CAConfig All
 	Queries all enterprise CAs and outputs one row per template per CA.
+
+.EXAMPLE
+	.\Get-CATemplateDetails.ps1 -CAConfig 'CA01.contoso.com\Contoso Issuing CA'
+	Queries one CA by name.
 
 .EXAMPLE
 	.\Get-CATemplateDetails.ps1 -CAConfig All -ExportPath C:\Reports\ca-templates.csv
@@ -164,7 +172,17 @@
 [CmdletBinding()]
 param(
 	[Parameter()]
-	[ValidateSet('Prompt', 'Local', 'LocalActive', 'Default', 'All')]
+	[ArgumentCompleter({
+			param($CommandName, $ParameterName, $WordToComplete)
+			@('Default', 'Local', 'LocalActive', 'Prompt', 'All') | Where-Object { $_ -like "$WordToComplete*" }
+		})]
+	[ValidateScript({
+			if ($_ -notin 'Default', 'Local', 'LocalActive', 'Prompt', 'All' -and $_ -notmatch '^[^\\]+\\[^\\]+$')
+			{
+				throw "'$_' is not a CA config string. Use the form 'server\CA name', or Default, Local, LocalActive, Prompt or All."
+			}
+			$true
+		})]
 	[string]$CAConfig = 'Default',
 
 	[Parameter()]
@@ -278,8 +296,27 @@ function Get-EnterpriseCAConfigStrings
 
 function Get-SingleCAConfigString
 {
-	# The config string of one CA, picked with a CertificateAuthority.Config constant (0 default, 1 prompt, 3 local).
+	# The config string of one CA, picked with a CertificateAuthority.Config constant (0 default, 1 prompt, 3 local,
+	# 4 local with its service running).
 	param([int]$Constant)
+	if ($Constant -eq 4)
+	{
+		# GetConfig only says "No more data is available" when the service is stopped, so check it here.
+		$service = $null
+		try { $service = Get-Service -Name CertSvc -ErrorAction Stop }
+		catch
+		{
+			if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*')
+			{
+				throw 'The CertSvc service is not installed on this computer, so it has no local CA'
+			}
+			Write-Verbose "Could not check the CertSvc service: $($_.Exception.Message)"
+		}
+		if ($null -ne $service -and [string]$service.Status -ne 'Running')
+		{
+			throw "The CertSvc service on this computer is not running. Its status is $($service.Status)"
+		}
+	}
 	$certConfig = New-Object -ComObject CertificateAuthority.Config
 	try { return [string]$certConfig.GetConfig($Constant) }
 	finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
@@ -833,9 +870,10 @@ function Find-EnrollmentService
 			.SYNOPSIS
 				Finds the enrollment service object for a CA config string. AD can change some
 				characters in the object's cn, so the match goes by host name and the CA's display
-				name first, then display name alone, then cn.
+				name first, then display name alone, then cn. The only CA on the host is the last
+				resort, but not with ExactName, because the CA name could be mistyped.
 			#>
-	param([object[]]$Services, [string]$ComputerName, [string]$CAName)
+	param([object[]]$Services, [string]$ComputerName, [string]$CAName, [switch]$ExactName)
 
 	$shortHost = $ComputerName.Split('.')[0]
 	$sameHost = @($Services | Where-Object {
@@ -849,7 +887,7 @@ function Find-EnrollmentService
 	}
 	$match = @($sameHost | Where-Object { $_.Cn -eq $CAName })
 	if ($match.Count -eq 1) { return $match[0] }
-	if ($sameHost.Count -eq 1) { return $sameHost[0] }
+	if ($sameHost.Count -eq 1 -and -not $ExactName) { return $sameHost[0] }
 	return $null
 }
 
@@ -1003,7 +1041,7 @@ function New-OutputRow
 		[PSCustomObject]$Template,
 		[string]$CAName,
 		[string]$ComputerName,
-		[int]$Issued,
+		[Nullable[int]]$Issued,
 		[Nullable[bool]]$Published
 	)
 
@@ -1045,7 +1083,8 @@ function Get-CATemplateRow
 				Builds the output rows for one CA: templates with valid certificates, then published
 				templates without any, then with IncludeUnpublished the rest of the templates in AD.
 				PublishedNames is $null when the CA has no enrollment service object in AD, and
-				Published is then $null too.
+				Published is then $null too. The CA's Counts is $null when its database could not be
+				read. Issued is then $null for every row.
 			#>
 	param(
 		[PSCustomObject]$CA,
@@ -1064,14 +1103,21 @@ function Get-CATemplateRow
 	foreach ($name in $PublishedNames) { $null = $published.Add([string]$name) }
 	$seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 	$common = @{ CAName = $CA.CAName; ComputerName = $CA.ComputerName }
+	$counts = $CA.Counts
+	$noneIssued = 0
+	if ($null -eq $counts)
+	{
+		$counts = @{}
+		$noneIssued = $null
+	}
 
-	foreach ($key in $CA.Counts.Keys)
+	foreach ($key in $counts.Keys)
 	{
 		$template = Resolve-TemplateIdentifier -Identifier $key -OidLookup $OidLookup -CnLookup $CnLookup
 		$null = $seen.Add($template.Name)
 		if ($ExcludeDeleted -and $template.IsDeleted) { continue }
 		$isPublished = if ($isKnown) { $published.Contains($template.Name) } else { $null }
-		New-OutputRow -Template $template -Issued $CA.Counts[$key] -Published $isPublished @common
+		New-OutputRow -Template $template -Issued $counts[$key] -Published $isPublished @common
 	}
 	if ($IssuedOnly) { return }
 
@@ -1080,7 +1126,7 @@ function Get-CATemplateRow
 		if (-not $seen.Add($name)) { continue }
 		$template = Resolve-TemplateIdentifier -Identifier $name -OidLookup $OidLookup -CnLookup $CnLookup
 		if ($ExcludeDeleted -and $template.IsDeleted) { continue }
-		New-OutputRow -Template $template -Issued 0 -Published $true @common
+		New-OutputRow -Template $template -Issued $noneIssued -Published $true @common
 	}
 	if (-not $IncludeUnpublished) { return }
 
@@ -1088,7 +1134,7 @@ function Get-CATemplateRow
 	{
 		if (-not $seen.Add($name)) { continue }
 		$isPublished = if ($isKnown) { $false } else { $null }
-		New-OutputRow -Template $CnLookup[$name] -Issued 0 -Published $isPublished @common
+		New-OutputRow -Template $CnLookup[$name] -Issued $noneIssued -Published $isPublished @common
 	}
 }
 
@@ -1123,6 +1169,10 @@ if ($CAConfig -eq 'All')
 		Write-Warning 'No CAs found in the enterprise. Falling back to the default CA.'
 		$caConfigStrings = @(Get-SingleCAConfigString -Constant $CAConfigMap['Default'])
 	}
+}
+elseif ($CAConfig.Contains('\'))
+{
+	$caConfigStrings = @($CAConfig)
 }
 elseif ($CAConfig -eq 'Prompt')
 {
@@ -1193,18 +1243,20 @@ foreach ($configString in $caConfigStrings)
 		} while ($page.RowsRead -eq $PageSize)
 
 		Write-Verbose ("{0}: {1} valid certificates" -f $configString, $totalRows)
-		$caResults.Add([PSCustomObject]@{
-				ConfigString = $configString
-				CAName       = $caName
-				ComputerName = $computerName
-				Counts       = $counts
-			})
 	}
 	catch
 	{
-		Write-Warning ("Skipping CA {0}: {1}" -f $configString, $_.Exception.Message)
+		Write-Warning ("Could not count the certificates on CA {0}, so Issued is empty for it: {1}" -f $configString, $_.Exception.Message)
 		$failedCAs.Add($configString)
+		# A count from only some of the pages would be wrong
+		$counts = $null
 	}
+	$caResults.Add([PSCustomObject]@{
+			ConfigString = $configString
+			CAName       = $caName
+			ComputerName = $computerName
+			Counts       = $counts
+		})
 }
 Write-Progress -Id 1 -Activity 'Querying CAs' -Completed
 
@@ -1216,12 +1268,14 @@ foreach ($ca in $caResults)
 		Services     = $enrollmentServices
 		ComputerName = $ca.ComputerName
 		CAName       = $ca.CAName
+		ExactName    = $null -eq $ca.Counts
 	}
 	$service = Find-EnrollmentService @enrollmentServiceParams
 	$publishedNames = $null
 	if ($null -eq $service)
 	{
-		Write-Warning ("Could not find {0} in AD Enrollment Services, so the templates it publishes are not known. Only templates with valid certificates are listed for it, and Published is empty." -f $ca.ConfigString)
+		$listed = if ($null -eq $ca.Counts) { '' } else { ' Only templates with valid certificates are listed for it, and Published is empty.' }
+		Write-Warning ("Could not find {0} in AD Enrollment Services, so the templates it publishes are not known.{1}" -f $ca.ConfigString, $listed)
 	}
 	else
 	{

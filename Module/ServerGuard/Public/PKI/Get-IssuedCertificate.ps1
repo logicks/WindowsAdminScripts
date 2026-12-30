@@ -416,15 +416,7 @@ begin
 		}
 		if ($CAConfigMap.ContainsKey($Value))
 		{
-			$certConfig = New-Object -ComObject CertificateAuthority.Config
-			try
-			{
-				return , @([string]$certConfig.GetConfig($CAConfigMap[$Value]))
-			}
-			finally
-			{
-				Remove-ComObject -Object $certConfig
-			}
+			return , @(Get-SingleCAConfigString -Constant $CAConfigMap[$Value])
 		}
 		if ($Value -notmatch '^[^\\]+\\.+$')
 		{
@@ -739,7 +731,9 @@ process
 		catch
 		{
 			Write-Warning ("Skipping CA {0}: {1}" -f $value, $_.Exception.Message)
-			if (-not $failedCAs.Contains($value)) { $failedCAs.Add($value) }
+			# LocalActive on its own doesn't say what is wrong, so the reason goes with it
+			$failed = if ($value -eq 'LocalActive') { "$value ($($_.Exception.Message))" } else { $value }
+			if (-not $failedCAs.Contains($failed)) { $failedCAs.Add($failed) }
 		}
 	}
 

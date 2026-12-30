@@ -18,7 +18,7 @@ Which templates get a row:
 | Not published now, but the CA still has valid certificates from it | False | 1 or more | Always |
 | In AD, not published on the CA and never used there | False | 0 | Only with `-IncludeUnpublished` |
 
-By default only the default CA is read. Use `-CAConfig All` to compare every CA. The published list should match the Certificate Templates folder in the Certification Authority console. With `-IncludeUnpublished` the list should match the Certificate Templates console.
+By default only the default CA is read. Use `-CAConfig All` to compare every CA, or give one by name in the form `server\CA name`. The published list should match the Certificate Templates folder in the Certification Authority console. With `-IncludeUnpublished` the list should match the Certificate Templates console.
 
 A few things to know about the results:
 
@@ -30,7 +30,11 @@ A few things to know about the results:
 - The EKU column shows the application policies for version 2 and later templates. A template with no EKU shows `None (any purpose)`, because a certificate without an EKU can be used for anything.
 - The Permissions column lists the Read, Write, FullControl, Enroll and AutoEnroll rights for each account. Deny entries start with `Deny`. If your account can't read the permissions on a template, the column is empty and the script warns.
 
-If a CA can't be reached, the script warns and carries on with the others. A summary at the end lists any CAs it skipped. Add `-FailOnIncomplete` to end with an error instead, for example in a scheduled task. It also ends with an error when the permissions on a listed template can't be read. The export file and the rows that could be read still come out first.
+If a CA can't be queried, for example because its service is stopped, the script warns and carries on with the others. The templates that CA publishes are still listed, because they come from AD, but Issued is empty for them. An empty Issued means the count isn't known, and 0 means there are no valid certificates. Templates the CA no longer publishes can't be listed, and `-IssuedOnly` lists nothing for it.
+
+`-CAConfig LocalActive` is for a CA that has to be running. If the CertSvc service on this computer is stopped, the script ends with an error that says so. Use `-CAConfig Local` to list the templates anyway.
+
+A summary at the end lists any CAs that couldn't be queried. Add `-FailOnIncomplete` to end with an error instead, for example in a scheduled task. It also ends with an error when the permissions on a listed template can't be read. The export file and the rows that could be read still come out first.
 
 The console shows a short table with the template, CA, whether it is published, issued count and validity period. Every other property is still on the objects. Use `Format-List *`, `Select-Object` or `-ExportPath` to see them all.
 
@@ -47,6 +51,9 @@ The console shows a short table with the template, CA, whether it is published, 
 ```powershell
 # Templates the default CA publishes, and how many valid certificates each has
 .\Get-CATemplateDetails.ps1
+
+# One CA by name
+.\Get-CATemplateDetails.ps1 -CAConfig 'CA01.contoso.com\Contoso Issuing CA'
 
 # Every enterprise CA, exported to CSV
 .\Get-CATemplateDetails.ps1 -CAConfig All -ExportPath C:\Reports\ca-templates.csv
