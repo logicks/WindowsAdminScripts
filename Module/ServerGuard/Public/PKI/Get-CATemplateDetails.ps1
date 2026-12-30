@@ -85,8 +85,9 @@
 	from. With this every template in AD has a row for each CA. Can't be used with -IssuedOnly.
 
 .PARAMETER FailOnIncomplete
-	End with an error when a CA could not be queried. Without it the script warns and carries on. The export
-	file is still written, and the rows are still returned, before the error.
+	End with an error when a CA could not be queried, or when the permissions on a listed template could not be
+	read. Without it the script warns and carries on. The export file is still written, and the rows are still
+	returned, before the error.
 
 .PARAMETER AcceptDisclaimer
 	Skips the disclaimer prompt so the script can run unattended.
@@ -610,6 +611,17 @@ function Get-CertificateTemplatesFromAD
 			$nameFlags       = ConvertFrom-FlagBitmask -Value (Get-AdInt -Properties $props -Name 'msPKI-Certificate-Name-Flag') -Map $script:NameFlagMap
 			$generalFlags    = ConvertFrom-FlagBitmask -Value (Get-AdInt -Properties $props -Name 'flags') -Map $script:TemplateFlagMap
 
+			# Permissions stays $null when they can't be read. A template that grants no listed right has an empty string.
+			$permissions = $null
+			try
+			{
+				$permissions = ConvertFrom-TemplatePermissions -SecurityDescriptor (Get-AdValue -Properties $props -Name 'nTSecurityDescriptor')
+			}
+			catch
+			{
+				Write-Verbose ("Could not read the permissions on template {0}: {1}" -f (Get-AdValue -Properties $props -Name 'name'), $_.Exception.Message)
+			}
+
 			$template = [PSCustomObject]@{
 				IsDeleted                  = $false
 				Name                       = [string](Get-AdValue -Properties $props -Name 'name')
@@ -629,7 +641,7 @@ function Get-CertificateTemplatesFromAD
 				PrivateKeyFlags            = Join-FlagNames -Names $privateKeyFlags
 				GeneralFlags               = Join-FlagNames -Names $generalFlags
 				Supersedes                 = (Get-AdValues -Properties $props -Name 'msPKI-Supersede-Templates') -join '; '
-				Permissions                = ConvertFrom-TemplatePermissions -SecurityDescriptor (Get-AdValue -Properties $props -Name 'nTSecurityDescriptor')
+				Permissions                = $permissions
 			}
 			if ($template.OID) { $oidLookup[$template.OID] = $template }
 			$cnLookup[$template.Name] = $template
@@ -1096,6 +1108,15 @@ if ($failedCAs.Count -gt 0)
 {
 	Write-Warning ("{0} of {1} CA(s) could not be queried: {2}" -f $failedCAs.Count, @($caConfigStrings).Count, ($failedCAs -join ', '))
 }
+# Deleted templates have no permissions to read, so only the ones in AD count.
+$unreadable = @($output |
+		Where-Object { $null -eq $_.Permissions -and $cnLookup.ContainsKey($_.TemplateName) } |
+		ForEach-Object { $_.TemplateName } |
+		Sort-Object -Unique)
+if ($unreadable.Count -gt 0)
+{
+	Write-Warning ("Could not read the permissions on {0} template(s), so Permissions is empty for them: {1}" -f $unreadable.Count, ($unreadable -join ', '))
+}
 if ($output.Count -eq 0)
 {
 	Write-Warning 'No matching templates or certificates were found.'
@@ -1135,6 +1156,10 @@ if (-not $ExportPath -or $PassThru)
 	$output
 }
 
-if ($FailOnIncomplete -and $failedCAs.Count -gt 0) { throw "The report is incomplete. Skipped: $($failedCAs -join ', ')" }
+if ($FailOnIncomplete)
+{
+	$skipped = @($failedCAs) + @($unreadable | ForEach-Object { "Permissions on template $_" })
+	if ($skipped.Count -gt 0) { throw "The report is incomplete. Skipped: $($skipped -join ', ')" }
+}
 
 #endregion

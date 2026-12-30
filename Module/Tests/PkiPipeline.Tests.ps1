@@ -846,6 +846,29 @@ Describe 'Incomplete CA database reports (<Source>)' -ForEach @(
 		$text = Set-FunctionStub -Text (Get-CommandText -Command 'Get-CATemplateDetails' -Source $Source) -Stubs $stubs
 		$details = New-TestCommand -Text $text -Source $Source -Name 'details'
 
+		# The same, but with the real template reading on top of a sample search.
+		$stubs.Remove('Get-CertificateTemplatesFromAD')
+		$stubs['New-AdSearcher'] = 'function New-AdSearcher { param($Path, $Filter, $Properties, $SecurityMasks) return $global:SampleSearcher }'
+		$text = Set-FunctionStub -Text (Get-CommandText -Command 'Get-CATemplateDetails' -Source $Source) -Stubs $stubs
+		$detailsFromSearch = New-TestCommand -Text $text -Source $Source -Name 'detailsfromsearch'
+
+		function Set-SampleTemplate
+		{
+			# Sets the templates that the sample search returns, as name and security descriptor.
+			param([hashtable]$Descriptors)
+			$found = New-Object -TypeName System.Collections.ArrayList
+			foreach ($name in $Descriptors.Keys)
+			{
+				$properties = @{ name = @($name); displayName = @($name) }
+				if ($null -ne $Descriptors[$name]) { $properties['nTSecurityDescriptor'] = @(, $Descriptors[$name]) }
+				[void]$found.Add([PSCustomObject]@{ Properties = $properties })
+			}
+			Add-Member -InputObject $found -MemberType ScriptMethod -Name Dispose -Value { }
+			$global:SampleSearcher = [PSCustomObject]@{ Results = $found }
+			$global:SampleSearcher | Add-Member -MemberType ScriptMethod -Name FindAll -Value { return , $this.Results }
+			$global:SampleSearcher | Add-Member -MemberType ScriptMethod -Name Dispose -Value { }
+		}
+
 		$stubs = @{
 			'Get-TemplateDirectory'   = 'function Get-TemplateDirectory { if ($global:SampleDirectory) { return New-TemplateDirectory -Templates @() } }'
 			'Remove-ComObject'        = 'function Remove-ComObject { param($Object) }'
@@ -868,7 +891,7 @@ Describe 'Incomplete CA database reports (<Source>)' -ForEach @(
 	}
 
 	AfterAll {
-		Remove-Variable -Name SampleConfigs, SampleDirectory, SampleRaw -Scope Global -ErrorAction SilentlyContinue
+		Remove-Variable -Name SampleConfigs, SampleDirectory, SampleRaw, SampleSearcher -Scope Global -ErrorAction SilentlyContinue
 	}
 
 	It 'Get-CATemplateDetails warns about a CA it can''t reach' {
@@ -881,6 +904,42 @@ Describe 'Incomplete CA database reports (<Source>)' -ForEach @(
 		$file = Join-Path -Path $TestDrive -ChildPath 'details.csv'
 		{ & $details -CAConfig All -FailOnIncomplete -ExportPath $file -AcceptDisclaimer -WarningAction SilentlyContinue 6> $null } | Should -Throw 'The report is incomplete. Skipped: ca02.lab\Bad CA'
 		@(Import-Csv -Path $file).CertificationAuthority | Should -Be 'Good CA'
+	}
+
+	It 'Get-CATemplateDetails warns about template permissions it can''t read (<Case>), and fails only when asked' -ForEach @(
+		@{ Case = 'denied'; Descriptor = $null }
+		@{ Case = 'damaged'; Descriptor = [byte[]](1, 2, 3) }
+	) {
+		$global:SampleConfigs = @('ca01.lab\Good CA')
+		Set-SampleTemplate -Descriptors @{ WebServer = $Descriptor }
+		$rows = @(& $detailsFromSearch -CAConfig All -AcceptDisclaimer -WarningVariable warned -WarningAction SilentlyContinue)
+		$rows.TemplateName | Should -Be 'WebServer'
+		$rows[0].Permissions | Should -BeNullOrEmpty
+		@($warned | ForEach-Object { "$_" }) | Should -Be 'Could not read the permissions on 1 template(s), so Permissions is empty for them: WebServer'
+
+		$file = Join-Path -Path $TestDrive -ChildPath "permissions-$Case.csv"
+		{ & $detailsFromSearch -CAConfig All -FailOnIncomplete -ExportPath $file -AcceptDisclaimer -WarningAction SilentlyContinue 6> $null } | Should -Throw 'The report is incomplete. Skipped: Permissions on template WebServer'
+		@(Import-Csv -Path $file).TemplateName | Should -Be 'WebServer'
+	}
+
+	It 'Get-CATemplateDetails names both the CAs and the templates it could not read' {
+		Set-SampleTemplate -Descriptors @{ WebServer = $null }
+		{ & $detailsFromSearch -CAConfig All -FailOnIncomplete -AcceptDisclaimer -WarningAction SilentlyContinue } | Should -Throw 'The report is incomplete. Skipped: ca02.lab\Bad CA, Permissions on template WebServer'
+	}
+
+	It 'Get-CATemplateDetails does not count permissions it could read or templates it does not list' {
+		$global:SampleConfigs = @('ca01.lab\Good CA')
+		$sddl = @{ enroll = 'O:SYD:(OA;;CR;0e10c968-78fb-11d2-90d4-00c04f79dc55;;AU)'; none = 'O:SYD:' }
+		foreach ($name in $sddl.Keys)
+		{
+			# The unpublished template is unreadable, but it is only listed with IncludeUnpublished.
+			Set-SampleTemplate -Descriptors @{ WebServer = (ConvertTo-SampleDescriptor -Sddl $sddl[$name]); Unpublished = $null }
+			$rows = @(& $detailsFromSearch -CAConfig All -FailOnIncomplete -AcceptDisclaimer -WarningVariable warned)
+			$rows.TemplateName | Should -Be 'WebServer'
+			$warned.Count | Should -Be 0
+			if ($name -eq 'enroll') { $rows[0].Permissions | Should -Match ': Enroll$' }
+		}
+		{ & $detailsFromSearch -CAConfig All -IncludeUnpublished -FailOnIncomplete -AcceptDisclaimer -WarningAction SilentlyContinue } | Should -Throw '*Permissions on template Unpublished'
 	}
 
 	It 'Get-CATemplateDetails does not fail when every CA answered' {
