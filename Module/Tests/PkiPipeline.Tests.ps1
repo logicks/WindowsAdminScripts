@@ -849,7 +849,7 @@ Describe 'Incomplete CA database reports (<Source>)' -ForEach @(
 		$stubs = @{
 			'Get-TemplateDirectory'   = 'function Get-TemplateDirectory { if ($global:SampleDirectory) { return New-TemplateDirectory -Templates @() } }'
 			'Remove-ComObject'        = 'function Remove-ComObject { param($Object) }'
-			'Invoke-CertificatePage'  = 'function Invoke-CertificatePage { param($ConfigString, $RequestCursor, $TemplateKey, $Filter) if ($ConfigString -like ''ca02*'') { throw ''Access is denied.'' } [PSCustomObject]@{ Rows = @(@{ RequestID = 7; CommonName = ''web01''; Template = ''WebServer'' }); LastRequestId = 7 } }'
+			'Invoke-CertificatePage'  = 'function Invoke-CertificatePage { param($ConfigString, $RequestCursor, $TemplateKey, $Filter) if ($ConfigString -like ''ca02*'') { throw ''Access is denied.'' } [PSCustomObject]@{ Rows = @(@{ RequestID = 7; CommonName = ''web01''; Template = ''WebServer''; RawCertificate = $global:SampleRaw }); LastRequestId = 7 } }'
 		}
 		$text = Set-FunctionStub -Text (Get-CommandText -Command 'Get-IssuedCertificate' -Source $Source) -Stubs $stubs
 		# The CA database class is only on computers with the CA tools.
@@ -864,10 +864,11 @@ Describe 'Incomplete CA database reports (<Source>)' -ForEach @(
 	BeforeEach {
 		$global:SampleConfigs = @('ca01.lab\Good CA', 'ca02.lab\Bad CA')
 		$global:SampleDirectory = $true
+		$global:SampleRaw = $null
 	}
 
 	AfterAll {
-		Remove-Variable -Name SampleConfigs, SampleDirectory -Scope Global -ErrorAction SilentlyContinue
+		Remove-Variable -Name SampleConfigs, SampleDirectory, SampleRaw -Scope Global -ErrorAction SilentlyContinue
 	}
 
 	It 'Get-CATemplateDetails warns about a CA it can''t reach' {
@@ -899,5 +900,43 @@ Describe 'Incomplete CA database reports (<Source>)' -ForEach @(
 		$global:SampleDirectory = $false
 		@(& $issued -CAConfig 'ca01.lab\Good CA' -FailOnIncomplete -AcceptDisclaimer).Count | Should -Be 1
 		{ & $issued -CAConfig 'ca01.lab\Good CA' -Template 'WebServer' -FailOnIncomplete -AcceptDisclaimer } | Should -Throw 'The report is incomplete. Skipped: Template names in Active Directory'
+		{ & $issued -CAConfig 'ca01.lab\Good CA' -Template '<NoTemplate>' -FailOnIncomplete -AcceptDisclaimer -WarningAction SilentlyContinue } | Should -Not -Throw
+	}
+
+	It 'Get-IssuedCertificate fails without template names when <Case> comes from the pipeline' -ForEach @(
+		@{ Case = 'only an OID'; Row = @{ TemplateOID = '1.3.6.1.4.1.311.21.8.1' } }
+		@{ Case = 'a name and an OID'; Row = @{ TemplateName = 'WebServer'; TemplateOID = '1.3.6.1.4.1.311.21.8.1' } }
+	) {
+		$Row['CAConfig'] = 'ca01.lab\Good CA'
+		$piped = @([PSCustomObject]$Row, [PSCustomObject]$Row)
+		{ $piped | & $issued -FailOnIncomplete -AcceptDisclaimer } | Should -Not -Throw
+		$global:SampleDirectory = $false
+		{ $piped | & $issued -FailOnIncomplete -AcceptDisclaimer } | Should -Throw 'The report is incomplete. Skipped: Template names in Active Directory'
+		@($piped | & $issued -AcceptDisclaimer).Count | Should -Be 1
+	}
+
+	It 'Get-IssuedCertificate counts a certificate it can''t read (<Case>), and fails only when asked' -ForEach @(
+		@{ Case = 'damaged'; Raw = 'AAAA' }
+		@{ Case = 'missing'; Raw = $null }
+	) {
+		$global:SampleRaw = $Raw
+		$issuedParams = @{ CAConfig = 'ca01.lab\Good CA'; IncludeCertificate = $true; AcceptDisclaimer = $true; WarningAction = 'SilentlyContinue' }
+		$rows = @(& $issued @issuedParams -WarningVariable warned)
+		$rows.CommonName | Should -Be 'web01'
+		$rows[0].Certificate | Should -BeNullOrEmpty
+		"$($warned[0])" | Should -Match '^Could not read the certificate for request 7 on ca01\.lab\\Good CA: \S'
+		{ & $issued @issuedParams -FailOnIncomplete } | Should -Throw 'The report is incomplete. Skipped: 1 certificate(s) on ca01.lab\Good CA'
+	}
+
+	It 'Get-IssuedCertificate does not fail when the certificate can be read' {
+		$rsa = [System.Security.Cryptography.RSA]::Create(2048)
+		$requestParams = @{
+			TypeName     = 'System.Security.Cryptography.X509Certificates.CertificateRequest'
+			ArgumentList = @('CN=web01', $rsa, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+		}
+		$made = (New-Object @requestParams).CreateSelfSigned([DateTimeOffset]::Now, [DateTimeOffset]::Now.AddDays(10))
+		$global:SampleRaw = [Convert]::ToBase64String($made.RawData)
+		$rows = @(& $issued -CAConfig 'ca01.lab\Good CA' -IncludeCertificate -FailOnIncomplete -AcceptDisclaimer)
+		$rows[0].Certificate.Thumbprint | Should -Be $made.Thumbprint
 	}
 }

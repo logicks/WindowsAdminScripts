@@ -79,9 +79,9 @@
 	signature algorithm and the X509Certificate2 object. This reads much more data, so filter as much as you can.
 
 .PARAMETER FailOnIncomplete
-	End with an error when a CA could not be queried, or when -Template is used and the template names could not
-	be read from Active Directory. Without it the script warns and carries on. The certificates that were found
-	are still returned before the error.
+	End with an error when something could not be read: a CA, a certificate that -IncludeCertificate asked for, or
+	the template names in Active Directory when a template filter is used, from -Template or the pipeline. Without
+	it the script warns and carries on. The certificates that were found are still returned before the error.
 
 .PARAMETER AcceptDisclaimer
 	Skips the disclaimer prompt so the script can run unattended.
@@ -715,26 +715,25 @@ $OutputFormats = @{
 			$cert = $null
 			$dnsNames = $null
 			$signature = $null
-			if ($Values['RawCertificate'])
+			try
 			{
-				try
+				if (-not $Values['RawCertificate']) { throw 'The CA returned no certificate.' }
+				$bytes = [Convert]::FromBase64String(([string]$Values['RawCertificate'] -replace '-----[^-]+-----', '' -replace '\s', ''))
+				$cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$bytes)
+				$signature = $cert.SignatureAlgorithm.FriendlyName
+				$san = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+				if ($null -ne $san)
 				{
-					$bytes = [Convert]::FromBase64String(([string]$Values['RawCertificate'] -replace '-----[^-]+-----', '' -replace '\s', ''))
-					$cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$bytes)
-					$signature = $cert.SignatureAlgorithm.FriendlyName
-					$san = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
-					if ($null -ne $san)
-					{
-						# Format(false) gives "DNS Name=a, DNS Name=b" on English Windows. Only DNS entries are kept.
-						$dnsNames = @(([string]$san.Format($false)) -split ',\s*' |
-								Where-Object { $_ -match '^\s*DNS[^=:]*[=:]\s*(.+)$' } |
-								ForEach-Object { $Matches[1].Trim() })
-					}
+					# Format(false) gives "DNS Name=a, DNS Name=b" on English Windows. Only DNS entries are kept.
+					$dnsNames = @(([string]$san.Format($false)) -split ',\s*' |
+							Where-Object { $_ -match '^\s*DNS[^=:]*[=:]\s*(.+)$' } |
+							ForEach-Object { $Matches[1].Trim() })
 				}
-				catch
-				{
-					Write-Warning ("Could not read the certificate for request {0} on {1}: {2}" -f $result.RequestID, $ConfigString, $_.Exception.Message)
-				}
+			}
+			catch
+			{
+				Write-Warning ("Could not read the certificate for request {0} on {1}: {2}" -f $result.RequestID, $ConfigString, $_.Exception.Message)
+				$unreadable[$ConfigString] = 1 + $unreadable[$ConfigString]
 			}
 			$result['DnsNames']           = $dnsNames
 			$result['SignatureAlgorithm'] = $signature
@@ -781,6 +780,8 @@ $OutputFormats = @{
 
 	$failedCAs   = [System.Collections.Generic.List[string]]::new()
 	$skipped     = [System.Collections.Generic.List[string]]::new()
+	# How many certificates could not be read on each CA, with -IncludeCertificate
+	$unreadable  = [ordered]@{}
 	# RequestIDs already returned per CA, so a certificate that matches two template keys is only returned once
 	$seenByCA    = @{}
 	$resultCount = 0
@@ -801,12 +802,14 @@ process
 	$templateKeys = [System.Collections.Generic.List[string]]::new()
 	$wantNoTemplate = $false
 	$templateValues = @($Template | Where-Object { $_ })
-	# Without the names from AD, a template filter can miss certificates that the CA stores by OID.
-	if ($templateValues.Count -gt 0 -and $null -eq $templateDirectory -and $skipped.Count -eq 0)
+	if ($templateValues.Count -eq 0 -and $PipelineTemplateOID) { $templateValues = @($PipelineTemplateOID) }
+	# The CA stores some templates by name and others by OID. Without AD only the value given can be matched, so
+	# certificates can be missed. Certificates without a template don't need a lookup.
+	$needsLookup = @($templateValues | Where-Object { $_ -ne $NoTemplateKey }).Count -gt 0
+	if ($needsLookup -and $null -eq $templateDirectory -and $skipped.Count -eq 0)
 	{
 		$skipped.Add('Template names in Active Directory')
 	}
-	if ($templateValues.Count -eq 0 -and $PipelineTemplateOID) { $templateValues = @($PipelineTemplateOID) }
 	foreach ($value in $templateValues)
 	{
 		if ($value -eq $NoTemplateKey) { $wantNoTemplate = $true; continue }
@@ -925,6 +928,7 @@ end
 	if ($FailOnIncomplete)
 	{
 		$skipped.AddRange($failedCAs)
+		foreach ($ca in $unreadable.Keys) { $skipped.Add("$($unreadable[$ca]) certificate(s) on $ca") }
 		if ($skipped.Count -gt 0) { throw "The report is incomplete. Skipped: $($skipped -join ', ')" }
 	}
 }
