@@ -30,7 +30,7 @@ A few things to know about the results:
 - The EKU column shows the application policies for version 2 and later templates. A template with no EKU shows `None (any purpose)`, because a certificate without an EKU can be used for anything.
 - The Permissions column lists the Read, Write, FullControl, Enroll and AutoEnroll rights for each account. Deny entries start with `Deny`.
 
-If a CA can't be reached, the script warns and carries on with the others. A summary at the end lists any CAs it skipped.
+If a CA can't be reached, the script warns and carries on with the others. A summary at the end lists any CAs it skipped. Add `-FailOnIncomplete` to end with an error instead, for example in a scheduled task. The export file and the rows for the other CAs still come out first.
 
 The console shows a short table with the template, CA, whether it is published, issued count and validity period. Every other property is still on the objects. Use `Format-List *`, `Select-Object` or `-ExportPath` to see them all.
 

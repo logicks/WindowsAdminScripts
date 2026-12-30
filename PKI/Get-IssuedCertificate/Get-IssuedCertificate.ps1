@@ -78,6 +78,11 @@
 	Also read the certificate itself from the CA. Adds the DNS names from the subject alternative name, the
 	signature algorithm and the X509Certificate2 object. This reads much more data, so filter as much as you can.
 
+.PARAMETER FailOnIncomplete
+	End with an error when a CA could not be queried, or when -Template is used and the template names could not
+	be read from Active Directory. Without it the script warns and carries on. The certificates that were found
+	are still returned before the error.
+
 .PARAMETER AcceptDisclaimer
 	Skips the disclaimer prompt so the script can run unattended.
 
@@ -154,6 +159,9 @@ param(
 
 	[Parameter()]
 	[switch]$IncludeCertificate,
+
+	[Parameter()]
+	[switch]$FailOnIncomplete,
 
 	[Parameter()]
 	[switch]$AcceptDisclaimer,
@@ -772,6 +780,7 @@ $OutputFormats = @{
 	$templateDirectory = Get-TemplateDirectory
 
 	$failedCAs   = [System.Collections.Generic.List[string]]::new()
+	$skipped     = [System.Collections.Generic.List[string]]::new()
 	# RequestIDs already returned per CA, so a certificate that matches two template keys is only returned once
 	$seenByCA    = @{}
 	$resultCount = 0
@@ -792,6 +801,11 @@ process
 	$templateKeys = [System.Collections.Generic.List[string]]::new()
 	$wantNoTemplate = $false
 	$templateValues = @($Template | Where-Object { $_ })
+	# Without the names from AD, a template filter can miss certificates that the CA stores by OID.
+	if ($templateValues.Count -gt 0 -and $null -eq $templateDirectory -and $skipped.Count -eq 0)
+	{
+		$skipped.Add('Template names in Active Directory')
+	}
 	if ($templateValues.Count -eq 0 -and $PipelineTemplateOID) { $templateValues = @($PipelineTemplateOID) }
 	foreach ($value in $templateValues)
 	{
@@ -907,5 +921,10 @@ end
 	if ($resultCount -eq 0)
 	{
 		Write-Warning 'No matching certificates were found.'
+	}
+	if ($FailOnIncomplete)
+	{
+		$skipped.AddRange($failedCAs)
+		if ($skipped.Count -gt 0) { throw "The report is incomplete. Skipped: $($skipped -join ', ')" }
 	}
 }

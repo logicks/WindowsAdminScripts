@@ -83,6 +83,10 @@
 	The domain controller to read Active Directory from. By default the script uses any domain
 	controller in the current domain.
 
+.PARAMETER FailOnIncomplete
+	End with an error when a CA or a PKI object could not be read. Without it the script warns and carries on.
+	What could be read is still returned before the error.
+
 .PARAMETER AcceptDisclaimer
 	Skips the disclaimer prompt so the script can run unattended.
 
@@ -109,6 +113,10 @@
 .EXAMPLE
 	.\Get-CAPermissionReport.ps1 -CAConfig All | Export-Csv -Path C:\Reports\ca-permissions.csv -NoTypeInformation
 	Saves the full report to a CSV file.
+
+.EXAMPLE
+	.\Get-CAPermissionReport.ps1 -CAConfig All -FailOnIncomplete -AcceptDisclaimer
+	Reports on every CA and ends with an error if anything was left out, for use in a scheduled task.
 
 .NOTES
 	Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it
@@ -148,6 +156,8 @@ param(
 	[switch]$ExcludePrivileged,
 
 	[string]$Server,
+
+	[switch]$FailOnIncomplete,
 
 	[switch]$AcceptDisclaimer
 )
@@ -438,7 +448,11 @@ begin
 					{
 						if ($null -eq $enterprise) { $enterprise = Get-EnterpriseCAConfigStrings }
 						$configs = $enterprise
-						if ($configs.Count -eq 0) { Write-Warning 'No enterprise CAs were found in Active Directory.' }
+						if ($configs.Count -eq 0)
+						{
+							Write-Warning 'No enterprise CAs were found in Active Directory.'
+							$script:Skipped.Add('All enterprise CAs')
+						}
 					}
 					elseif ($script:CAConfigMap.ContainsKey($value))
 					{
@@ -496,6 +510,22 @@ begin
 	$script:Skipped = [System.Collections.Generic.List[string]]::new()
 
 	#endregion
+
+	function Write-AdPermissionRow
+	{
+		# Returns the rows for an AD object, or warns and notes it as skipped when its permissions can't be read.
+		param([hashtable]$RowParameters)
+		try
+		{
+			foreach ($row in (ConvertTo-AdPermissionRow @RowParameters)) { & $emit $row }
+		}
+		catch
+		{
+			$dn = $RowParameters.AdObject.DistinguishedName
+			Write-Warning "Could not read the permissions on ${dn}: $($_.Exception.Message)"
+			$script:Skipped.Add($dn)
+		}
+	}
 }
 
 process
@@ -609,6 +639,7 @@ end
 			catch
 			{
 				Write-Warning "Could not list the local Administrators group on $($ca.ComputerName): $($_.Exception.Message)"
+				$script:Skipped.Add("Local Administrators on $($ca.ComputerName)")
 			}
 		}
 	}
@@ -627,7 +658,16 @@ end
 			}
 			catch
 			{
-				Write-Verbose "Skipping ${dn}: $($_.Exception.Message)"
+				# 0x80072030: there is no such object, so nothing is missing from the report.
+				if ($_.Exception.GetBaseException().HResult -eq -2147016656)
+				{
+					Write-Verbose "Skipping ${dn}: $($_.Exception.Message)"
+				}
+				else
+				{
+					Write-Warning "Could not read ${dn}: $($_.Exception.Message)"
+					$script:Skipped.Add($dn)
+				}
 				continue
 			}
 			foreach ($o in $obj)
@@ -637,7 +677,7 @@ end
 					ObjectType = 'PKIObject'
 					ObjectName = $o.Name
 				}
-				foreach ($row in (ConvertTo-AdPermissionRow @adPermissionRowParams)) { & $emit $row }
+				Write-AdPermissionRow -RowParameters $adPermissionRowParams
 			}
 		}
 		foreach ($svc in $enrollmentServices)
@@ -651,13 +691,15 @@ end
 				CertificationAuthority = $caName
 				ComputerName           = $host_
 			}
-			foreach ($row in (ConvertTo-AdPermissionRow @adPermissionRowParams2)) { & $emit $row }
+			Write-AdPermissionRow -RowParameters $adPermissionRowParams2
 		}
 	}
 
 	if ($script:Skipped.Count -gt 0)
 	{
-		Write-Warning "Skipped: $(($script:Skipped | Select-Object -Unique) -join ', ')"
+		$skippedText = ($script:Skipped | Select-Object -Unique) -join ', '
+		if ($FailOnIncomplete) { throw "The report is incomplete. Skipped: $skippedText" }
+		Write-Warning "Skipped: $skippedText"
 	}
 
 	#endregion

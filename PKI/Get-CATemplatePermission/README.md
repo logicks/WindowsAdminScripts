@@ -30,6 +30,12 @@ A row is marked Risky when a broad group has any right other than Enroll or Auto
 
 The console shows the main columns. Every other property is still on the objects. Use `Format-List *`, `Select-Object` or `Export-Csv` to see or save them all.
 
+## Incomplete reports
+
+If the permissions on a template can't be read, the script warns and carries on. Add `-FailOnIncomplete` to end with an error instead, for example in a scheduled task. The rows that could be read still come out first, and the error names what was skipped.
+
+An object that your account isn't allowed to see at all looks the same as one that doesn't exist, so the script can't report it.
+
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7 on Windows, on a domain joined machine.

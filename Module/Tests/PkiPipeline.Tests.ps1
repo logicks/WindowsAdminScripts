@@ -18,32 +18,215 @@ BeforeAll {
 		if ($found.Count -ne 1) { throw "Expected one statement in $Command, found $($found.Count)." }
 		return $found[0].Extent.Text
 	}
-}
 
-Describe 'Get-CAPermissionReport attribute reading' {
-	It 'keeps a missing, empty, single and multiple value as a string array' {
-		$getSourceStatementParams = @{
-			Command = 'Get-CAPermissionReport'
-			Filter  = { param($n) $n -is [System.Management.Automation.Language.ForEachStatementAst] -and $n.Condition.Extent.Text -eq '$ExtraProperties' }
+	function Get-CommandText
+	{
+		# The source text of a PKI command, from the module or its standalone script, with the includes filled in.
+		param([string]$Command, [string]$Source)
+		if ($Source -eq 'module') { $file = Join-Path -Path $moduleRoot -ChildPath "Public\PKI\$Command.ps1" }
+		else { $file = Join-Path -Path $PSScriptRoot -ChildPath "..\..\PKI\$Command\$Command.ps1" }
+		$text = [IO.File]::ReadAllText((Resolve-Path -Path $file).ProviderPath)
+		return Expand-Include -Text $text -IncludeFolder (Join-Path -Path $moduleRoot -ChildPath 'Private\Include')
+	}
+
+	function New-TestCommand
+	{
+		# Turns command text into something that can be run, inside the module or as a script file.
+		param([string]$Text, [string]$Source, [string]$Name)
+		if ($Source -eq 'module') { return (Get-Module -Name ServerGuard).NewBoundScriptBlock([scriptblock]::Create($Text)) }
+		$file = Join-Path -Path $TestDrive -ChildPath "$Name.ps1"
+		Set-Content -LiteralPath $file -Value $Text -Encoding UTF8
+		return $file
+	}
+
+	function Set-FunctionStub
+	{
+		# Replaces functions in command text. A function that isn't in the text, because the module holds it in a
+		# file of its own, is added at the start of the command and hides the module's copy.
+		param([string]$Text, [hashtable]$Stubs)
+		$ast = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$null, [ref]$null)
+		$functions = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $Stubs.ContainsKey($n.Name) }, $true))
+		$added = @($Stubs.Keys | Where-Object { $functions.Name -notcontains $_ } | ForEach-Object { $Stubs[$_] })
+		foreach ($function in @($functions | Sort-Object -Property { $_.Extent.StartOffset } -Descending))
+		{
+			$length = $function.Extent.EndOffset - $function.Extent.StartOffset
+			$Text = $Text.Remove($function.Extent.StartOffset, $length).Insert($function.Extent.StartOffset, $Stubs[$function.Name])
 		}
-		$loop = Get-SourceStatement @getSourceStatementParams
-		InModuleScope ServerGuard -Parameters @{ Loop = $loop } {
-			param($Loop)
-			Set-StrictMode -Version Latest
-			$p = @{ empty = @(); single = @('Web Server'); multiple = @('User', 'Machine') }
-			$ExtraProperties = @('missing', 'empty', 'single', 'multiple')
-			$extra = @{}
-			. ([scriptblock]::Create($Loop))
-			foreach ($name in $ExtraProperties) { , $extra[$name] | Should -BeOfType [string[]] }
-			$extra['missing'].Count | Should -Be 0
-			$extra['empty'].Count | Should -Be 0
-			$extra['single'].Count | Should -Be 1
-			$extra['single'][0] | Should -Be 'Web Server'
-			$extra['multiple'] | Should -Be @('User', 'Machine')
+		if ($added.Count -gt 0)
+		{
+			$start = [regex]::Match($Text, '(?m)^\s*Set-StrictMode -Version Latest\r?$')
+			if (-not $start.Success) { throw 'The command has no Set-StrictMode line to add stubs after.' }
+			$Text = $Text.Insert($start.Index + $start.Length, "`n" + ($added -join "`n") + "`n")
+		}
+		return $Text
+	}
+
+	function ConvertTo-SampleDescriptor
+	{
+		param([string]$Sddl)
+		$descriptor = New-Object -TypeName System.Security.AccessControl.RawSecurityDescriptor -ArgumentList $Sddl
+		$bytes = New-Object -TypeName 'byte[]' -ArgumentList $descriptor.BinaryLength
+		$descriptor.GetBinaryForm($bytes, 0)
+		return , $bytes
+	}
+
+	function New-SampleObject
+	{
+		# An object as Find-AdObject returns it. Without Sddl its permissions could not be read.
+		param([string]$Name, [string]$DisplayName, [string]$Sddl, [string[]]$Template = @())
+		[PSCustomObject]@{
+			DistinguishedName  = "CN=$Name,DC=lab"
+			Name               = $Name
+			SecurityDescriptor = if ($Sddl) { ConvertTo-SampleDescriptor -Sddl $Sddl } else { $null }
+			Properties         = @{
+				displayName          = [string[]]@($DisplayName | Where-Object { $_ })
+				dNSHostName          = [string[]]@('ca01.lab')
+				certificateTemplates = $Template
+			}
 		}
 	}
 }
 
+BeforeDiscovery {
+	$inDomain = [bool](Get-CimInstance -ClassName Win32_ComputerSystem).PartOfDomain
+}
+
+Describe '<Command> attribute reading (<Source>)' -ForEach @(
+	@{ Command = 'Get-CATemplatePermission'; Source = 'module' }
+	@{ Command = 'Get-CATemplatePermission'; Source = 'standalone' }
+	@{ Command = 'Get-CAPermissionReport'; Source = 'module' }
+	@{ Command = 'Get-CAPermissionReport'; Source = 'standalone' }
+) {
+	BeforeAll {
+		# Takes the real Find-AdObject and what it calls. The module keeps Get-AdValues in a file of its own.
+		$text = Get-CommandText -Command $Command -Source $Source
+		$ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null)
+		$names = @('Find-AdObject', 'Get-LdapPath') + @(if ($Source -eq 'standalone') { 'Get-AdValues' })
+		$functions = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name }, $true))
+		$functions.Count | Should -Be $names.Count
+		$finder = @(
+			'param($SearchBase, $Filter, $ExtraProperties, $Server)'
+			'Set-StrictMode -Version Latest'
+			'$ErrorActionPreference = ''Stop'''
+			$functions | ForEach-Object { $_.Extent.Text }
+			'Find-AdObject -SearchBase $SearchBase -Scope Base -Filter $Filter -ExtraProperties $ExtraProperties'
+		) -join "`n"
+	}
+
+	Context 'on search results made here' {
+		BeforeAll {
+			# Only the searcher itself is replaced. The results are the same types that a real search returns.
+			$create = '[System.DirectoryServices.DirectorySearcher]::new([adsi](Get-LdapPath -DistinguishedName $SearchBase), $Filter)'
+			($finder.Length - $finder.Replace($create, '').Length) | Should -Be $create.Length
+			$find = New-TestCommand -Text $finder.Replace($create, '$global:SampleSearcher') -Source $Source -Name "$Command-find"
+
+			$members = [System.Reflection.BindingFlags]'Instance, Public, NonPublic'
+			$collectionType = [System.DirectoryServices.ResultPropertyCollection]
+			$valuesConstructor = [System.DirectoryServices.ResultPropertyValueCollection].GetConstructor($members, $null, [type[]]@([object[]]), $null)
+			$add = $collectionType.GetMethod('Add', $members, $null, [type[]]@([string], [System.DirectoryServices.ResultPropertyValueCollection]), $null)
+			$properties = [Activator]::CreateInstance($collectionType, $true)
+			$descriptor = ConvertTo-SampleDescriptor -Sddl 'O:SYD:(A;;WD;;;AU)'
+			$attributes = @{
+				distinguishedname    = [object[]]@('CN=WebServer,DC=lab')
+				name                 = [object[]]@('WebServer')
+				ntsecuritydescriptor = [object[]]@(, $descriptor)
+				emptyvalue           = [object[]]@()
+				singlevalue          = [object[]]@('Web Server')
+				singlenumber         = [object[]]@(131680)
+				multiplevalue        = [object[]]@('User', 'Machine', 'WebServer')
+			}
+			foreach ($name in $attributes.Keys)
+			{
+				$values = $valuesConstructor.Invoke([object[]]@(, $attributes[$name]))
+				[void]$add.Invoke($properties, [object[]]@($name, $values))
+			}
+
+			$found = New-Object -TypeName System.Collections.ArrayList
+			[void]$found.Add([PSCustomObject]@{ Properties = $properties })
+			$found | Add-Member -MemberType ScriptMethod -Name Dispose -Value { }
+			$global:SampleSearcher = [PSCustomObject]@{
+				SearchScope = $null; PageSize = 0; SecurityMasks = $null; Results = $found
+				PropertiesToLoad = New-Object -TypeName System.Collections.Specialized.StringCollection
+			}
+			$global:SampleSearcher | Add-Member -MemberType ScriptMethod -Name FindAll -Value { return , $this.Results }
+			$global:SampleSearcher | Add-Member -MemberType ScriptMethod -Name Dispose -Value { }
+
+			$findParams = @{
+				SearchBase      = 'CN=WebServer,DC=lab'
+				Filter          = '(objectClass=*)'
+				ExtraProperties = @('missingValue', 'emptyValue', 'singleValue', 'singleNumber', 'multipleValue')
+				Server          = ''
+			}
+			$object = & $find @findParams
+		}
+
+		AfterAll {
+			Remove-Variable -Name SampleSearcher -Scope Global -ErrorAction SilentlyContinue
+		}
+
+		It 'returns <Attribute> as a string array with <Expected.Count> values' -ForEach @(
+			@{ Attribute = 'missingValue'; Expected = @() }
+			@{ Attribute = 'emptyValue'; Expected = @() }
+			@{ Attribute = 'singleValue'; Expected = @('Web Server') }
+			@{ Attribute = 'singleNumber'; Expected = @('131680') }
+			@{ Attribute = 'multipleValue'; Expected = @('User', 'Machine', 'WebServer') }
+		) {
+			Set-StrictMode -Version Latest
+			$value = $object.Properties[$Attribute]
+			, $value | Should -BeOfType [string[]]
+			$value.Count | Should -Be $Expected.Count
+			for ($i = 0; $i -lt $Expected.Count; $i++) { $value[$i] | Should -BeExactly $Expected[$i] }
+		}
+
+		It 'returns the name, distinguished name and whole security descriptor' {
+			@($object).Count | Should -Be 1
+			$object.Name | Should -BeExactly 'WebServer'
+			$object.DistinguishedName | Should -BeExactly 'CN=WebServer,DC=lab'
+			$object.SecurityDescriptor | Should -Be $descriptor
+		}
+
+		It 'asks the search for every attribute it reads' {
+			foreach ($name in @('distinguishedName', 'name', 'nTSecurityDescriptor') + $findParams.ExtraProperties)
+			{
+				$global:SampleSearcher.PropertiesToLoad.Contains($name) | Should -BeTrue
+			}
+		}
+	}
+
+	# Runs on a domain member only. It reads objects that every domain has, and the PKI objects if there are any.
+	Context 'on live Active Directory objects' -Skip:(-not $inDomain) {
+		It 'returns the same values as a plain search' {
+			$find = New-TestCommand -Text $finder -Source $Source -Name "$Command-live"
+			$configuration = [string]([adsi]'LDAP://RootDSE').Properties['configurationNamingContext'][0]
+			$pki = "CN=Public Key Services,CN=Services,$configuration"
+			$paths = New-Object -TypeName 'System.Collections.Generic.List[string]'
+			$paths.Add($configuration)
+			foreach ($container in "CN=Enrollment Services,$pki", "CN=Certificate Templates,$pki")
+			{
+				$path = "LDAP://$container"
+				if (-not [System.DirectoryServices.DirectoryEntry]::Exists($path)) { continue }
+				$search = New-Object -TypeName System.DirectoryServices.DirectorySearcher -ArgumentList @([adsi]$path, '(objectClass=*)')
+				$search.SearchScope = 'OneLevel'
+				foreach ($result in $search.FindAll()) { $paths.Add([string]$result.Properties['distinguishedName'][0]) }
+			}
+
+			$attributes = @('objectClass', 'cn', 'displayName', 'certificateTemplates', 'pKIExtendedKeyUsage', 'msPKI-Certificate-Application-Policy', 'description')
+			foreach ($path in $paths)
+			{
+				$object = & $find -SearchBase $path -Filter '(objectClass=*)' -ExtraProperties $attributes -Server ''
+				$plain = New-Object -TypeName System.DirectoryServices.DirectorySearcher -ArgumentList @([adsi]"LDAP://$path", '(objectClass=*)', [string[]]$attributes, 'Base')
+				$expected = $plain.FindOne().Properties
+				foreach ($attribute in $attributes)
+				{
+					$value = $object.Properties[$attribute]
+					, $value | Should -BeOfType [string[]] -Because "$attribute of $path"
+					$value.Count | Should -Be $expected[$attribute].Count -Because "$attribute of $path"
+					for ($i = 0; $i -lt $value.Count; $i++) { $value[$i] | Should -BeExactly ([string]$expected[$attribute][$i]) }
+				}
+			}
+		}
+	}
+}
 Describe 'Get-CATemplateDetails CSV export' {
 	BeforeAll {
 		$getSourceStatementParams = @{
@@ -77,21 +260,39 @@ Describe 'Get-DomainControllerCertificate name check' {
 		$dnsName = [System.Net.Dns]::GetHostEntry('localhost').HostName
 		$standalone = (Resolve-Path -Path (Join-Path -Path $PSScriptRoot -ChildPath '..\..\PKI\Get-DomainControllerCertificate\Get-DomainControllerCertificate.ps1')).ProviderPath
 
+		function New-AliasCommand
+		{
+			# The command with name lookups answered here, so it can check a full name that no DNS server knows.
+			param([string]$Source, [string]$CanonicalName)
+			$text = Get-CommandText -Command 'Get-DomainControllerCertificate' -Source $Source
+			$lookups = @{
+				'$tcp.BeginConnect($Server, '                      = '$tcp.BeginConnect(''127.0.0.1'', '
+				'[System.Net.Dns]::GetHostEntry($Server).HostName' = "'$CanonicalName'"
+			}
+			foreach ($lookup in $lookups.Keys)
+			{
+				($text.Length - $text.Replace($lookup, '').Length) | Should -Be $lookup.Length
+				$text = $text.Replace($lookup, $lookups[$lookup])
+			}
+			return New-TestCommand -Text $text -Source $Source -Name 'alias'
+		}
+
 		function Get-NameFinding
 		{
 			# Serves a certificate for one name on a local port and returns the name findings for the server given.
-			param([string]$CertificateName, [string]$Server, [string]$Source)
+			# With CanonicalName, the server is an alias: it connects to this computer and DNS returns CanonicalName.
+			param([string[]]$CertificateName, [string]$Server, [string]$Source, [string]$CanonicalName)
 			$listener = New-Object -TypeName System.Net.Sockets.TcpListener -ArgumentList @([System.Net.IPAddress]::Loopback, 0)
 			$listener.Start()
 			$runspace = [powershell]::Create()
 			try
 			{
 				[void]$runspace.AddScript({
-						param($Listener, $Name)
+						param($Listener, $Names)
 						$rsa = [System.Security.Cryptography.RSA]::Create(2048)
-						$request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=$Name", $rsa, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+						$request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=$($Names[0])", $rsa, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
 						$san = [System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
-						$san.AddDnsName($Name)
+						foreach ($name in $Names) { $san.AddDnsName($name) }
 						$request.CertificateExtensions.Add($san.Build())
 						$created = $request.CreateSelfSigned([DateTimeOffset]::Now.AddDays(-1), [DateTimeOffset]::Now.AddDays(200))
 						$pfx = $created.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx, 'test')
@@ -112,6 +313,7 @@ Describe 'Get-DomainControllerCertificate name check' {
 					AcceptDisclaimer = $true
 				}
 				$command = if ($Source -eq 'module') { 'Get-DomainControllerCertificate' } else { $standalone }
+				if ($CanonicalName) { $command = New-AliasCommand -Source $Source -CanonicalName $CanonicalName }
 				$row = & $command @ldapsParams
 				[void]$handle.AsyncWaitHandle.WaitOne(5000)
 				$row.Thumbprint | Should -Not -BeNullOrEmpty
@@ -142,11 +344,58 @@ Describe 'Get-DomainControllerCertificate name check' {
 		$found[0] | Should -Match ([regex]::Escape("does match $dnsName"))
 	}
 
+	It 'flags a full alias when the certificate has only the canonical name (<_>)' -ForEach @('module', 'standalone') {
+		$found = @(Get-NameFinding -CertificateName 'dc01.contoso.com' -Server 'ldap.contoso.com' -CanonicalName 'dc01.contoso.com' -Source $_)
+		$found.Count | Should -Be 1
+		$found[0] | Should -Match '^High: The name ldap\.contoso\.com is not in the certificate \(dc01\.contoso\.com\)'
+		$found[0] | Should -Match 'does match dc01\.contoso\.com, the name DNS returns for it'
+	}
+
+	It 'flags a full alias when the certificate has neither name (<_>)' -ForEach @('module', 'standalone') {
+		$found = @(Get-NameFinding -CertificateName 'dc02.contoso.com' -Server 'ldap.contoso.com' -CanonicalName 'dc01.contoso.com' -Source $_)
+		$found.Count | Should -Be 1
+		$found[0] | Should -Not -Match 'does match'
+	}
+
+	It 'accepts <Server> when the certificate has <Names> (<Source>)' -ForEach @(
+		foreach ($source in 'module', 'standalone')
+		{
+			@{ Server = 'dc01.contoso.com'; Names = @('dc01.contoso.com'); Source = $source }
+			@{ Server = 'ldap.contoso.com'; Names = @('dc01.contoso.com', 'ldap.contoso.com'); Source = $source }
+			@{ Server = 'LDAP.contoso.com.'; Names = @('*.contoso.com'); Source = $source }
+		}
+	) {
+		@(Get-NameFinding -CertificateName $Names -Server $Server -CanonicalName 'dc01.contoso.com' -Source $Source).Count | Should -Be 0
+	}
+
+	It 'reports no LDAPS, and no name problem, when <Case> (<Source>)' -ForEach @(
+		foreach ($source in 'module', 'standalone')
+		{
+			@{ Case = 'the port is closed'; Listening = $false; Source = $source }
+			@{ Case = 'the server never answers the handshake'; Listening = $true; Source = $source }
+		}
+	) {
+		$listener = New-Object -TypeName System.Net.Sockets.TcpListener -ArgumentList @([System.Net.IPAddress]::Loopback, 0)
+		$listener.Start()
+		try
+		{
+			$port = $listener.LocalEndpoint.Port
+			if (-not $Listening) { $listener.Stop() }
+			$command = New-AliasCommand -Source $Source -CanonicalName 'dc01.contoso.com'
+			$row = & $command -ComputerName 'ldap.contoso.com' -Port $port -TimeoutSeconds 3 -AcceptDisclaimer
+			$row.ComputerName | Should -Be 'ldap.contoso.com'
+			$row.Severity | Should -Be 'High'
+			$row.Thumbprint | Should -BeNullOrEmpty
+			@($row.Findings).Count | Should -Be 1
+			$row.Findings[0] | Should -Match "^High: No LDAPS on port $port\. \S"
+		}
+		finally { $listener.Stop() }
+	}
+
 	It 'does not check the name for an IP address (<_>)' -ForEach @('module', 'standalone') {
 		@(Get-NameFinding -CertificateName 'dc01.contoso.com' -Server '127.0.0.1' -Source $_).Count | Should -Be 0
 	}
 }
-
 Describe 'Get-CATemplateDetails template list' {
 	BeforeAll {
 		$names = 'Resolve-TemplateIdentifier', 'New-OutputRow', 'Get-CATemplateRow', 'Format-TimeSpan'
@@ -382,55 +631,12 @@ Describe '<Command> on sample AD objects' -ForEach @(
 ) {
 	BeforeAll {
 		# Runs the whole command with only the AD search replaced, so no domain is needed.
-		if ($Source -eq 'module') { $file = Join-Path -Path $moduleRoot -ChildPath "Public\PKI\$Command.ps1" }
-		else { $file = Join-Path -Path $PSScriptRoot -ChildPath "..\..\PKI\$Command\$Command.ps1" }
-		$text = Expand-Include -Text ([IO.File]::ReadAllText((Resolve-Path -Path $file).ProviderPath)) -IncludeFolder (Join-Path -Path $moduleRoot -ChildPath 'Private\Include')
-		$ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null)
 		$stubs = @{
 			'Get-ConfigurationNamingContext' = 'function Get-ConfigurationNamingContext { ''CN=Configuration,DC=lab'' }'
 			'Find-AdObject'                  = 'function Find-AdObject { param($SearchBase, $Scope, $Filter, $ExtraProperties) & $global:SampleSearch $SearchBase $Scope $Filter }'
 		}
-		$functions = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $stubs.ContainsKey($n.Name) }, $true))
-		$functions.Count | Should -Be 2
-		foreach ($function in @($functions | Sort-Object -Property { $_.Extent.StartOffset } -Descending))
-		{
-			$length = $function.Extent.EndOffset - $function.Extent.StartOffset
-			$text = $text.Remove($function.Extent.StartOffset, $length).Insert($function.Extent.StartOffset, $stubs[$function.Name])
-		}
-		if ($Source -eq 'module')
-		{
-			$run = (Get-Module -Name ServerGuard).NewBoundScriptBlock([scriptblock]::Create($text))
-		}
-		else
-		{
-			$run = Join-Path -Path $TestDrive -ChildPath "$Command.ps1"
-			Set-Content -LiteralPath $run -Value $text -Encoding UTF8
-		}
-
-		function ConvertTo-SampleDescriptor
-		{
-			param([string]$Sddl)
-			$descriptor = New-Object -TypeName System.Security.AccessControl.RawSecurityDescriptor -ArgumentList $Sddl
-			$bytes = New-Object -TypeName 'byte[]' -ArgumentList $descriptor.BinaryLength
-			$descriptor.GetBinaryForm($bytes, 0)
-			return , $bytes
-		}
-
-		function New-SampleObject
-		{
-			param([string]$Name, [string]$DisplayName, [string]$Sddl, [string[]]$Template = @())
-			[PSCustomObject]@{
-				DistinguishedName  = "CN=$Name,DC=lab"
-				Name               = $Name
-				SecurityDescriptor = ConvertTo-SampleDescriptor -Sddl $Sddl
-				Properties         = @{
-					displayName          = [string[]]@($DisplayName | Where-Object { $_ })
-					dNSHostName          = [string[]]@('ca01.lab')
-					certificateTemplates = $Template
-				}
-			}
-		}
-
+		$text = Set-FunctionStub -Text (Get-CommandText -Command $Command -Source $Source) -Stubs $stubs
+		$run = New-TestCommand -Text $text -Source $Source -Name $Command
 		# Local System owns each object. Authenticated Users can write to WebServer and enroll in it.
 		$enroll = '0e10c968-78fb-11d2-90d4-00c04f79dc55'
 		$service = New-SampleObject -Name 'LabCA' -DisplayName 'Lab CA' -Sddl 'O:SYD:(A;;WD;;;AU)' -Template 'WebServer', 'User'
@@ -490,5 +696,208 @@ Describe '<Command> on sample AD objects' -ForEach @(
 		$ca[0].CertificationAuthority | Should -Be 'Lab CA'
 		$ca[0].ComputerName | Should -Be 'ca01.lab'
 		$ca[0].Risky | Should -BeTrue
+	}
+}
+
+Describe 'Incomplete permission reports (<Source>)' -ForEach @(
+	@{ Source = 'module' }
+	@{ Source = 'standalone' }
+) {
+	BeforeAll {
+		$adStubs = @{
+			'Get-ConfigurationNamingContext' = 'function Get-ConfigurationNamingContext { ''CN=Configuration,DC=lab'' }'
+			'Find-AdObject'                  = 'function Find-AdObject { param($SearchBase, $Scope, $Filter, $ExtraProperties) & $global:SampleSearch $SearchBase $Scope $Filter }'
+		}
+		$text = Set-FunctionStub -Text (Get-CommandText -Command 'Get-CATemplatePermission' -Source $Source) -Stubs $adStubs
+		$templateReport = New-TestCommand -Text $text -Source $Source -Name 'templates'
+		$text = Set-FunctionStub -Text (Get-CommandText -Command 'Get-CAPermissionReport' -Source $Source) -Stubs $adStubs
+		$caReport = New-TestCommand -Text $text -Source $Source -Name 'cas'
+		$adStubs['Get-CASecurityData'] = 'function Get-CASecurityData { param($Config, $ComputerName) [PSCustomObject]@{ Security = $global:SampleSecurity; OfficerRestricted = $false } }'
+		$adStubs['Get-LocalAdministratorMember'] = 'function Get-LocalAdministratorMember { param($ComputerName) throw ''Access is denied.'' }'
+		$text = Set-FunctionStub -Text (Get-CommandText -Command 'Get-CAPermissionReport' -Source $Source) -Stubs $adStubs
+		$noAdministrators = New-TestCommand -Text $text -Source $Source -Name 'administrators'
+		$global:SampleSecurity = ConvertTo-SampleDescriptor -Sddl 'O:BAD:(A;;0x1;;;AU)'
+
+		$readable = New-SampleObject -Name 'WebServer' -Sddl 'O:SYD:(A;;WD;;;AU)'
+		$denied = New-SampleObject -Name 'Locked'
+		$container = New-SampleObject -Name 'Container' -Sddl 'O:SYD:(A;;WO;;;AU)'
+		# What the PKI containers and the enrollment service return is set by each test.
+		$global:SampleState = @{ Service = $readable; Missing = ''; Denied = '' }
+		$global:SampleSearch = {
+			param($SearchBase, $Scope, $Filter)
+			if ($Filter -eq '(objectClass=pKIEnrollmentService)') { return $global:SampleState.Service }
+			if ($Filter -eq '(objectClass=pKICertificateTemplate)') { return @($readable, $denied) }
+			if ($Scope -ne 'Base') { return }
+			if ($global:SampleState.Missing -and $SearchBase -like $global:SampleState.Missing)
+			{
+				throw (New-Object -TypeName System.Runtime.InteropServices.COMException -ArgumentList @('There is no such object on the server.', -2147016656))
+			}
+			if ($global:SampleState.Denied -and $SearchBase -like $global:SampleState.Denied)
+			{
+				throw (New-Object -TypeName System.UnauthorizedAccessException -ArgumentList 'Access is denied.')
+			}
+			return $container
+		}.GetNewClosure()
+
+		function Get-Outcome
+		{
+			# Runs a report and returns its rows, warnings and error, with the rows that came before the error.
+			param($Command, [hashtable]$Parameters)
+			$rows = New-Object -TypeName System.Collections.ArrayList
+			$failure = $null
+			$warned = @()
+			try { & $Command @Parameters -AcceptDisclaimer -WarningVariable warned -WarningAction SilentlyContinue | ForEach-Object { [void]$rows.Add($_) } }
+			catch { $failure = $_.Exception.Message }
+			return [PSCustomObject]@{ Rows = $rows.ToArray(); Warnings = @($warned | ForEach-Object { "$_" }); Failure = $failure }
+		}
+	}
+
+	BeforeEach {
+		$global:SampleState.Service = $readable
+		$global:SampleState.Missing = ''
+		$global:SampleState.Denied = ''
+	}
+
+	AfterAll {
+		Remove-Variable -Name SampleSearch, SampleState, SampleSecurity -Scope Global -ErrorAction SilentlyContinue
+	}
+
+	It 'warns about a template it was denied, and fails only when asked' {
+		$default = Get-Outcome -Command $templateReport -Parameters @{}
+		$default.Failure | Should -BeNullOrEmpty
+		$default.Warnings | Should -Be 'Could not read the permissions on template Locked.'
+		@($default.Rows.TemplateName | Select-Object -Unique) | Should -Be 'WebServer'
+
+		$strict = Get-Outcome -Command $templateReport -Parameters @{ FailOnIncomplete = $true }
+		$strict.Failure | Should -Be 'The report is incomplete. Skipped: Locked'
+		$strict.Rows.Count | Should -Be $default.Rows.Count
+	}
+
+	It 'does not fail for a denied template that was not asked for' {
+		$outcome = Get-Outcome -Command $templateReport -Parameters @{ FailOnIncomplete = $true; TemplateName = 'Web*' }
+		$outcome.Failure | Should -BeNullOrEmpty
+		$outcome.Rows.Count | Should -BeGreaterThan 0
+	}
+
+	It 'fails even when errors are silenced' {
+		{ & $templateReport -FailOnIncomplete -AcceptDisclaimer -ErrorAction SilentlyContinue -WarningAction SilentlyContinue } | Should -Throw 'The report is incomplete*'
+	}
+
+	It 'warns about a PKI container it was denied, and fails only when asked' {
+		$global:SampleState.Denied = 'CN=KRA,*'
+		$default = Get-Outcome -Command $caReport -Parameters @{ Target = 'PKIObject' }
+		$default.Failure | Should -BeNullOrEmpty
+		($default.Warnings -join "`n") | Should -Match 'Could not read CN=KRA,.*Access is denied'
+		$default.Rows.Count | Should -BeGreaterThan 0
+
+		$strict = Get-Outcome -Command $caReport -Parameters @{ Target = 'PKIObject'; FailOnIncomplete = $true }
+		$strict.Failure | Should -Match '^The report is incomplete\. Skipped: CN=KRA,'
+		$strict.Rows.Count | Should -Be $default.Rows.Count
+	}
+
+	It 'does not count a PKI container that does not exist' {
+		$global:SampleState.Missing = 'CN=KRA,*'
+		$outcome = Get-Outcome -Command $caReport -Parameters @{ Target = 'PKIObject'; FailOnIncomplete = $true }
+		$outcome.Failure | Should -BeNullOrEmpty
+		$outcome.Warnings.Count | Should -Be 0
+	}
+
+	It 'carries on after an enrollment service with permissions it was denied' {
+		$global:SampleState.Service = $denied
+		$default = Get-Outcome -Command $caReport -Parameters @{ Target = 'PKIObject' }
+		$default.Failure | Should -BeNullOrEmpty
+		($default.Warnings -join "`n") | Should -Match 'Could not read the permissions on CN=Locked,DC=lab'
+		$default.Rows.Count | Should -BeGreaterThan 0
+		(Get-Outcome -Command $caReport -Parameters @{ Target = 'PKIObject'; FailOnIncomplete = $true }).Failure | Should -Be 'The report is incomplete. Skipped: CN=Locked,DC=lab'
+	}
+
+	It 'warns about a CA it can''t reach, and fails only when asked' {
+		$default = Get-Outcome -Command $caReport -Parameters @{ CAConfig = 'ca01.invalid\Lab CA' }
+		$default.Failure | Should -BeNullOrEmpty
+		$default.Warnings[0] | Should -Match '^Could not read the permissions on ca01\.invalid\\Lab CA: \S'
+		$default.Warnings[-1] | Should -Be 'Skipped: ca01.invalid\Lab CA'
+		@($default.Rows.ObjectType | Select-Object -Unique) | Should -Be 'PKIObject'
+
+		$strict = Get-Outcome -Command $caReport -Parameters @{ CAConfig = 'ca01.invalid\Lab CA'; FailOnIncomplete = $true }
+		$strict.Failure | Should -Be 'The report is incomplete. Skipped: ca01.invalid\Lab CA'
+		$strict.Rows.Count | Should -Be $default.Rows.Count
+	}
+
+	It 'counts local administrators it was not allowed to list' {
+		$outcome = Get-Outcome -Command $noAdministrators -Parameters @{ CAConfig = 'ca01.lab\Lab CA'; Target = 'CA'; FailOnIncomplete = $true }
+		$outcome.Failure | Should -Be 'The report is incomplete. Skipped: Local Administrators on ca01.lab'
+		$outcome.Rows.Right | Should -Be 'ManageCA'
+	}
+}
+
+Describe 'Incomplete CA database reports (<Source>)' -ForEach @(
+	@{ Source = 'module' }
+	@{ Source = 'standalone' }
+) {
+	BeforeAll {
+		# One CA answers with no certificates and the other can't be reached.
+		$stubs = @{
+			'Get-ConfigurationNamingContext' = 'function Get-ConfigurationNamingContext { ''CN=Configuration,DC=lab'' }'
+			'Get-CertificateTemplatesFromAD' = 'function Get-CertificateTemplatesFromAD { param($ConfigContext) return @{}, @{} }'
+			'Get-EnrollmentServicesFromAD'   = 'function Get-EnrollmentServicesFromAD { param($ConfigContext) [PSCustomObject]@{ Cn = ''Good CA''; DisplayName = ''Good CA''; DnsHostName = ''ca01.lab''; Templates = [string[]]@(''WebServer'') } }'
+			'Get-EnterpriseCAConfigStrings'  = 'function Get-EnterpriseCAConfigStrings { return , $global:SampleConfigs }'
+			'Invoke-CaViewPage'              = 'function Invoke-CaViewPage { param($ConfigString, $CountTable, $RequestCursor, $PageSize, $NotAfterMax) if ($ConfigString -like ''ca02*'') { throw ''The RPC server is unavailable.'' } [PSCustomObject]@{ RowsRead = 0; LastRequestId = 0 } }'
+		}
+		$text = Set-FunctionStub -Text (Get-CommandText -Command 'Get-CATemplateDetails' -Source $Source) -Stubs $stubs
+		$details = New-TestCommand -Text $text -Source $Source -Name 'details'
+
+		$stubs = @{
+			'Get-TemplateDirectory'   = 'function Get-TemplateDirectory { if ($global:SampleDirectory) { return New-TemplateDirectory -Templates @() } }'
+			'Remove-ComObject'        = 'function Remove-ComObject { param($Object) }'
+			'Invoke-CertificatePage'  = 'function Invoke-CertificatePage { param($ConfigString, $RequestCursor, $TemplateKey, $Filter) if ($ConfigString -like ''ca02*'') { throw ''Access is denied.'' } [PSCustomObject]@{ Rows = @(@{ RequestID = 7; CommonName = ''web01''; Template = ''WebServer'' }); LastRequestId = 7 } }'
+		}
+		$text = Set-FunctionStub -Text (Get-CommandText -Command 'Get-IssuedCertificate' -Source $Source) -Stubs $stubs
+		# The CA database class is only on computers with the CA tools.
+		$probe = 'New-Object -ComObject CertificateAuthority.View'
+		$text.Contains("`$probe = $probe") | Should -BeTrue
+		$text = $text.Replace("`$probe = $probe", '$probe = $null')
+		# The rows here have only the columns that matter.
+		$text = $text.Replace('Set-StrictMode -Version Latest', 'Set-StrictMode -Version 1.0')
+		$issued = New-TestCommand -Text $text -Source $Source -Name 'issued'
+	}
+
+	BeforeEach {
+		$global:SampleConfigs = @('ca01.lab\Good CA', 'ca02.lab\Bad CA')
+		$global:SampleDirectory = $true
+	}
+
+	AfterAll {
+		Remove-Variable -Name SampleConfigs, SampleDirectory -Scope Global -ErrorAction SilentlyContinue
+	}
+
+	It 'Get-CATemplateDetails warns about a CA it can''t reach' {
+		$rows = @(& $details -CAConfig All -AcceptDisclaimer -WarningVariable warned -WarningAction SilentlyContinue)
+		$rows.CertificationAuthority | Should -Be 'Good CA'
+		"$($warned[0])" | Should -Be 'Skipping CA ca02.lab\Bad CA: The RPC server is unavailable.'
+	}
+
+	It 'Get-CATemplateDetails still writes the export before it fails' {
+		$file = Join-Path -Path $TestDrive -ChildPath 'details.csv'
+		{ & $details -CAConfig All -FailOnIncomplete -ExportPath $file -AcceptDisclaimer -WarningAction SilentlyContinue 6> $null } | Should -Throw 'The report is incomplete. Skipped: ca02.lab\Bad CA'
+		@(Import-Csv -Path $file).CertificationAuthority | Should -Be 'Good CA'
+	}
+
+	It 'Get-CATemplateDetails does not fail when every CA answered' {
+		$global:SampleConfigs = @('ca01.lab\Good CA')
+		@(& $details -CAConfig All -FailOnIncomplete -AcceptDisclaimer).Count | Should -Be 1
+	}
+
+	It 'Get-IssuedCertificate warns about a CA that refuses it, and fails only when asked' {
+		$rows = @(& $issued -CAConfig $global:SampleConfigs -AcceptDisclaimer -WarningVariable warned -WarningAction SilentlyContinue)
+		$rows.CommonName | Should -Be 'web01'
+		"$($warned[0])" | Should -Be 'Skipping CA ca02.lab\Bad CA: Access is denied.'
+		{ & $issued -CAConfig $global:SampleConfigs -FailOnIncomplete -AcceptDisclaimer -WarningAction SilentlyContinue } | Should -Throw 'The report is incomplete. Skipped: ca02.lab\Bad CA'
+		@(& $issued -CAConfig 'ca01.lab\Good CA' -FailOnIncomplete -AcceptDisclaimer).Count | Should -Be 1
+	}
+
+	It 'Get-IssuedCertificate fails without template names only when it filters on a template' {
+		$global:SampleDirectory = $false
+		@(& $issued -CAConfig 'ca01.lab\Good CA' -FailOnIncomplete -AcceptDisclaimer).Count | Should -Be 1
+		{ & $issued -CAConfig 'ca01.lab\Good CA' -Template 'WebServer' -FailOnIncomplete -AcceptDisclaimer } | Should -Throw 'The report is incomplete. Skipped: Template names in Active Directory'
 	}
 }

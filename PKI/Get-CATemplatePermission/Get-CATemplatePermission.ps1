@@ -53,6 +53,10 @@
 	The domain controller to read Active Directory from. By default the script uses any domain controller in
 	the current domain.
 
+.PARAMETER FailOnIncomplete
+	End with an error when the permissions on a template could not be read. Without it the script warns and
+	carries on. What could be read is still returned before the error.
+
 .PARAMETER AcceptDisclaimer
 	Skips the disclaimer prompt so the script can run unattended.
 
@@ -102,6 +106,8 @@ param(
 	[switch]$ExcludePrivileged,
 
 	[string]$Server,
+
+	[switch]$FailOnIncomplete,
 
 	[switch]$AcceptDisclaimer
 )
@@ -713,6 +719,7 @@ end
 		throw "Could not read the certificate templates from Active Directory: $($_.Exception.Message)"
 	}
 
+	$skipped = [System.Collections.Generic.List[string]]::new()
 	foreach ($template in $templates)
 	{
 		if (-not (Test-TemplateMatch -Template $template -Pattern $patterns)) { continue }
@@ -721,6 +728,7 @@ end
 		if ($null -eq $template.SecurityDescriptor)
 		{
 			Write-Warning "Could not read the permissions on template $($template.Name)."
+			$skipped.Add($template.Name)
 			continue
 		}
 		$rowParams = @{
@@ -730,4 +738,6 @@ end
 		}
 		ConvertTo-TemplatePermissionRow @rowParams | Where-Object { -not ($ExcludePrivileged -and $_.PrincipalCategory -eq 'Privileged') }
 	}
+
+	if ($FailOnIncomplete -and $skipped.Count -gt 0) { throw "The report is incomplete. Skipped: $($skipped -join ', ')" }
 }

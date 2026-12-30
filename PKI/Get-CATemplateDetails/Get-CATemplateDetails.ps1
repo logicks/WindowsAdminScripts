@@ -87,6 +87,10 @@
 	Also lists the templates in AD that the CA doesn't publish and has no valid certificates
 	from. With this every template in AD has a row for each CA. Can't be used with -IssuedOnly.
 
+.PARAMETER FailOnIncomplete
+	End with an error when a CA could not be queried. Without it the script warns and carries on. The export
+	file is still written, and the rows are still returned, before the error.
+
 .PARAMETER AcceptDisclaimer
 	Skips the disclaimer prompt so the script can run unattended.
 
@@ -187,6 +191,9 @@ param(
 
 	[Parameter()]
 	[switch]$IncludeUnpublished,
+
+	[Parameter()]
+	[switch]$FailOnIncomplete,
 
 	[Parameter()]
 	[switch]$AcceptDisclaimer
@@ -1265,5 +1272,7 @@ if (-not $ExportPath -or $PassThru)
 {
 	$output
 }
+
+if ($FailOnIncomplete -and $failedCAs.Count -gt 0) { throw "The report is incomplete. Skipped: $($failedCAs -join ', ')" }
 
 #endregion

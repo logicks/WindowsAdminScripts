@@ -32,7 +32,7 @@ A few things to know about the results:
 - Status is Valid, Expired or Revoked. DaysLeft is negative for expired certificates.
 - `-IncludeCertificate` also reads the certificate itself. That adds the DNS names from the subject alternative name, the signature algorithm and the certificate object. It reads a lot more data, so filter as much as you can.
 
-If a CA can't be reached, the script warns and carries on with the others. A summary at the end lists any CAs it skipped.
+If a CA can't be reached, the script warns and carries on with the others. A summary at the end lists any CAs it skipped. Add `-FailOnIncomplete` to end with an error instead, for example in a scheduled task. The certificates from the other CAs still come out first. With `-Template`, it also ends with an error when the template names can't be read from AD, because certificates could be missed.
 
 The console shows a short table with the common name, requester, template, expiry date, days left, status and CA. Every other property is still on the objects. Use `Format-List *` or `Select-Object` to see them all.
 
