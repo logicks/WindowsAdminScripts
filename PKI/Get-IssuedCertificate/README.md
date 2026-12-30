@@ -97,4 +97,7 @@ The rows from [Get-CATemplateDetails.ps1](../Get-CATemplateDetails) name the CA 
 .\Get-IssuedCertificate.ps1 -CAConfig All -IncludeRevoked -IncludeExpired |
     Where-Object { $_.Status -eq 'Revoked' } |
     Format-Table -Property CommonName, RevokedWhen, RevocationReason
+
+# In a scheduled task: end with an error if a CA could not be read
+.\Get-IssuedCertificate.ps1 -CAConfig All -ExpiresWithinDays 30 -FailOnIncomplete -AcceptDisclaimer
 ```

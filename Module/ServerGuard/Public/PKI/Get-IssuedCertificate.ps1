@@ -112,6 +112,11 @@
 		Group-Object -Property TemplateDisplayName | Sort-Object -Property Count -Descending
 	Counts the certificates issued in the last year by template, including ones that have since expired.
 
+.EXAMPLE
+	.\Get-IssuedCertificate.ps1 -CAConfig All -ExpiresWithinDays 30 -FailOnIncomplete -AcceptDisclaimer
+	Lists the certificates that expire in the next 30 days and ends with an error if a CA could not be read, for
+	use in a scheduled task.
+
 .NOTES
 	Requires the Read or Issue and Manage Certificates permission on each CA. Provided as a sample, as is and
 	without warranty. It is not supported by Microsoft. Use it at your own risk and test it thoroughly in a

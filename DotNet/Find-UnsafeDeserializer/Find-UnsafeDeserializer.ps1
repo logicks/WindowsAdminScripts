@@ -7,8 +7,8 @@
 
 .DESCRIPTION
 	Some .NET serializers create any type named in the data they read. If an attacker can send that data, they can
-	often run code on the server. Microsoft marks these serializers as dangerous and has removed BinaryFormatter from
-	.NET 9. This script reads the metadata of every assembly under the folders you give and reports the ones that
+	often run code on the server. Microsoft marks these serializers as dangerous and has removed BinaryFormatter
+	from .NET 9. This script reads the metadata of every assembly under the folders you give and reports the ones that
 	reference these types. It never loads or runs the assemblies. Nothing is changed.
 
 	What it looks for:

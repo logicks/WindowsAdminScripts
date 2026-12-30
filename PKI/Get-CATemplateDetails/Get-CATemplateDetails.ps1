@@ -145,6 +145,14 @@
 	.\Get-CATemplateDetails.ps1 -CAConfig All | Format-Table -Property TemplateName, Permissions -Wrap
 	Shows which security principals have access to each template and their AD rights.
 
+.EXAMPLE
+	.\Get-CATemplateDetails.ps1 -CAConfig All | Where-Object { $_.Published -and $null -eq $_.Issued }
+	Lists the published templates of CAs that could not be queried. Their count is not known.
+
+.EXAMPLE
+	.\Get-CATemplateDetails.ps1 -CAConfig All -ExportPath C:\Reports\ca-templates.csv -FailOnIncomplete -AcceptDisclaimer
+	Exports the report and ends with an error if anything could not be read, for use in a scheduled task.
+
 .NOTES
 	Requires read access to the CA database and the Active Directory Certificate Templates
 	container. Provided as a sample, as is and without warranty. It is not supported by

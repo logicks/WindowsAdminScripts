@@ -40,7 +40,8 @@ The console shows a short table with the template, CA, whether it is published, 
 
 ## Requirements
 
-- Windows PowerShell 5.1 or PowerShell 7 on Windows.
+- Windows PowerShell 5.1 or PowerShell 7 on Windows, on a domain-joined machine.
+- A CA server, or a machine with the Certification Authority Tools from RSAT. They provide the COM objects the script uses to read the CA. On a server, install them with `Install-WindowsFeature RSAT-ADCS-Mgmt`. On Windows 10 or 11, use `Add-WindowsCapability -Online -Name Rsat.CertificateServices.Tools~~~~0.0.1.0`.
 - The Read or Issue and Manage Certificates permission on each CA, so the script can read the CA database. Local administrators on the CA have it by default.
 - Read access to the Public Key Services container in the AD configuration partition. Authenticated users have this by default.
 - `-CAConfig Prompt` uses Out-GridView, so it needs a machine with a desktop. It doesn't work on Server Core.
@@ -69,4 +70,10 @@ The console shows a short table with the template, CA, whether it is published, 
 
 # Who can enroll in each template
 .\Get-CATemplateDetails.ps1 -CAConfig All | Format-Table -Property TemplateName, Permissions -Wrap
+
+# Published templates of CAs that could not be queried, so their count is not known
+.\Get-CATemplateDetails.ps1 -CAConfig All | Where-Object { $_.Published -and $null -eq $_.Issued }
+
+# In a scheduled task: end with an error if anything could not be read
+.\Get-CATemplateDetails.ps1 -CAConfig All -ExportPath C:\Reports\ca-templates.csv -FailOnIncomplete -AcceptDisclaimer
 ```

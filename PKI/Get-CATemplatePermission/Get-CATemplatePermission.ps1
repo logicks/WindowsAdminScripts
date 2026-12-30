@@ -84,6 +84,11 @@
 	.\Get-CATemplatePermission.ps1 | Export-Csv -Path C:\Reports\template-permissions.csv -NoTypeInformation
 	Saves the full report to a CSV file.
 
+.EXAMPLE
+	.\Get-CATemplatePermission.ps1 -FailOnIncomplete -AcceptDisclaimer
+	Reports on every template and ends with an error if any permissions could not be read, for use in a scheduled
+	task.
+
 .NOTES
 	Provided as a sample, as is and without warranty. It is not supported by Microsoft. Use it
 	at your own risk and test it thoroughly in a non-production environment first.

@@ -34,6 +34,7 @@ An object that your account isn't allowed to see at all looks the same as one th
 ## Requirements
 
 - Windows PowerShell 5.1 or PowerShell 7 on Windows, on a domain joined machine.
+- For the permissions on the CAs, a CA server or a machine with the Certification Authority Tools from RSAT. They provide the COM objects the script uses to read the CA. On a server, install them with `Install-WindowsFeature RSAT-ADCS-Mgmt`. On Windows 10 or 11, use `Add-WindowsCapability -Online -Name Rsat.CertificateServices.Tools~~~~0.0.1.0`. `-Target PKIObject` doesn't need them.
 - Read access to the Public Key Services container in the AD configuration partition. Authenticated users have this by default.
 - Rights to read the CA configuration. Local administrators on the CA have them. If the CA refuses, the script tries the remote registry, which needs the Remote Registry service on the CA.
 - Rights to list the local Administrators group on each CA host.
@@ -59,4 +60,7 @@ An object that your account isn't allowed to see at all looks the same as one th
 
 # Save the full report
 .\Get-CAPermissionReport.ps1 -CAConfig All | Export-Csv -Path C:\Reports\ca-permissions.csv -NoTypeInformation
+
+# In a scheduled task: end with an error if anything could not be read
+.\Get-CAPermissionReport.ps1 -CAConfig All -FailOnIncomplete -AcceptDisclaimer
 ```

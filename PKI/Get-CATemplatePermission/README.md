@@ -63,4 +63,7 @@ An object that your account isn't allowed to see at all looks the same as one th
 
 # Save the full report
 .\Get-CATemplatePermission.ps1 | Export-Csv -Path C:\Reports\template-permissions.csv -NoTypeInformation
+
+# In a scheduled task: end with an error if any permissions could not be read
+.\Get-CATemplatePermission.ps1 -FailOnIncomplete -AcceptDisclaimer
 ```
