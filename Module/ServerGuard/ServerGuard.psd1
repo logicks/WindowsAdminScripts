@@ -1,6 +1,6 @@
 @{
 	RootModule           = 'ServerGuard.psm1'
-	ModuleVersion        = '0.1.0'
+	ModuleVersion        = '0.2.0'
 	GUID                 = 'ab8bf15d-2429-471e-99a2-ff9391792598'
 	Author               = 'Norman Drews'
 	Copyright            = '(c) Norman Drews. MIT License.'
