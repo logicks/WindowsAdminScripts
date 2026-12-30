@@ -31,6 +31,9 @@
 	name. The rows from Get-CATemplateDetails.ps1 carry the CA, its computer name and the template, so they can
 	be piped in to list the certificates behind each row.
 
+	The console shows a short table with the common name, requester, template, expiry date, days left, status and
+	CA. Every other property is still on the objects.
+
 	Output properties:
 		CertificationAuthority, ComputerName, ConfigString, RequestID, SerialNumber, Thumbprint, CommonName,
 		RequesterName, TemplateName, TemplateDisplayName, TemplateOID, NotBefore, NotAfter, DaysLeft, Status,
@@ -75,6 +78,11 @@
 	Also read the certificate itself from the CA. Adds the DNS names from the subject alternative name, the
 	signature algorithm and the X509Certificate2 object. This reads much more data, so filter as much as you can.
 
+.PARAMETER FailOnIncomplete
+	End with an error when something could not be read: a CA, a certificate that -IncludeCertificate asked for, or
+	the template names in Active Directory when a template filter is used, from -Template or the pipeline. Without
+	it the script warns and carries on. The certificates that were found are still returned before the error.
+
 .PARAMETER AcceptDisclaimer
 	Skips the disclaimer prompt so the script can run unattended.
 
@@ -106,6 +114,11 @@
 	.\Get-IssuedCertificate.ps1 -CAConfig All -IncludeExpired -IssuedAfter (Get-Date).AddYears(-1) |
 		Group-Object -Property TemplateDisplayName | Sort-Object -Property Count -Descending
 	Counts the certificates issued in the last year by template, including ones that have since expired.
+
+.EXAMPLE
+	.\Get-IssuedCertificate.ps1 -CAConfig All -ExpiresWithinDays 30 -FailOnIncomplete -AcceptDisclaimer
+	Lists the certificates that expire in the next 30 days and ends with an error if a CA could not be read, for
+	use in a scheduled task.
 
 .NOTES
 	Requires the Read or Issue and Manage Certificates permission on each CA. Provided as a sample, as is and
@@ -151,6 +164,9 @@ param(
 
 	[Parameter()]
 	[switch]$IncludeCertificate,
+
+	[Parameter()]
+	[switch]$FailOnIncomplete,
 
 	[Parameter()]
 	[switch]$AcceptDisclaimer,
@@ -204,6 +220,34 @@ MERCHANTABILITY AND/OR FITNESS FOR A PARTICULAR PURPOSE.
 	return $true
 }
 
+function Get-SingleCAConfigString
+{
+	# The config string of one CA, picked with a CertificateAuthority.Config constant (0 default, 1 prompt, 3 local,
+	# 4 local with its service running).
+	param([int]$Constant)
+	if ($Constant -eq 4)
+	{
+		# GetConfig only says "No more data is available" when the service is stopped, so check it here.
+		$service = $null
+		try { $service = Get-Service -Name CertSvc -ErrorAction Stop }
+		catch
+		{
+			if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*')
+			{
+				throw 'The CertSvc service is not installed on this computer, so it has no local CA'
+			}
+			Write-Verbose "Could not check the CertSvc service: $($_.Exception.Message)"
+		}
+		if ($null -ne $service -and [string]$service.Status -ne 'Running')
+		{
+			throw "The CertSvc service on this computer is not running. Its status is $($service.Status)"
+		}
+	}
+	$certConfig = New-Object -ComObject CertificateAuthority.Config
+	try { return [string]$certConfig.GetConfig($Constant) }
+	finally { $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($certConfig) }
+}
+
 function Register-OutputFormat
 {
 	# Makes sure PowerShell knows the table view for an output type. The module loads its views from the Formats
@@ -243,6 +287,7 @@ $OutputFormats = @{
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>CommonName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>RequesterName</Label></TableColumnHeader>
                     <TableColumnHeader><Label>TemplateDisplayName</Label></TableColumnHeader>
                     <TableColumnHeader><Label>NotAfter</Label></TableColumnHeader>
                     <TableColumnHeader><Label>DaysLeft</Label></TableColumnHeader>
@@ -254,6 +299,7 @@ $OutputFormats = @{
                         <Wrap/>
                         <TableColumnItems>
                             <TableColumnItem><PropertyName>CommonName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>RequesterName</PropertyName></TableColumnItem>
                             <TableColumnItem><PropertyName>TemplateDisplayName</PropertyName></TableColumnItem>
                             <TableColumnItem><PropertyName>NotAfter</PropertyName></TableColumnItem>
                             <TableColumnItem><PropertyName>DaysLeft</PropertyName></TableColumnItem>
@@ -506,15 +552,7 @@ $OutputFormats = @{
 		}
 		if ($CAConfigMap.ContainsKey($Value))
 		{
-			$certConfig = New-Object -ComObject CertificateAuthority.Config
-			try
-			{
-				return , @([string]$certConfig.GetConfig($CAConfigMap[$Value]))
-			}
-			finally
-			{
-				Remove-ComObject -Object $certConfig
-			}
+			return , @(Get-SingleCAConfigString -Constant $CAConfigMap[$Value])
 		}
 		if ($Value -notmatch '^[^\\]+\\.+$')
 		{
@@ -702,26 +740,25 @@ $OutputFormats = @{
 			$cert = $null
 			$dnsNames = $null
 			$signature = $null
-			if ($Values['RawCertificate'])
+			try
 			{
-				try
+				if (-not $Values['RawCertificate']) { throw 'The CA returned no certificate.' }
+				$bytes = [Convert]::FromBase64String(([string]$Values['RawCertificate'] -replace '-----[^-]+-----', '' -replace '\s', ''))
+				$cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$bytes)
+				$signature = $cert.SignatureAlgorithm.FriendlyName
+				$san = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
+				if ($null -ne $san)
 				{
-					$bytes = [Convert]::FromBase64String(([string]$Values['RawCertificate'] -replace '-----[^-]+-----', '' -replace '\s', ''))
-					$cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$bytes)
-					$signature = $cert.SignatureAlgorithm.FriendlyName
-					$san = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' } | Select-Object -First 1
-					if ($null -ne $san)
-					{
-						# Format(false) gives "DNS Name=a, DNS Name=b" on English Windows. Only DNS entries are kept.
-						$dnsNames = @(([string]$san.Format($false)) -split ',\s*' |
-								Where-Object { $_ -match '^\s*DNS[^=:]*[=:]\s*(.+)$' } |
-								ForEach-Object { $Matches[1].Trim() })
-					}
+					# Format(false) gives "DNS Name=a, DNS Name=b" on English Windows. Only DNS entries are kept.
+					$dnsNames = @(([string]$san.Format($false)) -split ',\s*' |
+							Where-Object { $_ -match '^\s*DNS[^=:]*[=:]\s*(.+)$' } |
+							ForEach-Object { $Matches[1].Trim() })
 				}
-				catch
-				{
-					Write-Warning ("Could not read the certificate for request {0} on {1}: {2}" -f $result.RequestID, $ConfigString, $_.Exception.Message)
-				}
+			}
+			catch
+			{
+				Write-Warning ("Could not read the certificate for request {0} on {1}: {2}" -f $result.RequestID, $ConfigString, $_.Exception.Message)
+				$unreadable[$ConfigString] = 1 + $unreadable[$ConfigString]
 			}
 			$result['DnsNames']           = $dnsNames
 			$result['SignatureAlgorithm'] = $signature
@@ -736,7 +773,7 @@ $OutputFormats = @{
 	# Short default table in the console. Every property is still there for Select-Object and Format-List *.
 	$typeDataParams = @{
 		TypeName                  = $OutputTypeName
-		DefaultDisplayPropertySet = @('CommonName', 'TemplateDisplayName', 'NotAfter', 'DaysLeft', 'Status', 'CertificationAuthority')
+		DefaultDisplayPropertySet = @('CommonName', 'RequesterName', 'TemplateDisplayName', 'NotAfter', 'DaysLeft', 'Status', 'CertificationAuthority')
 		Force                     = $true
 	}
 	Update-TypeData @typeDataParams
@@ -767,6 +804,9 @@ $OutputFormats = @{
 	$templateDirectory = Get-TemplateDirectory
 
 	$failedCAs   = [System.Collections.Generic.List[string]]::new()
+	$skipped     = [System.Collections.Generic.List[string]]::new()
+	# How many certificates could not be read on each CA, with -IncludeCertificate
+	$unreadable  = [ordered]@{}
 	# RequestIDs already returned per CA, so a certificate that matches two template keys is only returned once
 	$seenByCA    = @{}
 	$resultCount = 0
@@ -788,6 +828,13 @@ process
 	$wantNoTemplate = $false
 	$templateValues = @($Template | Where-Object { $_ })
 	if ($templateValues.Count -eq 0 -and $PipelineTemplateOID) { $templateValues = @($PipelineTemplateOID) }
+	# The CA stores some templates by name and others by OID. Without AD only the value given can be matched, so
+	# certificates can be missed. Certificates without a template don't need a lookup.
+	$needsLookup = @($templateValues | Where-Object { $_ -ne $NoTemplateKey }).Count -gt 0
+	if ($needsLookup -and $null -eq $templateDirectory -and $skipped.Count -eq 0)
+	{
+		$skipped.Add('Template names in Active Directory')
+	}
 	foreach ($value in $templateValues)
 	{
 		if ($value -eq $NoTemplateKey) { $wantNoTemplate = $true; continue }
@@ -820,7 +867,9 @@ process
 		catch
 		{
 			Write-Warning ("Skipping CA {0}: {1}" -f $value, $_.Exception.Message)
-			if (-not $failedCAs.Contains($value)) { $failedCAs.Add($value) }
+			# LocalActive on its own doesn't say what is wrong, so the reason goes with it
+			$failed = if ($value -eq 'LocalActive') { "$value ($($_.Exception.Message))" } else { $value }
+			if (-not $failedCAs.Contains($failed)) { $failedCAs.Add($failed) }
 		}
 	}
 
@@ -902,5 +951,11 @@ end
 	if ($resultCount -eq 0)
 	{
 		Write-Warning 'No matching certificates were found.'
+	}
+	if ($FailOnIncomplete)
+	{
+		$skipped.AddRange($failedCAs)
+		foreach ($ca in $unreadable.Keys) { $skipped.Add("$($unreadable[$ca]) certificate(s) on $ca") }
+		if ($skipped.Count -gt 0) { throw "The report is incomplete. Skipped: $($skipped -join ', ')" }
 	}
 }

@@ -4,6 +4,26 @@ BeforeAll {
 	Import-Module -Name (Join-Path -Path $PSScriptRoot -ChildPath '..\ServerGuard\ServerGuard.psd1') -Force -DisableNameChecking
 }
 
+Describe 'Command help' {
+	It 'has a synopsis, examples and a description for every parameter' {
+		# A help line that starts with a word like .NET is taken for a keyword, and then all of the help is dropped.
+		$public = Join-Path -Path $PSScriptRoot -ChildPath '..\ServerGuard\Public'
+		$problems = foreach ($file in (Get-ChildItem -Path $public -Filter '*.ps1' -File -Recurse))
+		{
+			$ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$null)
+			$help = $ast.GetHelpContent()
+			if ($null -eq $help -or -not $help.Synopsis -or $help.Examples.Count -eq 0) { "$($file.BaseName) has no help"; continue }
+			foreach ($parameter in $ast.ParamBlock.Parameters)
+			{
+				$name = $parameter.Name.VariablePath.UserPath
+				if ($parameter.Extent.Text -match 'DontShow') { continue }
+				if (-not $help.Parameters[$name.ToUpperInvariant()]) { "$($file.BaseName) -$name" }
+			}
+		}
+		$problems | Should -BeNullOrEmpty
+	}
+}
+
 Describe 'Invoke-Parallel' {
 	It 'returns the output in the order of the parameter sets' {
 		InModuleScope ServerGuard {

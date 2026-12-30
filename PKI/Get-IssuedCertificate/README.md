@@ -4,6 +4,18 @@ Lists certificates from the database of one or more Active Directory Certificate
 
 It returns one object per certificate, so you can sort, group or export the results with the usual PowerShell commands.
 
+## Filters
+
+| To list | Use |
+| --- | --- |
+| Certificates that expire within a number of days | `-ExpiresWithinDays 30` |
+| Certificates from a template | `-Template WebServer` (name, display name or OID) |
+| Certificates an account requested | `-Requester 'CONTOSO\svc-*'` |
+| Certificates for a name | `-CommonName '*.contoso.com'` |
+| Certificates issued since a date | `-IssuedAfter 2026-01-01` |
+
+You can combine them.
+
 ## How it works
 
 The script reads the CA database through the same interface that `certutil -view` uses. By default it only returns issued certificates that haven't expired yet. Add `-IncludeExpired` for expired certificates and `-IncludeRevoked` for revoked ones. Denied and pending requests are never returned.
@@ -20,9 +32,9 @@ A few things to know about the results:
 - Status is Valid, Expired or Revoked. DaysLeft is negative for expired certificates.
 - `-IncludeCertificate` also reads the certificate itself. That adds the DNS names from the subject alternative name, the signature algorithm and the certificate object. It reads a lot more data, so filter as much as you can.
 
-If a CA can't be reached, the script warns and carries on with the others. A summary at the end lists any CAs it skipped.
+If a CA can't be reached, the script warns and carries on with the others. A summary at the end lists any CAs it skipped. Add `-FailOnIncomplete` to end with an error instead, for example in a scheduled task. The certificates from the other CAs still come out first. It also ends with an error in two other cases: when you filter by template, with `-Template` or from the pipeline, and the template names can't be read from AD, because certificates could be missed; and when `-IncludeCertificate` can't read a certificate. With `-CAConfig LocalActive` the warning and the error say when the CertSvc service on this computer is stopped.
 
-The console shows a short table. Every other property is still on the objects. Use `Format-List *` or `Select-Object` to see them all.
+The console shows a short table with the common name, requester, template, expiry date, days left, status and CA. Every other property is still on the objects. Use `Format-List *` or `Select-Object` to see them all.
 
 ## Output properties
 
@@ -58,6 +70,9 @@ The rows from [Get-CATemplateDetails.ps1](../Get-CATemplateDetails) name the CA 
 # Certificates on the default CA that expire in the next 30 days
 .\Get-IssuedCertificate.ps1 -ExpiresWithinDays 30
 
+# Certificates from one template that expire in the next 60 days
+.\Get-IssuedCertificate.ps1 -Template WebServer -ExpiresWithinDays 60
+
 # Web server certificates on every enterprise CA that expire in the next 60 days, exported to CSV
 .\Get-IssuedCertificate.ps1 -CAConfig All -Template WebServer -ExpiresWithinDays 60 |
     Sort-Object -Property NotAfter |
@@ -82,4 +97,7 @@ The rows from [Get-CATemplateDetails.ps1](../Get-CATemplateDetails) name the CA 
 .\Get-IssuedCertificate.ps1 -CAConfig All -IncludeRevoked -IncludeExpired |
     Where-Object { $_.Status -eq 'Revoked' } |
     Format-Table -Property CommonName, RevokedWhen, RevocationReason
+
+# In a scheduled task: end with an error if a CA could not be read
+.\Get-IssuedCertificate.ps1 -CAConfig All -ExpiresWithinDays 30 -FailOnIncomplete -AcceptDisclaimer
 ```

@@ -19,7 +19,7 @@
 	  OutOfSupport      The channel gets no more patches. MissingCves still lists what the last patches fixed.
 	  Unknown           The version or its channel is not in the release data, or the product is .NET Framework.
 
-	.NET Framework is patched through Windows Update, so it is returned as Unknown with a note.
+	Windows Update patches .NET Framework, so it is returned as Unknown with a note.
 
 	The release data is read on the machine that runs the script. Use -ReleaseIndex with a saved copy of
 	releases-index.json, and the releases.json files it points to, for machines with no internet access.

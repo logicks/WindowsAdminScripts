@@ -7,6 +7,7 @@
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>CommonName</Label></TableColumnHeader>
+                    <TableColumnHeader><Label>RequesterName</Label></TableColumnHeader>
                     <TableColumnHeader><Label>TemplateDisplayName</Label></TableColumnHeader>
                     <TableColumnHeader><Label>NotAfter</Label></TableColumnHeader>
                     <TableColumnHeader><Label>DaysLeft</Label></TableColumnHeader>
@@ -18,6 +19,7 @@
                         <Wrap/>
                         <TableColumnItems>
                             <TableColumnItem><PropertyName>CommonName</PropertyName></TableColumnItem>
+                            <TableColumnItem><PropertyName>RequesterName</PropertyName></TableColumnItem>
                             <TableColumnItem><PropertyName>TemplateDisplayName</PropertyName></TableColumnItem>
                             <TableColumnItem><PropertyName>NotAfter</PropertyName></TableColumnItem>
                             <TableColumnItem><PropertyName>DaysLeft</PropertyName></TableColumnItem>

@@ -1,32 +1,42 @@
 <#
 .SYNOPSIS
-	Reports the count of valid issued certificates per template across one or more Certificate Authorities.
+	Lists the certificate templates each Certificate Authority publishes, with their settings and the number of
+	valid certificates issued from each one.
 
 .DESCRIPTION
 	Connects to one or more Active Directory Certificate Services (ADCS) Certificate Authorities,
-	queries the CA database for all issued, non-expired certificates, and counts them by
-	certificate template. Template details (display name, name, OID, flags, permissions) are
+	reads which templates each CA publishes, queries the CA database for all issued, non-expired
+	certificates, and counts them by certificate template. Template details (display name, name, OID, flags, permissions) are
 	read from Active Directory. Templates that no longer exist in AD are shown with a
 	TemplateDisplayName of <DELETED>. Certificates issued without a template, such as those from
 	a standalone CA, are grouped under a TemplateName of <NoTemplate>.
+
+	Each CA gets a row for every template it publishes, also when it has no valid certificates
+	(Issued is 0), and a row for every other template it has valid certificates from. Published
+	shows which is which. A template that was unpublished or deleted after it issued certificates
+	has Published set to False. Use -IncludeUnpublished to also list the templates in AD that the
+	CA doesn't publish, such as new custom templates, and -IssuedOnly to list only templates with
+	valid certificates.
 
 	One output object is emitted per template per CA, so the results can be filtered, sorted
 	or formatted by the caller. The console shows a short table by default. Pipe to
 	Format-List * or Select-Object * to see every property. Results can also be exported to
 	CSV or JSON.
 
-	If a CA can't be reached, the script warns, skips that CA and carries on with the rest.
+	If a CA can't be queried, for example because its service is stopped, the script warns and carries on with
+	the rest. The templates that CA publishes are still listed, because they come from Active Directory, but
+	Issued is empty for them. Templates it no longer publishes can't be listed, and -IssuedOnly lists nothing
+	for it.
 
 	The CA database is read in pages of 50,000 rows, and each page opens a new view. This keeps
 	every view short, so large databases don't run into the CA's view timeout.
 
 	Templates with the DoNotPersistInDB flag never reach the CA database, so their certificates
-	are never counted. Use -IncludeUnused to also list templates that a CA publishes but has no
-	valid certificates for.
+	are never counted.
 
 	Output properties:
 		TemplateDisplayName, TemplateName, OID, CertificationAuthority, ComputerName,
-		CAManagerApprovalRequired, Issued, EKU, ValidityPeriod, ValidityPeriodRaw,
+		Published, CAManagerApprovalRequired, Issued, EKU, ValidityPeriod, ValidityPeriodRaw,
 		RenewalPeriod, RenewalPeriodRaw, TemplateSchemaVersion, TemplateVersion (major.minor),
 		PublishAD, ReEnroll, ArchiveKey, ExportKey, SubjectName, NoRevoInCert, Supersedes,
 		Permissions
@@ -40,7 +50,8 @@
 	FullControl, Enroll, AutoEnroll). Deny entries are listed separately and start with "Deny".
 
 .PARAMETER CAConfig
-	Specifies which CA(s) to query. Accepts one of the following named values:
+	Specifies which CA(s) to query. Give a config string such as "CA01.contoso.com\Contoso Issuing CA", or one of
+	these values:
 
 		Default     - Default CA configured for the environment (CC_DEFAULTCONFIG = 0; default)
 		Local       - Local CA, succeeds even if the CA service is stopped (CC_LOCALCONFIG = 3)
@@ -69,20 +80,37 @@
 	Leaves out templates that no longer exist in Active Directory (rows whose
 	TemplateDisplayName is <DELETED>).
 
-.PARAMETER IncludeUnused
-	Also emits a row with Issued = 0 for each template a CA publishes that has no valid
-	certificates in that CA's database.
+.PARAMETER IssuedOnly
+	Lists only the templates that have valid certificates in the CA's database, and leaves out
+	published templates with none.
+
+.PARAMETER IncludeUnpublished
+	Also lists the templates in AD that the CA doesn't publish and has no valid certificates
+	from. With this every template in AD has a row for each CA. Can't be used with -IssuedOnly.
+
+.PARAMETER FailOnIncomplete
+	End with an error when a CA could not be queried, or when the permissions on a listed template could not be
+	read. Without it the script warns and carries on. The export file is still written, and the rows are still
+	returned, before the error.
 
 .PARAMETER AcceptDisclaimer
 	Skips the disclaimer prompt so the script can run unattended.
 
 .EXAMPLE
 	.\Get-CATemplateDetails.ps1
-	Queries the default CA and shows one row per template.
+	Lists the templates the default CA publishes and how many valid certificates each one has.
+
+.EXAMPLE
+	.\Get-CATemplateDetails.ps1 -CAConfig All -IncludeUnpublished | Where-Object { -not $_.Published }
+	Lists templates that exist in AD but aren't published on a CA.
 
 .EXAMPLE
 	.\Get-CATemplateDetails.ps1 -CAConfig All
 	Queries all enterprise CAs and outputs one row per template per CA.
+
+.EXAMPLE
+	.\Get-CATemplateDetails.ps1 -CAConfig 'CA01.contoso.com\Contoso Issuing CA'
+	Queries one CA by name.
 
 .EXAMPLE
 	.\Get-CATemplateDetails.ps1 -CAConfig All -ExportPath C:\Reports\ca-templates.csv
@@ -93,8 +121,8 @@
 	Prompts for CA selection, exports to CSV, and also returns objects to the pipeline.
 
 .EXAMPLE
-	.\Get-CATemplateDetails.ps1 -NotAfterMax (Get-Date).AddDays(90)
-	Returns only certificates that are currently valid and expire within the next 90 days.
+	.\Get-CATemplateDetails.ps1 -NotAfterMax (Get-Date).AddDays(90) -IssuedOnly
+	Counts only certificates that are currently valid and expire within the next 90 days.
 
 .EXAMPLE
 	.\Get-CATemplateDetails.ps1 -CAConfig All -ExcludeDeleted |
@@ -103,7 +131,7 @@
 	Queries all CAs, excludes deleted templates, and shows the 20 most-issued templates.
 
 .EXAMPLE
-	.\Get-CATemplateDetails.ps1 -CAConfig All -IncludeUnused | Where-Object { $_.Issued -eq 0 }
+	.\Get-CATemplateDetails.ps1 -CAConfig All | Where-Object { $_.Published -and $_.Issued -eq 0 }
 	Lists templates that are published on a CA but have no valid certificates.
 
 .EXAMPLE
@@ -113,6 +141,14 @@
 .EXAMPLE
 	.\Get-CATemplateDetails.ps1 -CAConfig All | Format-Table -Property TemplateName, Permissions -Wrap
 	Shows which security principals have access to each template and their AD rights.
+
+.EXAMPLE
+	.\Get-CATemplateDetails.ps1 -CAConfig All | Where-Object { $_.Published -and $null -eq $_.Issued }
+	Lists the published templates of CAs that could not be queried. Their count is not known.
+
+.EXAMPLE
+	.\Get-CATemplateDetails.ps1 -CAConfig All -ExportPath C:\Reports\ca-templates.csv -FailOnIncomplete -AcceptDisclaimer
+	Exports the report and ends with an error if anything could not be read, for use in a scheduled task.
 
 .NOTES
 	Requires read access to the CA database and the Active Directory Certificate Templates
@@ -141,7 +177,17 @@
 [CmdletBinding()]
 param(
 	[Parameter()]
-	[ValidateSet('Prompt', 'Local', 'LocalActive', 'Default', 'All')]
+	[ArgumentCompleter({
+			param($CommandName, $ParameterName, $WordToComplete)
+			@('Default', 'Local', 'LocalActive', 'Prompt', 'All') | Where-Object { $_ -like "$WordToComplete*" }
+		})]
+	[ValidateScript({
+			if ($_ -notin 'Default', 'Local', 'LocalActive', 'Prompt', 'All' -and $_ -notmatch '^[^\\]+\\[^\\]+$')
+			{
+				throw "'$_' is not a CA config string. Use the form 'server\CA name', or Default, Local, LocalActive, Prompt or All."
+			}
+			$true
+		})]
 	[string]$CAConfig = 'Default',
 
 	[Parameter()]
@@ -165,7 +211,13 @@ param(
 	[switch]$ExcludeDeleted,
 
 	[Parameter()]
-	[switch]$IncludeUnused,
+	[switch]$IssuedOnly,
+
+	[Parameter()]
+	[switch]$IncludeUnpublished,
+
+	[Parameter()]
+	[switch]$FailOnIncomplete,
 
 	[Parameter()]
 	[switch]$AcceptDisclaimer
@@ -173,6 +225,11 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ($IssuedOnly -and $IncludeUnpublished)
+{
+	throw '-IssuedOnly and -IncludeUnpublished ask for opposite things. Use one of them.'
+}
 
 if (-not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer))
 {
@@ -580,6 +637,17 @@ function Get-CertificateTemplatesFromAD
 			$nameFlags       = ConvertFrom-FlagBitmask -Value (Get-AdInt -Properties $props -Name 'msPKI-Certificate-Name-Flag') -Map $script:NameFlagMap
 			$generalFlags    = ConvertFrom-FlagBitmask -Value (Get-AdInt -Properties $props -Name 'flags') -Map $script:TemplateFlagMap
 
+			# Permissions stays $null when they can't be read. A template that grants no listed right has an empty string.
+			$permissions = $null
+			try
+			{
+				$permissions = ConvertFrom-TemplatePermissions -SecurityDescriptor (Get-AdValue -Properties $props -Name 'nTSecurityDescriptor')
+			}
+			catch
+			{
+				Write-Verbose ("Could not read the permissions on template {0}: {1}" -f (Get-AdValue -Properties $props -Name 'name'), $_.Exception.Message)
+			}
+
 			$template = [PSCustomObject]@{
 				IsDeleted                  = $false
 				Name                       = [string](Get-AdValue -Properties $props -Name 'name')
@@ -599,7 +667,7 @@ function Get-CertificateTemplatesFromAD
 				PrivateKeyFlags            = Join-FlagNames -Names $privateKeyFlags
 				GeneralFlags               = Join-FlagNames -Names $generalFlags
 				Supersedes                 = (Get-AdValues -Properties $props -Name 'msPKI-Supersede-Templates') -join '; '
-				Permissions                = ConvertFrom-TemplatePermissions -SecurityDescriptor (Get-AdValue -Properties $props -Name 'nTSecurityDescriptor')
+				Permissions                = $permissions
 			}
 			if ($template.OID) { $oidLookup[$template.OID] = $template }
 			$cnLookup[$template.Name] = $template
@@ -653,9 +721,10 @@ function Find-EnrollmentService
 			.SYNOPSIS
 				Finds the enrollment service object for a CA config string. AD can change some
 				characters in the object's cn, so the match goes by host name and the CA's display
-				name first, then display name alone, then cn.
+				name first, then display name alone, then cn. The only CA on the host is the last
+				resort, but not with ExactName, because the CA name could be mistyped.
 			#>
-	param([object[]]$Services, [string]$ComputerName, [string]$CAName)
+	param([object[]]$Services, [string]$ComputerName, [string]$CAName, [switch]$ExactName)
 
 	$shortHost = $ComputerName.Split('.')[0]
 	$sameHost = @($Services | Where-Object {
@@ -669,7 +738,7 @@ function Find-EnrollmentService
 	}
 	$match = @($sameHost | Where-Object { $_.Cn -eq $CAName })
 	if ($match.Count -eq 1) { return $match[0] }
-	if ($sameHost.Count -eq 1) { return $sameHost[0] }
+	if ($sameHost.Count -eq 1 -and -not $ExactName) { return $sameHost[0] }
 	return $null
 }
 
@@ -823,7 +892,8 @@ function New-OutputRow
 		[PSCustomObject]$Template,
 		[string]$CAName,
 		[string]$ComputerName,
-		[int]$Issued
+		[Nullable[int]]$Issued,
+		[Nullable[bool]]$Published
 	)
 
 	$hasFlags = -not $Template.IsDeleted -and $null -ne $Template.EnrollmentFlagList
@@ -835,6 +905,7 @@ function New-OutputRow
 		OID                        = $Template.OID
 		CertificationAuthority     = $CAName
 		ComputerName               = $ComputerName
+		Published                  = $Published
 		CAManagerApprovalRequired  = if ($hasFlags) { $Template.EnrollmentFlagList -contains 'CAManagerApproval' } else { $null }
 		Issued                     = $Issued
 		EKU                        = $Template.EKUs
@@ -856,6 +927,68 @@ function New-OutputRow
 	return $row
 }
 
+function Get-CATemplateRow
+{
+	<#
+			.SYNOPSIS
+				Builds the output rows for one CA: templates with valid certificates, then published
+				templates without any, then with IncludeUnpublished the rest of the templates in AD.
+				PublishedNames is $null when the CA has no enrollment service object in AD, and
+				Published is then $null too. The CA's Counts is $null when its database could not be
+				read. Issued is then $null for every row.
+			#>
+	param(
+		[PSCustomObject]$CA,
+		[AllowNull()]
+		[AllowEmptyCollection()]
+		[object[]]$PublishedNames,
+		[hashtable]$OidLookup,
+		[hashtable]$CnLookup,
+		[switch]$ExcludeDeleted,
+		[switch]$IssuedOnly,
+		[switch]$IncludeUnpublished
+	)
+
+	$isKnown   = $null -ne $PublishedNames
+	$published = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+	foreach ($name in $PublishedNames) { $null = $published.Add([string]$name) }
+	$seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+	$common = @{ CAName = $CA.CAName; ComputerName = $CA.ComputerName }
+	$counts = $CA.Counts
+	$noneIssued = 0
+	if ($null -eq $counts)
+	{
+		$counts = @{}
+		$noneIssued = $null
+	}
+
+	foreach ($key in $counts.Keys)
+	{
+		$template = Resolve-TemplateIdentifier -Identifier $key -OidLookup $OidLookup -CnLookup $CnLookup
+		$null = $seen.Add($template.Name)
+		if ($ExcludeDeleted -and $template.IsDeleted) { continue }
+		$isPublished = if ($isKnown) { $published.Contains($template.Name) } else { $null }
+		New-OutputRow -Template $template -Issued $counts[$key] -Published $isPublished @common
+	}
+	if ($IssuedOnly) { return }
+
+	foreach ($name in $published)
+	{
+		if (-not $seen.Add($name)) { continue }
+		$template = Resolve-TemplateIdentifier -Identifier $name -OidLookup $OidLookup -CnLookup $CnLookup
+		if ($ExcludeDeleted -and $template.IsDeleted) { continue }
+		New-OutputRow -Template $template -Issued $noneIssued -Published $true @common
+	}
+	if (-not $IncludeUnpublished) { return }
+
+	foreach ($name in $CnLookup.Keys)
+	{
+		if (-not $seen.Add($name)) { continue }
+		$isPublished = if ($isKnown) { $false } else { $null }
+		New-OutputRow -Template $CnLookup[$name] -Issued $noneIssued -Published $isPublished @common
+	}
+}
+
 #endregion
 
 #region --- Main ---
@@ -864,7 +997,7 @@ function New-OutputRow
 # Format-List * and the export.
 $typeDataParams = @{
 	TypeName                  = $OutputTypeName
-	DefaultDisplayPropertySet = @('TemplateDisplayName', 'CertificationAuthority', 'Issued', 'ValidityPeriod')
+	DefaultDisplayPropertySet = @('TemplateDisplayName', 'CertificationAuthority', 'Published', 'Issued', 'ValidityPeriod')
 	Force                     = $true
 }
 Update-TypeData @typeDataParams
@@ -874,12 +1007,8 @@ Write-Verbose 'Loading certificate templates from Active Directory...'
 $configContext = Get-ConfigurationNamingContext
 $oidLookup, $cnLookup = Get-CertificateTemplatesFromAD -ConfigContext $configContext
 
-$enrollmentServices = @()
-if ($IncludeUnused)
-{
-	Write-Verbose 'Loading published templates for each CA from Active Directory...'
-	$enrollmentServices = @(Get-EnrollmentServicesFromAD -ConfigContext $configContext)
-}
+Write-Verbose 'Loading published templates for each CA from Active Directory...'
+$enrollmentServices = @(Get-EnrollmentServicesFromAD -ConfigContext $configContext)
 
 # Step 2: Resolve CA config strings
 if ($CAConfig -eq 'All')
@@ -891,6 +1020,10 @@ if ($CAConfig -eq 'All')
 		Write-Warning 'No CAs found in the enterprise. Falling back to the default CA.'
 		$caConfigStrings = @(Get-SingleCAConfigString -Constant $CAConfigMap['Default'])
 	}
+}
+elseif ($CAConfig.Contains('\'))
+{
+	$caConfigStrings = @($CAConfig)
 }
 elseif ($CAConfig -eq 'Prompt')
 {
@@ -961,18 +1094,20 @@ foreach ($configString in $caConfigStrings)
 		} while ($page.RowsRead -eq $PageSize)
 
 		Write-Verbose ("{0}: {1} valid certificates" -f $configString, $totalRows)
-		$caResults.Add([PSCustomObject]@{
-				ConfigString = $configString
-				CAName       = $caName
-				ComputerName = $computerName
-				Counts       = $counts
-			})
 	}
 	catch
 	{
-		Write-Warning ("Skipping CA {0}: {1}" -f $configString, $_.Exception.Message)
+		Write-Warning ("Could not count the certificates on CA {0}, so Issued is empty for it: {1}" -f $configString, $_.Exception.Message)
 		$failedCAs.Add($configString)
+		# A count from only some of the pages would be wrong
+		$counts = $null
 	}
+	$caResults.Add([PSCustomObject]@{
+			ConfigString = $configString
+			CAName       = $caName
+			ComputerName = $computerName
+			Counts       = $counts
+		})
 }
 Write-Progress -Id 1 -Activity 'Querying CAs' -Completed
 
@@ -980,37 +1115,34 @@ Write-Progress -Id 1 -Activity 'Querying CAs' -Completed
 $output = [System.Collections.Generic.List[object]]::new()
 foreach ($ca in $caResults)
 {
-	$seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-
-	foreach ($key in $ca.Counts.Keys)
+	$enrollmentServiceParams = @{
+		Services     = $enrollmentServices
+		ComputerName = $ca.ComputerName
+		CAName       = $ca.CAName
+		ExactName    = $null -eq $ca.Counts
+	}
+	$service = Find-EnrollmentService @enrollmentServiceParams
+	$publishedNames = $null
+	if ($null -eq $service)
 	{
-		$tmpl = Resolve-TemplateIdentifier -Identifier $key -OidLookup $oidLookup -CnLookup $cnLookup
-		$null = $seen.Add($tmpl.Name)
-		if ($ExcludeDeleted -and $tmpl.IsDeleted) { continue }
-		$output.Add((New-OutputRow -Template $tmpl -CAName $ca.CAName -ComputerName $ca.ComputerName -Issued $ca.Counts[$key]))
+		$listed = if ($null -eq $ca.Counts) { '' } else { ' Only templates with valid certificates are listed for it, and Published is empty.' }
+		Write-Warning ("Could not find {0} in AD Enrollment Services, so the templates it publishes are not known.{1}" -f $ca.ConfigString, $listed)
+	}
+	else
+	{
+		$publishedNames = @($service.Templates)
 	}
 
-	if ($IncludeUnused)
-	{
-		$enrollmentServiceParams = @{
-			Services     = $enrollmentServices
-			ComputerName = $ca.ComputerName
-			CAName       = $ca.CAName
-		}
-		$service = Find-EnrollmentService @enrollmentServiceParams
-		if ($null -eq $service)
-		{
-			Write-Warning ("Could not find {0} in AD Enrollment Services, so its unused templates are not listed." -f $ca.ConfigString)
-			continue
-		}
-		foreach ($name in $service.Templates)
-		{
-			if ($seen.Contains($name)) { continue }
-			$tmpl = Resolve-TemplateIdentifier -Identifier $name -OidLookup $oidLookup -CnLookup $cnLookup
-			if ($ExcludeDeleted -and $tmpl.IsDeleted) { continue }
-			$output.Add((New-OutputRow -Template $tmpl -CAName $ca.CAName -ComputerName $ca.ComputerName -Issued 0))
-		}
+	$templateRowParams = @{
+		CA                 = $ca
+		PublishedNames     = $publishedNames
+		OidLookup          = $oidLookup
+		CnLookup           = $cnLookup
+		ExcludeDeleted     = $ExcludeDeleted
+		IssuedOnly         = $IssuedOnly
+		IncludeUnpublished = $IncludeUnpublished
 	}
+	foreach ($row in (Get-CATemplateRow @templateRowParams)) { $output.Add($row) }
 }
 
 $output = @($output | Sort-Object -Property CertificationAuthority, @{ Expression = 'Issued'; Descending = $true }, TemplateDisplayName)
@@ -1019,9 +1151,18 @@ if ($failedCAs.Count -gt 0)
 {
 	Write-Warning ("{0} of {1} CA(s) could not be queried: {2}" -f $failedCAs.Count, @($caConfigStrings).Count, ($failedCAs -join ', '))
 }
+# Deleted templates have no permissions to read, so only the ones in AD count.
+$unreadable = @($output |
+		Where-Object { $null -eq $_.Permissions -and $cnLookup.ContainsKey($_.TemplateName) } |
+		ForEach-Object { $_.TemplateName } |
+		Sort-Object -Unique)
+if ($unreadable.Count -gt 0)
+{
+	Write-Warning ("Could not read the permissions on {0} template(s), so Permissions is empty for them: {1}" -f $unreadable.Count, ($unreadable -join ', '))
+}
 if ($output.Count -eq 0)
 {
-	Write-Warning 'No matching certificates were found.'
+	Write-Warning 'No matching templates or certificates were found.'
 }
 
 # Step 5: Export and/or emit to pipeline
@@ -1056,6 +1197,12 @@ if ($ExportPath)
 if (-not $ExportPath -or $PassThru)
 {
 	$output
+}
+
+if ($FailOnIncomplete)
+{
+	$skipped = @($failedCAs) + @($unreadable | ForEach-Object { "Permissions on template $_" })
+	if ($skipped.Count -gt 0) { throw "The report is incomplete. Skipped: $($skipped -join ', ')" }
 }
 
 #endregion

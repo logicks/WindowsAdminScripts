@@ -1,4 +1,4 @@
-# Get-LdapsCertificate.ps1
+# Get-DomainControllerCertificate.ps1
 
 Checks the certificate each domain controller presents for LDAPS, and flags certificates that are expired, expiring, untrusted or wrong for the server. It changes nothing.
 
@@ -46,20 +46,20 @@ To see which clients use LDAPS before you replace a certificate, see [Audit-LDAP
 
 ```powershell
 # Check every domain controller in the current domain
-.\Get-LdapsCertificate.ps1
+.\Get-DomainControllerCertificate.ps1
 
 # Check LDAPS and the global catalog port in the whole forest, and show only problems
-.\Get-LdapsCertificate.ps1 -Forest -Port 636, 3269 | Where-Object { $_.Severity -in 'High', 'Medium' }
+.\Get-DomainControllerCertificate.ps1 -Forest -Port 636, 3269 | Where-Object { $_.Severity -in 'High', 'Medium' }
 
 # Check the domain controllers in one site, picked with the ActiveDirectory module
-Get-ADDomainController -Filter { Site -eq 'London' } | .\Get-LdapsCertificate.ps1 -WarningDays 60
+Get-ADDomainController -Filter { Site -eq 'London' } | .\Get-DomainControllerCertificate.ps1 -WarningDays 60
 
 # Check two domain controllers by name, including revocation
-.\Get-LdapsCertificate.ps1 -ComputerName DC01.contoso.com, DC02.contoso.com -CheckRevocation
+.\Get-DomainControllerCertificate.ps1 -ComputerName DC01.contoso.com, DC02.contoso.com -CheckRevocation
 
 # Export the results for the forest, soonest expiry first
-.\Get-LdapsCertificate.ps1 -Forest | Sort-Object -Property DaysLeft | Export-Csv -Path .\ldaps.csv -NoTypeInformation
+.\Get-DomainControllerCertificate.ps1 -Forest | Sort-Object -Property DaysLeft | Export-Csv -Path .\ldaps.csv -NoTypeInformation
 
 # Show the findings for each domain controller that has a problem
-.\Get-LdapsCertificate.ps1 | Where-Object { $_.Severity -ne 'OK' } | Format-List -Property ComputerName, Port, Severity, Findings
+.\Get-DomainControllerCertificate.ps1 | Where-Object { $_.Severity -ne 'OK' } | Format-List -Property ComputerName, Port, Severity, Findings
 ```

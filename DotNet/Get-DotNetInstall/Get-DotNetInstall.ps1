@@ -26,8 +26,8 @@
 	The release index is read on the machine that runs the script, not on the targets, so the targets need no
 	internet access. Use -ReleaseIndex with a saved copy of the file for machines with no internet access at all.
 
-	.NET Framework 4.7 and later follow the support lifecycle of the Windows version they run on, so they show as
-	Supported with no end date.
+	Versions 4.7 and later of .NET Framework follow the support lifecycle of the Windows version they run on, so
+	they show as Supported with no end date.
 
 .PARAMETER ComputerName
 	Windows machines to check through PowerShell remoting (WinRM). Accepts pipeline input.

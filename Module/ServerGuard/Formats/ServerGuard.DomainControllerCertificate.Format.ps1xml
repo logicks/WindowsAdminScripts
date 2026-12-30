@@ -2,8 +2,8 @@
 <Configuration>
     <ViewDefinitions>
         <View>
-            <Name>ServerGuard.LdapsCertificate</Name>
-            <ViewSelectedBy><TypeName>ServerGuard.LdapsCertificate</TypeName></ViewSelectedBy>
+            <Name>ServerGuard.DomainControllerCertificate</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.DomainControllerCertificate</TypeName></ViewSelectedBy>
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>

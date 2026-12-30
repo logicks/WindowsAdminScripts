@@ -56,19 +56,19 @@
 	Skips the disclaimer prompt so the script can run unattended.
 
 .EXAMPLE
-	.\Get-LdapsCertificate.ps1
+	.\Get-DomainControllerCertificate.ps1
 	Checks every domain controller in the current domain on port 636.
 
 .EXAMPLE
-	.\Get-LdapsCertificate.ps1 -Forest -Port 636, 3269 | Where-Object { $_.Severity -in 'High', 'Medium' }
+	.\Get-DomainControllerCertificate.ps1 -Forest -Port 636, 3269 | Where-Object { $_.Severity -in 'High', 'Medium' }
 	Checks LDAPS and the global catalog port on every domain controller in the forest and shows only problems.
 
 .EXAMPLE
-	Get-ADDomainController -Filter { Site -eq 'London' } | .\Get-LdapsCertificate.ps1 -WarningDays 60
+	Get-ADDomainController -Filter { Site -eq 'London' } | .\Get-DomainControllerCertificate.ps1 -WarningDays 60
 	Checks the domain controllers in one site, using the ActiveDirectory module to pick them.
 
 .EXAMPLE
-	.\Get-LdapsCertificate.ps1 -Forest | Sort-Object -Property DaysLeft | Export-Csv -Path .\ldaps.csv -NoTypeInformation
+	.\Get-DomainControllerCertificate.ps1 -Forest | Sort-Object -Property DaysLeft | Export-Csv -Path .\ldaps.csv -NoTypeInformation
 	Exports the results for every domain controller, soonest expiry first.
 
 .NOTES
@@ -107,7 +107,7 @@ begin
 	$ErrorActionPreference = 'Stop'
 
 	$script:cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
-	Register-OutputFormat -TypeName 'ServerGuard.LdapsCertificate'
+	Register-OutputFormat -TypeName 'ServerGuard.DomainControllerCertificate'
 
 	$defaultDisplay = [string[]]@('ComputerName', 'Port', 'Severity', 'Subject', 'NotAfter', 'DaysLeft', 'Thumbprint')
 	$displaySet = New-Object -TypeName System.Management.Automation.PSPropertySet -ArgumentList @('DefaultDisplayPropertySet', $defaultDisplay)
@@ -347,7 +347,7 @@ end
 		})
 	foreach ($row in @(Invoke-Parallel -ScriptBlock $Worker -Parameters $parameterSets))
 	{
-		$row.PSObject.TypeNames.Insert(0, 'ServerGuard.LdapsCertificate')
+		$row.PSObject.TypeNames.Insert(0, 'ServerGuard.DomainControllerCertificate')
 		$row | Add-Member -MemberType MemberSet -Name PSStandardMembers -Value $standardMembers -Force
 		$row
 	}

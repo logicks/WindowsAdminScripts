@@ -1,13 +1,21 @@
-# This file is generated from Module/ServerGuard/Public/PKI/Find-OrphanedCertificate.ps1 by Module/build.ps1.
+# This file is generated from Module/ServerGuard/Public/PKI/Find-StaleCertificate.ps1 by Module/build.ps1.
 # Don't edit it here. Make the change in the module and run the build again.
 
 <#
 .SYNOPSIS
-	Finds certificates in the local machine certificate stores that nothing on the server uses.
+	Finds stale certificates: ones in the local machine certificate stores that no known service on the server
+	uses.
 
 .DESCRIPTION
 	For each certificate in the stores you pick (My and WebHosting by default), this script looks for a
 	service on the server that uses it. Nothing is changed.
+
+	A certificate is called stale here when none of the checks finds a use for it. That is not proof that nothing
+	uses it. Any program can open a certificate store and pick a certificate in its own way, and Windows keeps no
+	list of them. Use the result as a list of certificates to look into, not as a list to delete.
+
+	In AD CS an orphaned certificate is something else: one that a CA issued but that is missing from the CA
+	database, for example after the database was restored from a backup. This script doesn't look for those.
 
 	It checks these places:
 	  HTTP.sys     Every SSL binding, the same list "netsh http show sslcert" shows. This covers IIS, WinRM
@@ -26,6 +34,29 @@
 	  Services     Any other service certificate store that holds a copy of the certificate.
 	  Entra ID     Device registration and Intune enrollment certificates, which Windows manages itself.
 
+	With -CheckApplication it also looks for signs that a third-party or in-house application uses a certificate:
+	  Files        Configuration files with the thumbprint, in the program folders, ProgramData, inetpub, IIS
+				   application folders, the folders services run from, and any folder in -ApplicationPath.
+	  Registry     Values with the thumbprint under HKLM\SOFTWARE and the settings of services.
+	  TLS ports    The certificate each program shows on the TCP ports it listens on. The script connects to each
+				   port from the server itself, so a program may log a failed connection.
+	A match counts as in use, and UsedBy says where it was found. A setting can be left over from an old
+	configuration, so look at the file or value when you expected the certificate to be stale.
+
+	For every certificate the script reads who can use the private key. KeyReaders lists the accounts other than
+	SYSTEM and Administrators. Someone usually gave them access because an application needs the certificate, so a
+	stale certificate with KeyReaders gets a note.
+
+	These uses can't be found, even with -CheckApplication:
+	  * A program that picks a certificate by subject, issuer, serial number or friendly name instead of
+		thumbprint, unless it shows the certificate on a TLS port while the script runs.
+	  * A certificate used only as a client certificate, for signing or for decrypting data.
+	  * A setting in a database, in an encrypted or binary file, in a user's profile or on another computer.
+		Exchange, for example, keeps its transport certificate in Active Directory.
+	  * A program that is stopped, runs only now and then, or starts TLS after a plain text greeting, such as SMTP
+		with STARTTLS.
+	Ask the owner of the server before you remove a certificate, and export it with its private key first.
+
 	A certificate that none of these use gets one of these statuses:
 	  Expired       The certificate has expired.
 	  Replaced      A newer certificate with the same subject is in use, or is in the store. This is usually
@@ -35,9 +66,6 @@
 					the script can't see, such as 802.1X, VPN client or IPsec authentication.
 	  Unused        A server certificate that nothing the script checks uses.
 
-	Some programs keep their certificate setting somewhere the script can't read, for example Exchange, which
-	stores it in Active Directory. Check before you remove a certificate.
-
 .PARAMETER ComputerName
 	Servers to check through PowerShell remoting. Accepts pipeline input, including objects with a
 	ComputerName, DNSHostName or Name property such as the output of Get-ADComputer. Without it the local
@@ -45,6 +73,14 @@
 
 .PARAMETER StoreName
 	The local machine stores to check. Default: My and WebHosting.
+
+.PARAMETER CheckApplication
+	Also look for third-party and in-house applications that use a certificate, in configuration files, in the
+	registry and on listening TCP ports. This can take several minutes on a server with a lot of software.
+
+.PARAMETER ApplicationPath
+	More folders on the target server to search for configuration files, for applications installed outside the
+	usual folders. Turns on -CheckApplication.
 
 .PARAMETER IncludeInUse
 	Also return the certificates that are in use, with the services that use them.
@@ -62,15 +98,23 @@
 	Skips the disclaimer prompt so the script can run unattended.
 
 .EXAMPLE
-	.\Find-OrphanedCertificate.ps1
-	Lists the certificates on this server that nothing uses.
+	.\Find-StaleCertificate.ps1
+	Lists the certificates on this server that no known service uses.
 
 .EXAMPLE
-	.\Find-OrphanedCertificate.ps1 -ComputerName WEB01, WEB02 -IncludeInUse | Format-List
+	.\Find-StaleCertificate.ps1 -CheckApplication
+	Also looks for third-party applications that use a certificate.
+
+.EXAMPLE
+	.\Find-StaleCertificate.ps1 -ApplicationPath D:\Apps, E:\Tomcat | Format-List -Property Subject, Status, KeyReaders, Notes
+	Searches two more folders and shows the notes for each stale certificate.
+
+.EXAMPLE
+	.\Find-StaleCertificate.ps1 -ComputerName WEB01, WEB02 -IncludeInUse | Format-List
 	Lists every certificate on both servers and what uses it.
 
 .EXAMPLE
-	Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Find-OrphanedCertificate.ps1 -AcceptDisclaimer | Where-Object { $_.Status -in 'Expired', 'Replaced' } | Export-Csv -Path .\orphaned.csv -NoTypeInformation
+	Get-ADComputer -Filter 'OperatingSystem -like "*Server*"' | .\Find-StaleCertificate.ps1 -AcceptDisclaimer | Where-Object { $_.Status -in 'Expired', 'Replaced' } | Export-Csv -Path .\stale-certificates.csv -NoTypeInformation
 	Finds expired and replaced certificates on every server in the domain and saves them to a CSV file.
 
 .NOTES
@@ -85,6 +129,11 @@ param(
 
 	[ValidateNotNullOrEmpty()]
 	[string[]]$StoreName = @('My', 'WebHosting'),
+
+	[switch]$CheckApplication,
+
+	[ValidateNotNullOrEmpty()]
+	[string[]]$ApplicationPath,
 
 	[switch]$IncludeInUse,
 
@@ -310,13 +359,13 @@ function Test-LocalComputer
 }
 
 $OutputFormats = @{
-    'ServerGuard.OrphanedCertificate' = @'
+    'ServerGuard.StaleCertificate' = @'
 <?xml version="1.0" encoding="utf-8"?>
 <Configuration>
     <ViewDefinitions>
         <View>
-            <Name>ServerGuard.OrphanedCertificate</Name>
-            <ViewSelectedBy><TypeName>ServerGuard.OrphanedCertificate</TypeName></ViewSelectedBy>
+            <Name>ServerGuard.StaleCertificate</Name>
+            <ViewSelectedBy><TypeName>ServerGuard.StaleCertificate</TypeName></ViewSelectedBy>
             <TableControl>
                 <TableHeaders>
                     <TableColumnHeader><Label>ComputerName</Label></TableColumnHeader>
@@ -348,9 +397,9 @@ $OutputFormats = @{
 	$ErrorActionPreference = 'Stop'
 
 	$cancelled = -not (Confirm-Disclaimer -Accepted:$AcceptDisclaimer)
-	Register-OutputFormat -TypeName 'ServerGuard.OrphanedCertificate'
+	Register-OutputFormat -TypeName 'ServerGuard.StaleCertificate'
 
-	$OutputTypeName = 'ServerGuard.OrphanedCertificate'
+	$OutputTypeName = 'ServerGuard.StaleCertificate'
 	$typeDataParams = @{
 		TypeName                  = $OutputTypeName
 		DefaultDisplayPropertySet = @('ComputerName', 'Status', 'Thumbprint', 'Subject')
@@ -615,6 +664,262 @@ $OutputFormats = @{
 			return [pscustomobject]@{ Algorithm = $algorithm; Size = $size }
 		}
 
+		function Read-Folder([string]$Path, [string[]]$Exclude = @())
+		{
+			# Lists one folder: its files, and the subfolders to walk next. Subfolders named in $Exclude and reparse
+			# points (junctions, symbolic links) are left out. [IO.DirectoryInfo] is many times faster than
+			# Get-ChildItem on big trees. Returns $null when the folder can't be read.
+			# .NET resolves a relative path from the process folder, not the PowerShell location, so resolve it here.
+			if (-not [IO.Path]::IsPathRooted($Path)) { $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) }
+			try { $entries = (New-Object -TypeName System.IO.DirectoryInfo -ArgumentList $Path).GetFileSystemInfos() }
+			catch { Write-Verbose "Skipped $Path ($($_.Exception.Message))"; return $null }
+			$files = New-Object -TypeName 'System.Collections.Generic.List[System.IO.FileInfo]'
+			$folders = New-Object -TypeName 'System.Collections.Generic.List[string]'
+			foreach ($e in $entries)
+			{
+				if ($e -is [System.IO.FileInfo]) { $files.Add($e); continue }
+				if ($Exclude -contains $e.Name) { continue }
+				if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+				$folders.Add($e.FullName)
+			}
+			return [pscustomobject]@{ Path = $Path; Files = $files.ToArray(); Folders = $folders.ToArray() }
+		}
+
+		function Get-FolderTree([string[]]$Root, [string[]]$Exclude = @())
+		{
+			# Every folder under the roots, one Read-Folder result at a time, for scans that look at a folder's files
+			# together. A folder is read once, also when the roots overlap.
+			$stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
+			# Folder names ignore case on Windows only.
+			$comparer = if ([IO.Path]::DirectorySeparatorChar -eq '\') { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
+			$seen = New-Object -TypeName 'System.Collections.Generic.HashSet[string]' -ArgumentList @(, $comparer)
+			foreach ($r in $Root) { $stack.Push($r) }
+			while ($stack.Count -gt 0)
+			{
+				$path = $stack.Pop()
+				if (-not $seen.Add($path.TrimEnd('\', '/'))) { continue }
+				$folder = Read-Folder -Path $path -Exclude $Exclude
+				if (-not $folder) { continue }
+				foreach ($d in $folder.Folders) { $stack.Push($d) }
+				$folder
+			}
+		}
+
+		function Get-FolderFile([string[]]$Root, [string[]]$Exclude = @())
+		{
+			# Every file under the roots.
+			Get-FolderTree -Root $Root -Exclude $Exclude | ForEach-Object { $_.Files }
+		}
+
+		function Get-TopLevelFolders([string[]]$Folders)
+		{
+			# Drops folders that sit inside another folder in the list, so each tree is searched once. Applications usually
+			# live under their site's folder, and a search of the site already covers them.
+			$kept = New-Object -TypeName 'System.Collections.Generic.List[string]'
+			foreach ($f in ($Folders | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Property Length, { $_ } -Unique))
+			{
+				$covered = $false
+				foreach ($k in $kept)
+				{
+					if ($f.Equals($k, [StringComparison]::OrdinalIgnoreCase) -or $f.StartsWith($k + '\', [StringComparison]::OrdinalIgnoreCase)) { $covered = $true; break }
+				}
+				if (-not $covered) { $kept.Add($f) }
+			}
+			return $kept.ToArray()
+		}
+
+		# ---- Certificates that installed applications use ----
+		# There is no list in Windows of the applications that use a certificate, so these functions look for signs of it:
+		# the thumbprint in a configuration file or in the registry, and the certificate a program shows on a TLS port.
+		# They need the registry and folders includes, and $warnings.
+
+		function Get-ThumbprintPattern([hashtable]$Thumbprints)
+		{
+			# A regex that finds any of the thumbprints (the keys of the table), also with a space, colon or dash between
+			# the bytes and in any case. The check for a hex digit in front comes after the first byte, because a regex that
+			# starts with a lookbehind is much slower on big files.
+			$parts = @($Thumbprints.Keys | ForEach-Object { $bytes = @(([string]$_) -split '(..)' | Where-Object { $_ }); "$($bytes[0])(?<![0-9A-F]..)[\s:-]?$($bytes[1..($bytes.Count - 1)] -join '[\s:-]?')" })
+			$options = [System.Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Compiled'
+			return New-Object -TypeName System.Text.RegularExpressions.Regex -ArgumentList @("(?:$($parts -join '|'))(?![0-9A-F])", $options)
+		}
+
+		function Find-Thumbprint([string]$Text, [System.Text.RegularExpressions.Regex]$Pattern)
+		{
+			# Each thumbprint in the text, once, as upper case hex.
+			return @($Pattern.Matches($Text) | ForEach-Object { ($_.Value -replace '[\s:-]', '').ToUpperInvariant() } | Select-Object -Unique)
+		}
+
+		function Get-ApplicationFolder([object]$IisConfig)
+		{
+			# The folders where applications usually keep their configuration: the program folders, ProgramData, inetpub, the
+			# folders of IIS applications, and the folder of each service that runs from somewhere else.
+			$folders = New-Object -TypeName 'System.Collections.Generic.List[string]'
+			foreach ($f in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432, $env:ProgramData, "$env:SystemDrive\inetpub")) { if ($f) { $folders.Add($f) } }
+			if ($IisConfig)
+			{
+				foreach ($v in @($IisConfig.SelectNodes('/configuration/system.applicationHost/sites/site/application/virtualDirectory')))
+				{
+					$folders.Add([Environment]::ExpandEnvironmentVariables($v.GetAttribute('physicalPath')))
+				}
+			}
+			$services = 'HKLM:\SYSTEM\CurrentControlSet\Services'
+			foreach ($s in @(Get-ChildItem -LiteralPath $services -ErrorAction SilentlyContinue))
+			{
+				$image = [string]$s.GetValue('ImagePath')
+				if ($image -match '^\s*"?([A-Za-z]:\\[^"]+?\.exe)') { $folders.Add((Split-Path -Path $Matches[1] -Parent)) }
+			}
+			$windows = $env:windir.TrimEnd('\') + '\'
+			return @($folders | Where-Object {
+					# A drive root would mean searching the whole drive, and Windows itself is covered by the other checks.
+					$_ -and $_.TrimEnd('\').Length -gt 2 -and -not ($_.TrimEnd('\') + '\').StartsWith($windows, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $_ -PathType Container)
+				} | Select-Object -Unique)
+		}
+
+		function Get-FileCertificateUse([string[]]$Folder, [System.Text.RegularExpressions.Regex]$Pattern)
+		{
+			# Configuration files that hold one of the thumbprints. Logs are left out on purpose, because an old thumbprint in
+			# a log doesn't mean the certificate is still used.
+			$extensions = @('.config', '.cfg', '.conf', '.cnf', '.ini', '.inf', '.json', '.properties', '.settings', '.toml', '.xml', '.yaml', '.yml', '.ps1', '.cmd', '.bat', '.reg')
+			# Package folders, and development tools, which hold gigabytes of XML documentation and no settings.
+			$exclude = @(
+				'node_modules', 'Package Cache', 'WindowsApps', 'Windows Defender', 'Crypto', '.git', 'packs', 'NuGetPackages'
+				'Reference Assemblies', 'Microsoft SDKs', 'Windows Kits', 'Microsoft Visual Studio', 'android-sdk'
+			)
+			$maxSize = 5MB
+			$unread = 0
+			$tooBig = 0
+			foreach ($file in (Get-FolderFile -Root (Get-TopLevelFolders -Folders $Folder) -Exclude $exclude))
+			{
+				if ($extensions -notcontains $file.Extension -or $file.Length -lt 40) { continue }
+				if ($file.Length -gt $maxSize) { $tooBig++; continue }
+				$reader = $null
+				try
+				{
+					# Shared for reading and writing, so a file that an application has open can be read too.
+					$stream = New-Object -TypeName System.IO.FileStream -ArgumentList @($file.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+					$reader = New-Object -TypeName System.IO.StreamReader -ArgumentList @($stream, $true)
+					$text = $reader.ReadToEnd()
+				}
+				catch { $unread++; continue }
+				finally { if ($reader) { $reader.Dispose() } }
+				foreach ($t in (Find-Thumbprint -Text $text -Pattern $Pattern)) { [pscustomobject]@{ Hash = $t; UsedBy = "Named in file $($file.FullName)" } }
+			}
+			if ($unread -gt 0) { $warnings.Add("$unread configuration files could not be read, so they were not searched for thumbprints.") }
+			if ($tooBig -gt 0) { $warnings.Add("$tooBig configuration files are larger than 5 MB and were not searched for thumbprints.") }
+		}
+
+		function Get-RegistryCertificateUse([System.Text.RegularExpressions.Regex]$Pattern)
+		{
+			# Registry values of installed software and services that hold one of the thumbprints, as text or as bytes. The
+			# parts of the registry that hold the certificate stores, or that the other checks already read, are left out.
+			$skip = @(
+				'SOFTWARE\Classes', 'SOFTWARE\Policies\Microsoft\SystemCertificates', 'SOFTWARE\Microsoft\SystemCertificates'
+				'SOFTWARE\Microsoft\EnterpriseCertificates', 'SOFTWARE\Microsoft\Cryptography', 'SOFTWARE\Microsoft\Windows'
+				'SOFTWARE\Microsoft\Windows NT', 'SOFTWARE\Microsoft\WindowsRuntime', 'SOFTWARE\Microsoft\Microsoft SQL Server'
+				'SOFTWARE\WOW6432Node\Classes', 'SOFTWARE\WOW6432Node\Microsoft', 'SYSTEM\CurrentControlSet\Services\HTTP'
+				'SYSTEM\CurrentControlSet\Services\SstpSvc', 'SYSTEM\CurrentControlSet\Services\CertSvc'
+			)
+			$view = if ([Environment]::Is64BitOperatingSystem) { [Microsoft.Win32.RegistryView]::Registry64 } else { [Microsoft.Win32.RegistryView]::Default }
+			$machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $view)
+			$stack = New-Object -TypeName 'System.Collections.Generic.Stack[string]'
+			$stack.Push('SOFTWARE')
+			$stack.Push('SYSTEM\CurrentControlSet\Services')
+			try
+			{
+				while ($stack.Count -gt 0)
+				{
+					$path = $stack.Pop()
+					if ($skip -contains $path) { continue }
+					$key = $null
+					try
+					{
+						$key = $machine.OpenSubKey($path)
+						if (-not $key) { continue }
+						foreach ($name in $key.GetValueNames())
+						{
+							$value = $key.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+							if ($value -is [byte[]])
+							{
+								if ($value.Length -lt 20 -or $value.Length -gt 64KB) { continue }
+								# As hex, and as text for programs that store a string in a binary value.
+								$hex = [BitConverter]::ToString($value) -replace '-', ''
+								$found = @($Pattern.Matches($hex) | Where-Object { $_.Index % 2 -eq 0 } | ForEach-Object { $_.Value })
+								if ($found.Count -eq 0 -and $value.Length -ge 80) { $found = @(Find-Thumbprint -Text ([Text.Encoding]::Unicode.GetString($value)) -Pattern $Pattern) }
+							}
+							else
+							{
+								$text = @($value) -join "`n"
+								if ($text.Length -lt 40) { continue }
+								$found = @(Find-Thumbprint -Text $text -Pattern $Pattern)
+							}
+							foreach ($t in $found) { [pscustomobject]@{ Hash = $t; UsedBy = "Named in registry value HKLM\$path\$name" } }
+						}
+						foreach ($s in $key.GetSubKeyNames()) { $stack.Push("$path\$s") }
+					}
+					catch { Write-Verbose "Skipped HKLM\$path ($($_.Exception.GetBaseException().Message))" }
+					finally { if ($key) { $key.Close() } }
+				}
+			}
+			finally { $machine.Close() }
+		}
+
+		function Get-PortCertificate([System.Net.IPAddress]$Address, [int]$Port, [string]$HostName)
+		{
+			# The certificate a program shows when a TLS client connects, or $null when the port doesn't speak TLS.
+			$captured = @{ Cert = $null }
+			$callback = [System.Net.Security.RemoteCertificateValidationCallback] {
+				param($source, $certificate, $chain, $sslPolicyErrors)
+				if ($certificate) { $captured.Cert = New-Object -TypeName System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList @(, $certificate) }
+				return $true
+			}
+			$tcp = New-Object -TypeName System.Net.Sockets.TcpClient -ArgumentList $Address.AddressFamily
+			$ssl = $null
+			try
+			{
+				$connect = $tcp.BeginConnect($Address, $Port, $null, $null)
+				if (-not $connect.AsyncWaitHandle.WaitOne(1000)) { return $null }
+				$tcp.EndConnect($connect)
+				$stream = $tcp.GetStream()
+				$stream.ReadTimeout = 2000
+				$stream.WriteTimeout = 2000
+				$ssl = New-Object -TypeName System.Net.Security.SslStream -ArgumentList @($stream, $false, $callback)
+				$ssl.AuthenticateAsClient($HostName, $null, [System.Security.Authentication.SslProtocols]::None, $false)
+			}
+			catch { Write-Verbose "Port $Port gave no certificate ($($_.Exception.GetBaseException().Message))" }
+			finally
+			{
+				if ($ssl) { $ssl.Dispose() }
+				$tcp.Close()
+			}
+			return $captured.Cert
+		}
+
+		function Get-ListenerCertificateUse([string]$HostName)
+		{
+			# Connects to each TCP port a program on this server listens on, and reads the certificate it shows.
+			try { $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop) }
+			catch { $warnings.Add("The listening ports could not be read ($($_.Exception.Message)), so they were not checked."); return }
+			# HTTP.sys ports belong to System and are checked through its bindings. The others here are Windows RPC ports,
+			# except the LDAPS ports of a domain controller.
+			$windowsProcesses = @('System', 'Idle', 'wininit', 'services', 'svchost', 'spoolsv')
+			$seen = @{}
+			foreach ($l in $listeners)
+			{
+				$process = Get-Process -Id $l.OwningProcess -ErrorAction SilentlyContinue
+				$name = if ($process) { $process.ProcessName } else { "process $($l.OwningProcess)" }
+				if ($windowsProcesses -contains $name) { continue }
+				if ($name -eq 'lsass' -and $l.LocalPort -notin @(636, 3269)) { continue }
+				$id = "$($l.OwningProcess):$($l.LocalPort)"
+				if ($seen.ContainsKey($id)) { continue }
+				$seen[$id] = $true
+				$address = [System.Net.IPAddress]::Parse($l.LocalAddress)
+				if ($address.Equals([System.Net.IPAddress]::Any)) { $address = [System.Net.IPAddress]::Loopback }
+				elseif ($address.Equals([System.Net.IPAddress]::IPv6Any)) { $address = [System.Net.IPAddress]::IPv6Loopback }
+				$cert = Get-PortCertificate -Address $address -Port $l.LocalPort -HostName $HostName
+				if ($cert) { [pscustomobject]@{ Hash = $cert.Thumbprint.ToUpperInvariant(); UsedBy = "Shown on TCP port $($l.LocalPort) by $name" } }
+			}
+		}
+
 		function Get-RegSubKeyName([string]$Path)
 		{
 			if (-not (Test-Path -LiteralPath $Path)) { return @() }
@@ -679,6 +984,51 @@ $OutputFormats = @{
 			}
 			catch { return @() }
 			finally { $s.Close() }
+		}
+
+		function Get-KeyReader([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert)
+		{
+			# The accounts that can read the private key, without SYSTEM and Administrators, who always can. The ACL
+			# of the key file is the ACL of the key. Keys in a TPM, smart card or HSM have no file and return nothing.
+			if (-not $Cert.HasPrivateKey) { return @() }
+			$key = $null
+			try
+			{
+				$key = switch ($Cert.PublicKey.Oid.Value)
+				{
+					'1.2.840.113549.1.1.1' { [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Cert) }
+					'1.2.840.10045.2.1' { [System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($Cert) }
+				}
+				if (-not $key) { return @() }
+				$file = ''
+				if ($key.PSObject.Properties['Key'] -and $key.Key -is [System.Security.Cryptography.CngKey]) { $file = $key.Key.UniqueName }
+				elseif ($key.PSObject.Properties['CspKeyContainerInfo']) { $file = $key.CspKeyContainerInfo.UniqueKeyContainerName }
+				if (-not $file) { return @() }
+				$crypto = Join-Path -Path ([Environment]::GetFolderPath('CommonApplicationData')) -ChildPath 'Microsoft\Crypto'
+				foreach ($folder in @('Keys', 'SystemKeys', 'RSA\MachineKeys'))
+				{
+					$path = Join-Path -Path "$crypto\$folder" -ChildPath (Split-Path -Path $file -Leaf)
+					if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+					return @(Get-AclReader -Rules (Get-Acl -LiteralPath $path).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+				}
+				return @()
+			}
+			catch { Write-Verbose "The private key of $($Cert.Thumbprint) could not be opened: $($_.Exception.GetBaseException().Message)"; return @() }
+			finally { if ($key) { $key.Dispose() } }
+		}
+
+		function Get-AclReader([object[]]$Rules)
+		{
+			# Names of the accounts with read access. Skips SYSTEM, Administrators, CREATOR OWNER and logon sessions.
+			$read = [System.Security.AccessControl.FileSystemRights]::ReadData
+			foreach ($rule in $Rules)
+			{
+				if ($rule.AccessControlType -ne 'Allow' -or -not ($rule.FileSystemRights -band $read)) { continue }
+				$sid = $rule.IdentityReference.Value
+				if ($sid -in @('S-1-5-18', 'S-1-5-32-544', 'S-1-3-0') -or $sid -like 'S-1-5-5-*') { continue }
+				try { $rule.IdentityReference.Translate([System.Security.Principal.NTAccount]).Value }
+				catch { $sid }
+			}
 		}
 
 		# ---- Parsing ----
@@ -789,6 +1139,35 @@ $OutputFormats = @{
 			return $uses.ToArray()
 		}
 
+		function Get-ApplicationCertificateUse([object[]]$Certificates, [string[]]$ApplicationPath, [string]$HostName)
+		{
+			# Signs that an application uses one of the certificates, as Get-CertificateUse returns them.
+			$known = @{}
+			$sha256 = [System.Security.Cryptography.SHA256]::Create()
+			foreach ($c in $Certificates)
+			{
+				$thumb = $c.Certificate.Thumbprint.ToUpperInvariant()
+				$known[$thumb] = $thumb
+				$known[(ConvertTo-Thumbprint -Value $sha256.ComputeHash($c.Certificate.RawData))] = $thumb
+			}
+			$sha256.Dispose()
+			if ($known.Count -eq 0) { return }
+
+			$folders = New-Object -TypeName 'System.Collections.Generic.List[string]'
+			foreach ($f in @(Get-ApplicationFolder -IisConfig (Get-IisConfig))) { $folders.Add($f) }
+			foreach ($p in $ApplicationPath)
+			{
+				if (Test-Path -LiteralPath $p -PathType Container) { $folders.Add($p) }
+				else { $warnings.Add("The folder $p does not exist or can't be read, so it was not searched.") }
+			}
+			$pattern = Get-ThumbprintPattern -Thumbprints $known
+			$found = @(Get-FileCertificateUse -Folder $folders.ToArray() -Pattern $pattern) + @(Get-RegistryCertificateUse -Pattern $pattern) + @(Get-ListenerCertificateUse -HostName $HostName)
+			foreach ($u in $found)
+			{
+				if ($known.ContainsKey($u.Hash)) { [pscustomobject]@{ Thumbprint = $known[$u.Hash]; Sha256 = ''; UsedBy = $u.UsedBy } }
+			}
+		}
+
 		function Get-DomainControllerInfo
 		{
 			$isDc = Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters'
@@ -801,7 +1180,7 @@ $OutputFormats = @{
 		}
 
 		# ---- Decide what each certificate is ----
-		function Resolve-CertificateStatus([object[]]$Certificates, [object[]]$Uses, [object]$DomainController, [datetime]$Now)
+		function Resolve-CertificateStatus([object[]]$Certificates, [object[]]$Uses, [object]$DomainController, [datetime]$Now, [bool]$ApplicationsChecked)
 		{
 			# $Certificates: objects with Store and Certificate (X509Certificate2).
 			$byThumb = @{}
@@ -848,6 +1227,7 @@ $OutputFormats = @{
 				elseif ($cert.Issuer -match 'CN=MS-Organization-P2P-Access') { $usedBy.Add('Entra ID P2P sign-in (managed by Windows)') }
 				elseif ($cert.Issuer -match 'CN=Microsoft Intune MDM Device CA') { $usedBy.Add('Intune enrollment (managed by Windows)') }
 
+				$keyReaders = [string[]]@(Get-KeyReader -Cert $cert | Sort-Object -Unique)
 				$notes = New-Object -TypeName 'System.Collections.Generic.List[string]'
 				$inUse = $usedBy.Count -gt 0
 				$status = 'InUse'
@@ -886,8 +1266,10 @@ $OutputFormats = @{
 					if ($status -eq 'InUse')
 					{
 						$status = 'Unused'
-						$notes.Add('Nothing this script checks uses it. Some programs, such as Exchange, keep their certificate setting elsewhere.')
+						if ($ApplicationsChecked) { $notes.Add('No use was found in Windows services, configuration files, the registry or on listening ports. A program can still use it in a way this script cannot see, so check with the owner of the server.') }
+						else { $notes.Add('No use was found in the Windows services this script checks. Third-party applications were not checked. Run it again with -CheckApplication to look for them.') }
 					}
+					if ($keyReaders.Count -gt 0) { $notes.Add("These accounts can read its private key, so an application that runs as one of them may use it: $($keyReaders -join ', ').") }
 				}
 
 				$daysLeft = [int][Math]::Floor(($cert.NotAfter - $Now).TotalDays)
@@ -905,6 +1287,7 @@ $OutputFormats = @{
 						HasPrivateKey    = $cert.HasPrivateKey
 						EnhancedKeyUsage = if ($null -eq $eku) { [string[]]@('Any purpose') } else { [string[]]@($eku | ForEach-Object { $_.Name }) }
 						DnsNames         = $dnsNames
+						KeyReaders       = $keyReaders
 						InUse            = $inUse
 						Status           = $status
 						UsedBy           = [string[]]@($usedBy | Select-Object -Unique)
@@ -927,12 +1310,23 @@ $OutputFormats = @{
 			{
 				foreach ($c in @(Get-StoreCertificate -Store $store)) { $certs.Add([pscustomobject]@{ Store = $store; Certificate = $c }) }
 			}
+			$domainController = Get-DomainControllerInfo
 			$uses = @(Get-CertificateUse)
+			if ($Options['CheckApplication'])
+			{
+				$applicationParams = @{
+					Certificates    = $certs.ToArray()
+					ApplicationPath = [string[]]$Options['ApplicationPath']
+					HostName        = $(if ($domainController.Fqdn) { $domainController.Fqdn } else { $env:COMPUTERNAME })
+				}
+				$uses += @(Get-ApplicationCertificateUse @applicationParams)
+			}
 			$certificateStatusParams = @{
-				Certificates     = $certs.ToArray()
-				Uses             = $uses
-				DomainController = (Get-DomainControllerInfo)
-				Now              = (Get-Date)
+				Certificates        = $certs.ToArray()
+				Uses                = $uses
+				DomainController    = $domainController
+				Now                 = (Get-Date)
+				ApplicationsChecked = [bool]$Options['CheckApplication']
 			}
 			$out.Certificates = @(Resolve-CertificateStatus @certificateStatusParams)
 		}
@@ -953,7 +1347,12 @@ end
 {
 	if ($cancelled) { return }
 	$remoting = Get-RemotingParameter -BoundParameters $PSBoundParameters
-	$run = Invoke-RemoteWorker -Worker $Worker -Options @{ StoreName = [string[]]$StoreName } -ComputerName $targets.ToArray() @remoting
+	$options = @{
+		StoreName        = [string[]]$StoreName
+		CheckApplication = ($CheckApplication -or $PSBoundParameters.ContainsKey('ApplicationPath'))
+		ApplicationPath  = [string[]]@($ApplicationPath | Where-Object { $_ })
+	}
+	$run = Invoke-RemoteWorker -Worker $Worker -Options $options -ComputerName $targets.ToArray() @remoting
 
 	foreach ($r in $run.Results)
 	{
@@ -967,7 +1366,7 @@ end
 		{
 			if (-not $IncludeInUse -and $c.InUse) { continue }
 			$c | Select-Object -Property ComputerName, Store, Thumbprint, Subject, FriendlyName, Issuer, Template, NotBefore, NotAfter, DaysLeft,
-			HasPrivateKey, EnhancedKeyUsage, DnsNames, InUse, Status, UsedBy, Notes | Add-OutputType -TypeName $OutputTypeName
+			HasPrivateKey, KeyReaders, EnhancedKeyUsage, DnsNames, InUse, Status, UsedBy, Notes | Add-OutputType -TypeName $OutputTypeName
 		}
 	}
 	foreach ($m in $run.Missing) { Write-Error "$($m): the server did not answer, so it was not checked." -ErrorAction $callerErrorAction }
